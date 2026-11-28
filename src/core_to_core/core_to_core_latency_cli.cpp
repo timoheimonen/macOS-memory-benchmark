@@ -25,8 +25,8 @@
  * standalone mode remains isolated from standard benchmark orchestration flags.
  */
 
-#include "benchmark/core_to_core_latency.h"
-#include "benchmark/core_to_core_sweep_runner.h"
+#include "core_to_core/core_to_core_latency.h"
+#include "core_to_core/core_to_core_sweep_runner.h"
 
 #include <array>
 #include <cstdlib>
@@ -144,6 +144,36 @@ bool parse_positive_int_option(const std::string& option,
   return true;
 }
 
+// Shared validator for non-negative integer options (0..INT_MAX).
+bool parse_nonnegative_int_option(const std::string& option,
+                                  const std::string& value,
+                                  int& out_value) {
+  long long parsed = 0;
+  const StrictIntegerParseStatus parse_status =
+      parse_strict_signed_decimal(value, parsed);
+  if (parse_status != StrictIntegerParseStatus::Success) {
+    std::cerr << Messages::error_prefix()
+              << Messages::error_invalid_value(
+                     option, value,
+                     strict_signed_decimal_error_reason(parse_status))
+              << std::endl;
+    return false;
+  }
+
+  if (parsed < 0 || parsed > std::numeric_limits<int>::max()) {
+    std::cerr << Messages::error_prefix()
+              << Messages::error_invalid_value(
+                     option,
+                     value,
+                     Messages::reason_nonnegative_int_range(std::numeric_limits<int>::max()))
+              << std::endl;
+    return false;
+  }
+
+  out_value = static_cast<int>(parsed);
+  return true;
+}
+
 bool core_to_core_sweep_parameter_from_string(const std::string& key,
                                               CoreToCoreSweepParameter& out_parameter,
                                               std::string& out_name) {
@@ -184,10 +214,14 @@ bool parse_core_to_core_sweep_spec(const std::string& spec_text,
 
   for (const std::string& raw_value : parsed_text.values) {
     int parsed = 0;
-    const std::string option_name =
-        (spec.parameter == CoreToCoreSweepParameter::Count) ? OPT_COUNT_LONG : OPT_LATENCY_SAMPLES_LONG;
-    if (!parse_positive_int_option(option_name, raw_value, parsed)) {
-      return false;
+    if (spec.parameter == CoreToCoreSweepParameter::Count) {
+      if (!parse_positive_int_option(OPT_COUNT_LONG, raw_value, parsed)) {
+        return false;
+      }
+    } else {
+      if (!parse_nonnegative_int_option(OPT_LATENCY_SAMPLES_LONG, raw_value, parsed)) {
+        return false;
+      }
     }
     spec.values.push_back(CoreToCoreSweepValue{raw_value, parsed});
   }
@@ -201,6 +235,14 @@ bool parse_core_to_core_sweep_spec(const std::string& spec_text,
 int parse_core_to_core_mode_arguments(int argc, char* argv[], CoreToCoreLatencyConfig& config) {
   // Always start from centralized core-to-core defaults.
   config = CoreToCoreLatencyConfig{};
+  if (argv != nullptr && argc > 0) {
+    config.argv.reserve(static_cast<size_t>(argc));
+    for (int i = 0; i < argc; ++i) {
+      if (argv[i] != nullptr) {
+        config.argv.emplace_back(argv[i]);
+      }
+    }
+  }
 
   const CliParseResult parsed = parse_cli_options(argc, argv, kCoreToCoreOptionSpecs);
   if (!parsed.ok) {
@@ -238,6 +280,11 @@ int parse_core_to_core_mode_arguments(int argc, char* argv[], CoreToCoreLatencyC
             return EXIT_FAILURE;
           }
         }
+        if (spec.parameter == CoreToCoreSweepParameter::Count) {
+          config.swept_loop_count = true;
+        } else if (spec.parameter == CoreToCoreSweepParameter::LatencySamples) {
+          config.swept_latency_samples = true;
+        }
         config.sweep_specs.push_back(std::move(spec));
         config.run_sweep = true;
         break;
@@ -254,12 +301,14 @@ int parse_core_to_core_mode_arguments(int argc, char* argv[], CoreToCoreLatencyC
         if (!parse_positive_int_option(option.canonical_name, option.value, config.loop_count)) {
           return EXIT_FAILURE;
         }
+        config.user_specified_loop_count = true;
         count_seen = true;
         break;
       case OPT_ID_LATENCY_SAMPLES:
-        if (!parse_positive_int_option(option.canonical_name, option.value, config.latency_sample_count)) {
+        if (!parse_nonnegative_int_option(option.canonical_name, option.value, config.latency_sample_count)) {
           return EXIT_FAILURE;
         }
+        config.user_specified_latency_samples = true;
         samples_seen = true;
         break;
     }

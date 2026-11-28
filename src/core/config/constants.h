@@ -282,9 +282,17 @@ namespace Constants {
   constexpr double CORE_TO_CORE_HEADLINE_MAX_SECONDS = 0.300;  // Intended headline duration upper bound
   constexpr double CORE_TO_CORE_SAMPLE_TARGET_SECONDS = 0.001;  // Comparable sampled-window duration target
   constexpr double CORE_TO_CORE_CV_WARNING_PCT = 7.5;  // Repeatability diagnostic threshold
-  constexpr int CORE_TO_CORE_JSON_SCHEMA_VERSION = 2;
+  constexpr int CORE_TO_CORE_JSON_SCHEMA_VERSION = 3;
   constexpr const char* CORE_TO_CORE_METHODOLOGY_VERSION =
-      "core2core-v3-calibrated-balanced-auditable-128b-isolation";
+      "core2core-v4-arm64-calibrated-balanced-128b-audited";
+  constexpr const char* CORE_TO_CORE_COMPONENT_IDENTITY_VERSION =
+      "core2core-components-v1";
+  constexpr const char* CORE_TO_CORE_ASM_PROTOCOL_VERSION =
+      "core2core-arm64-ldar-stlr-128b-v1";
+  constexpr const char* CORE_TO_CORE_SCHEDULE_POLICY =
+      "cyclic-latin-square-across-count-loops";
+  constexpr const char* CORE_TO_CORE_RUN_POLICY_VERSION =
+      "bounded-loop-snapshots-v1";
   constexpr int CORE_TO_CORE_READY_THREADS_TARGET = 2;  // Required thread count before benchmark start signal
   constexpr uint32_t CORE_TO_CORE_INITIATOR_TURN_VALUE = 0;  // Turn token value for initiator thread ownership
   constexpr uint32_t CORE_TO_CORE_RESPONDER_TURN_VALUE = 1;  // Turn token value for responder thread ownership

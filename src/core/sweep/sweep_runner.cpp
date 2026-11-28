@@ -54,13 +54,6 @@ std::string optional_string(const nlohmann::ordered_json& object, const char* ke
   return object[key].get<std::string>();
 }
 
-bool optional_bool(const nlohmann::ordered_json& object, const char* key, bool fallback = false) {
-  if (!object.is_object() || !object.contains(key) || !object[key].is_boolean()) {
-    return fallback;
-  }
-  return object[key].get<bool>();
-}
-
 size_t completed_run_count(const nlohmann::ordered_json& runs_json) {
   size_t completed_runs = 0;
   if (!runs_json.is_array()) {
@@ -138,22 +131,49 @@ SweepNestedCompletion classify_tlb_completion(const nlohmann::ordered_json& resu
 }
 
 SweepNestedCompletion classify_core_to_core_completion(const nlohmann::ordered_json& result_json) {
-  if (!result_json.is_object() || !result_json.contains("core_to_core_latency") ||
-      !result_json["core_to_core_latency"].is_object()) {
-    return {SweepAttemptStatus::Partial, "missing-core-to-core-result"};
+  if (!result_json.is_object() || !result_json.contains("schema_version") ||
+      !result_json.contains("mode")) {
+    return {SweepAttemptStatus::Partial, "missing-core-to-core-schema-version"};
   }
-  const nlohmann::ordered_json& result = result_json["core_to_core_latency"];
-  const std::string status = optional_string(result, "status");
-  if (status == "complete" && optional_bool(result, "measurements_complete")) {
+  const nlohmann::ordered_json& schema_version = result_json["schema_version"];
+  if (!schema_version.is_number_integer() || schema_version.is_boolean() ||
+      schema_version != Constants::CORE_TO_CORE_JSON_SCHEMA_VERSION) {
+    return {SweepAttemptStatus::Partial, "unsupported-core-to-core-schema-version"};
+  }
+  const bool has_mode = result_json["mode"].is_string() &&
+                        result_json["mode"] == Constants::CORE_TO_CORE_JSON_MODE_NAME;
+  const bool has_status =
+      result_json.contains("status") && result_json["status"].is_string();
+  const bool has_results_complete =
+      result_json.contains("results_complete") &&
+      result_json["results_complete"].is_boolean();
+  const bool has_run_accepted = result_json.contains("run_accepted") &&
+                                result_json["run_accepted"].is_boolean();
+  if (!has_mode || !has_status || !has_results_complete || !has_run_accepted) {
+    return {SweepAttemptStatus::Partial, "invalid-core-to-core-schema-contract"};
+  }
+
+  const std::string status = optional_string(result_json, "status");
+  const std::string reason = optional_string(result_json, "reason_code");
+  if (status == "complete" &&
+      result_json["results_complete"].get<bool>() &&
+      result_json["run_accepted"].get<bool>()) {
     return {SweepAttemptStatus::Complete, ""};
   }
   if (status == "interrupted") {
-    return {SweepAttemptStatus::Interrupted, "nested-core-to-core-run-interrupted"};
+    return {SweepAttemptStatus::Interrupted,
+            reason.empty() ? "nested-core-to-core-run-interrupted" : reason};
+  }
+  if (status == "unsupported") {
+    return {SweepAttemptStatus::Failed,
+            reason.empty() ? "nested-core-to-core-run-unsupported" : reason};
   }
   if (status == "failed") {
-    return {SweepAttemptStatus::Failed, "nested-core-to-core-run-failed"};
+    return {SweepAttemptStatus::Failed,
+            reason.empty() ? "nested-core-to-core-run-failed" : reason};
   }
-  return {SweepAttemptStatus::Partial, "nested-core-to-core-result-incomplete"};
+  return {SweepAttemptStatus::Partial,
+          reason.empty() ? "nested-core-to-core-result-incomplete" : reason};
 }
 
 SweepNestedCompletion classify_pattern_completion(const nlohmann::ordered_json& result_json) {

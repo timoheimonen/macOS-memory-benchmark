@@ -99,6 +99,10 @@ std::string reason_positive_int_range(long long max_val) {
   return "must be between 1 and " + std::to_string(max_val);
 }
 
+std::string reason_nonnegative_int_range(long long max_val) {
+  return "must be between 0 and " + std::to_string(max_val);
+}
+
 const std::string& reason_tlb_density_invalid() {
   static const std::string reason = "must be one of: low, medium, high";
   return reason;

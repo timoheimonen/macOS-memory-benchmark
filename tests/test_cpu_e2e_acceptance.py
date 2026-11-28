@@ -29,6 +29,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_DIR = REPO_ROOT / "script-examples"
 BANDWIDTH_VERIFIER = SCRIPT_DIR / "verify_cpu_bandwidth_result.py"
 LATENCY_VERIFIER = SCRIPT_DIR / "verify_cpu_latency_result.py"
+CORE_TO_CORE_VERIFIER = SCRIPT_DIR / "verify_core_to_core_result.py"
 LLM_VERIFIER = SCRIPT_DIR / "verify_llm_result.py"
 
 BANDWIDTH_METHODOLOGY = "cpu-bandwidth-v1-arm64-calibrated-seeded-balanced"
@@ -1452,7 +1453,10 @@ class Tier4FaultToleranceDeterminismAndRegressionTests(E2EAcceptanceTestCase):
             proc_c = self.run_binary(["-C", "-r", "1", "-n", "1", "-o", str(c_out)], cwd=cwd)
             self.assert_run_succeeded(proc_c, "sibling -C")
             doc_c = self.assert_atomic_json_file(c_out)
-            self.assertEqual(doc_c["configuration"]["mode"], "analyze_core2core")
+            self.assertEqual(doc_c["schema_version"], 3)
+            self.assertEqual(doc_c["mode"], "analyze_core2core")
+            self.assertTrue(doc_c["run_accepted"])
+            self.invoke_verifier(CORE_TO_CORE_VERIFIER, c_out, expected_exit=0)
 
             # -G GPU bandwidth smoke (accept complete or unsupported if Metal unavailable)
             g_out = cwd / "gpu.json"

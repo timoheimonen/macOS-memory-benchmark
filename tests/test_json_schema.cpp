@@ -26,8 +26,9 @@
 #include <utility>
 #include <vector>
 
-#include "benchmark/core_to_core_latency_json.h"
 #include "core/config/constants.h"
+#include "core/config/version.h"
+#include "core_to_core/core_to_core_latency_json.h"
 #include "output/console/messages/messages_api.h"
 #include "output/json/json_output/json_output_api.h"
 #include "tlb_analysis/tlb_json.h"
@@ -207,6 +208,28 @@ struct TlbSchemaFixture {
     return ctx;
   }
 };
+
+CoreToCoreLatencyMetadata make_core_to_core_metadata() {
+  CoreToCoreLatencyMetadata metadata;
+  metadata.build_manifest = build_provenance_manifest_json(
+      R"({"manifest_version":1,"status":"complete","reason_code":"complete","git_commit":"abc123","git_dirty":false,"compiler":"clang++","compile_flags":"-std=c++17","link_flags":"","target_arch":"arm64","sdk":"macosx","min_os":"26.0"})",
+      std::string(64, 'a'));
+  metadata.timestamp = "2026-01-01T00:00:00Z";
+  metadata.cpu_name = "test-cpu";
+  metadata.macos_version = "26.0";
+  metadata.performance_core_count = 4;
+  metadata.efficiency_core_count = 6;
+  metadata.logical_core_count = 10;
+  metadata.page_size_bytes = 16384;
+  metadata.l1_data_cache_bytes = 131072;
+  metadata.l2_data_cache_bytes = 4194304;
+  metadata.available_memory_bytes = 8589934592ULL;
+  metadata.available_memory_source = "sysctl-hw.memsize";
+  metadata.main_thread_qos = {true, true, 0};
+  metadata.environment_start = {"nominal", true, false, 16ULL * 1024ULL * 1024ULL * 1024ULL};
+  metadata.environment_end = metadata.environment_start;
+  return metadata;
+}
 
 }  // namespace
 
@@ -529,41 +552,89 @@ TEST(JsonSchemaTest, TlbAnalysisBuilderCoversStatusesAndExporterHandlesUnavailab
   EXPECT_NE(fallback_large["reason"].get<std::string>().find("512 MiB"), std::string::npos);
 }
 
-TEST(JsonSchemaTest, CoreToCoreV2AuditTrailAndIncompleteStates) {
+TEST(JsonSchemaTest, CoreToCoreSchemaV3AuditTrailAndIncompleteStates) {
   struct StatusCase {
+    const char* name;
     const char* command_status;
+    const char* reason_code;
     CoreToCoreMeasurementStatus scenario_status;
+    bool results_complete;
+    bool context_run_accepted;
+    bool checkpoint_failed;
+    bool interruption_requested;
   };
-  const std::string cpu_name = "test-cpu";
+  const CoreToCoreLatencyMetadata metadata = make_core_to_core_metadata();
 
-  for (const StatusCase& status_case : {StatusCase{"failed", CoreToCoreMeasurementStatus::Failed},
-                                        StatusCase{"interrupted", CoreToCoreMeasurementStatus::Interrupted}}) {
-    SCOPED_TRACE(status_case.command_status);
+  for (const StatusCase& status_case : {
+           StatusCase{"failed", "failed", "measurement-failed", CoreToCoreMeasurementStatus::Failed, false, false, false,
+                      false},
+           StatusCase{"interrupted", "interrupted", "interruption-requested", CoreToCoreMeasurementStatus::Interrupted,
+                      false, false, false, true},
+           StatusCase{"checkpoint-failed-overrides-complete", "complete", "checkpoint-write-failed",
+                      CoreToCoreMeasurementStatus::Measured, true, true, true, false},
+       }) {
+    SCOPED_TRACE(status_case.name);
     CoreToCoreLatencyConfig config;
     config.loop_count = 2;
     config.latency_sample_count = 1;
     CoreToCoreLatencyScenarioResult scenario;
     scenario.scenario_name = Constants::CORE_TO_CORE_SCENARIO_NO_AFFINITY;
     scenario.status = status_case.scenario_status;
-    scenario.status_reason = "command-incomplete";
+    scenario.status_reason = status_case.reason_code;
     scenario.planned_loops = 2;
-    scenario.completed_loops = 1;
+    scenario.completed_loops = status_case.results_complete ? 2 : 1;
     const std::vector<CoreToCoreLatencyScenarioResult> scenarios = {scenario};
-    const CoreToCoreLatencyJsonContext context = {config, cpu_name, 4,   6,  20000, 1000000,
-                                                  2000,   scenarios, 1.5, status_case.command_status, 6, 1};
+    const CoreToCoreLatencyJsonContext context = {
+        config,
+        metadata,
+        mach_timebase_info_data_t{125, 3},
+        20000,
+        1000000,
+        2000,
+        scenarios,
+        1.5,
+        status_case.command_status,
+        status_case.reason_code,
+        status_case.results_complete,
+        status_case.context_run_accepted,
+        status_case.interruption_requested,
+        false,
+        status_case.checkpoint_failed ? "checkpoint write failed" : "",
+        1,
+        status_case.results_complete ? 1u : 0u,
+        2,
+        2,
+        scenario.completed_loops,
+        2,
+        2,
+        2,
+        status_case.results_complete ? 2u : 1u,
+        2000000,
+        1000000,
+        status_case.checkpoint_failed,
+        1,
+        status_case.checkpoint_failed ? 0u : 1u,
+        "terminal",
+        1,
+    };
 
     const nlohmann::ordered_json payload = build_core_to_core_latency_json(context);
-    const nlohmann::ordered_json& result = payload["core_to_core_latency"];
-    EXPECT_EQ(payload[JsonKeys::CONFIGURATION]["schema_version"], 2);
-    EXPECT_EQ(result["status"], status_case.command_status);
-    EXPECT_EQ(result["planned_measurements"], 6u);
-    EXPECT_EQ(result["completed_measurements"], 1u);
-    EXPECT_FALSE(result["measurements_complete"]);
-    EXPECT_FALSE(result["affinity_hint_comparison_interpretable"]);
-    ASSERT_EQ(result["scenarios"].size(), 1u);
-    EXPECT_EQ(result["scenarios"][0]["status"], core_to_core_measurement_status_to_string(status_case.scenario_status));
-    EXPECT_EQ(result["scenarios"][0]["planned_loops"], 2u);
-    EXPECT_EQ(result["scenarios"][0]["completed_loops"], 1u);
+    EXPECT_EQ(payload["schema_version"], Constants::CORE_TO_CORE_JSON_SCHEMA_VERSION);
+    EXPECT_EQ(payload["mode"], Constants::CORE_TO_CORE_JSON_MODE_NAME);
+    EXPECT_EQ(payload["methodology_version"], Constants::CORE_TO_CORE_METHODOLOGY_VERSION);
+    EXPECT_EQ(payload["status"], status_case.command_status);
+    EXPECT_EQ(payload["reason_code"], status_case.reason_code);
+    EXPECT_EQ(payload["results_complete"], status_case.results_complete);
+    EXPECT_FALSE(payload["run_accepted"].get<bool>());
+    EXPECT_EQ(payload["interruption_requested"], status_case.interruption_requested);
+    EXPECT_EQ(payload["counters"]["planned_measurements"], 2u);
+    EXPECT_EQ(payload["counters"]["measured_measurements"], status_case.results_complete ? 2u : 1u);
+    EXPECT_EQ(payload["checkpoint_lifecycle"]["checkpoint_failed"], status_case.checkpoint_failed);
+    EXPECT_FALSE(payload["interpretation"]["affinity_hint_comparison_interpretable"].get<bool>());
+    ASSERT_EQ(payload["scenarios"].size(), 1u);
+    EXPECT_EQ(payload["scenarios"][0]["status"], core_to_core_measurement_status_to_string(status_case.scenario_status));
+    EXPECT_EQ(payload["scenarios"][0]["planned_loops"], 2u);
+    EXPECT_EQ(payload["scenarios"][0]["completed_loops"], scenario.completed_loops);
   }
 
   {
@@ -571,6 +642,10 @@ TEST(JsonSchemaTest, CoreToCoreV2AuditTrailAndIncompleteStates) {
     CoreToCoreLatencyConfig config;
     config.loop_count = 1;
     config.latency_sample_count = 2;
+    config.output_file = "core2core.json";
+    config.user_specified_loop_count = true;
+    config.user_specified_latency_samples = true;
+    config.argv = {"./memory_benchmark", "-C", "-r", "1", "-n", "2", "-o", "core2core.json"};
 
     ThreadHintStatus initiator_hint;
     initiator_hint.qos_applied = true;
@@ -583,11 +658,14 @@ TEST(JsonSchemaTest, CoreToCoreV2AuditTrailAndIncompleteStates) {
     loop_record.loop_index = 0;
     loop_record.order_position = 1;
     loop_record.status = CoreToCoreMeasurementStatus::Measured;
+    loop_record.attempted = true;
     loop_record.round_trip_ns = 70.0;
     loop_record.headline_elapsed_seconds = 0.250;
+    loop_record.headline_cpu_raw = MachTimingSnapshot{1000, 7000, 6000, 125, 3};
     loop_record.duration_quality = "within-target-window";
     loop_record.sample_start_index = 0;
     loop_record.completed_sample_windows = 2;
+    loop_record.sample_window_delta_ticks = {150, 160};
     loop_record.initiator_hint = initiator_hint;
     loop_record.responder_hint = responder_hint;
 
@@ -595,46 +673,135 @@ TEST(JsonSchemaTest, CoreToCoreV2AuditTrailAndIncompleteStates) {
     scenario.scenario_name = Constants::CORE_TO_CORE_SCENARIO_SAME_AFFINITY;
     scenario.loop_round_trip_ns = {70.0};
     scenario.sample_round_trip_ns = {69.0, 71.0};
+    scenario.affinity_requested = true;
+    scenario.initiator_affinity_tag = 1;
+    scenario.responder_affinity_tag = 1;
     scenario.initiator_hint = initiator_hint;
     scenario.responder_hint = responder_hint;
-    scenario.work_plan = {true, 100000, 0.007, 70.0, 350000, 3500000, 14000};
+    scenario.work_plan = {
+        true,
+        Constants::CORE_TO_CORE_CALIBRATION_WARMUP_ROUND_TRIPS,
+        100000,
+        0.007,
+        70.0,
+        350000,
+        3500000,
+        14000,
+    };
+    scenario.calibration_cpu_raw = MachTimingSnapshot{100, 268, 168, 125, 3};
     scenario.loop_records = {loop_record};
     scenario.status = CoreToCoreMeasurementStatus::Measured;
     scenario.planned_loops = 1;
     scenario.completed_loops = 1;
 
     const std::vector<CoreToCoreLatencyScenarioResult> scenarios = {scenario};
-    const CoreToCoreLatencyJsonContext context = {config, cpu_name, 4,   6,  20000, 1000000,
-                                                  2000,   scenarios, 1.5, "complete", 1, 1};
+    const CoreToCoreLatencyJsonContext context = {
+        config,
+        metadata,
+        mach_timebase_info_data_t{125, 3},
+        20000,
+        1000000,
+        2000,
+        scenarios,
+        1.5,
+        "complete",
+        "complete",
+        true,
+        true,
+        false,
+        true,
+        "",
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        3864000,
+        3864000,
+        false,
+        0,
+        0,
+        "terminal",
+        1,
+    };
 
-    const nlohmann::json output = build_core_to_core_latency_json(context);
-    EXPECT_EQ(output[JsonKeys::CONFIGURATION]["schema_version"], 2);
-    EXPECT_EQ(output[JsonKeys::CONFIGURATION]["methodology_version"],
-              "core2core-v3-calibrated-balanced-auditable-128b-isolation");
-    EXPECT_EQ(output[JsonKeys::CONFIGURATION]["scenario_schedule"], "cyclic-latin-square-across-count-loops");
-    EXPECT_EQ(output[JsonKeys::CONFIGURATION]["calibration_warmup_round_trips"],
-              Constants::CORE_TO_CORE_CALIBRATION_WARMUP_ROUND_TRIPS);
+    const nlohmann::ordered_json output = build_core_to_core_latency_json(context);
+    EXPECT_EQ(output["schema_version"], 3);
+    EXPECT_EQ(output["mode"], Constants::CORE_TO_CORE_JSON_MODE_NAME);
+    EXPECT_EQ(output["methodology_version"], Constants::CORE_TO_CORE_METHODOLOGY_VERSION);
+    EXPECT_EQ(output["component_identities"]["version"], Constants::CORE_TO_CORE_COMPONENT_IDENTITY_VERSION);
+    EXPECT_EQ(output["component_identities"]["asm_protocol_version"], Constants::CORE_TO_CORE_ASM_PROTOCOL_VERSION);
+    EXPECT_EQ(output["component_identities"]["schedule_policy"], Constants::CORE_TO_CORE_SCHEDULE_POLICY);
+    EXPECT_EQ(output["component_identities"]["run_policy_version"], Constants::CORE_TO_CORE_RUN_POLICY_VERSION);
+    EXPECT_EQ(output["software"]["version"], SOFTVERSION);
+    EXPECT_EQ(output["software"]["timestamp"], "2026-01-01T00:00:00Z");
+    EXPECT_EQ(output["build_manifest"]["binary_sha256"], std::string(64, 'a'));
 
-    const nlohmann::json result = output["core_to_core_latency"];
-    EXPECT_EQ(result["status"], "complete");
-    EXPECT_TRUE(result["measurements_complete"]);
-    EXPECT_TRUE(result["affinity_hint_comparison_interpretable"]);
-    const nlohmann::json scenario_json = result["scenarios"][0];
+    const nlohmann::ordered_json& cfg = output[JsonKeys::CONFIGURATION];
+    EXPECT_EQ(cfg["loop_count"], 1);
+    EXPECT_EQ(cfg["latency_samples"], 2);
+    EXPECT_EQ(cfg["scenario_schedule"], Constants::CORE_TO_CORE_SCHEDULE_POLICY);
+    EXPECT_EQ(cfg["calibration_warmup_round_trips"], Constants::CORE_TO_CORE_CALIBRATION_WARMUP_ROUND_TRIPS);
+    EXPECT_EQ(cfg["maximum_round_trips_per_phase"], Constants::CORE_TO_CORE_MAX_ROUND_TRIPS);
+    EXPECT_EQ(cfg["output_file"], "core2core.json");
+    EXPECT_EQ(cfg["argv"], config.argv);
+    EXPECT_EQ(cfg["resolved_sources"]["count"], "explicit");
+    EXPECT_EQ(cfg["resolved_sources"]["latency_samples"], "explicit");
+
+    EXPECT_EQ(output["timing"]["mach_timebase"]["numer"], 125u);
+    EXPECT_EQ(output["timing"]["mach_timebase"]["denom"], 3u);
+    EXPECT_EQ(output["status"], "complete");
+    EXPECT_EQ(output["reason_code"], "complete");
+    EXPECT_TRUE(output["results_complete"].get<bool>());
+    EXPECT_TRUE(output["run_accepted"].get<bool>());
+    EXPECT_TRUE(output["scenario_order_balance_complete"].get<bool>());
+    EXPECT_TRUE(output["diagnostic"].is_null());
+
+    EXPECT_EQ(output["counters"]["planned_scenarios"], 1u);
+    EXPECT_EQ(output["counters"]["completed_scenarios"], 1u);
+    EXPECT_EQ(output["counters"]["planned_round_trips"], "3864000");
+    EXPECT_EQ(output["counters"]["completed_round_trips"], "3864000");
+
+    EXPECT_TRUE(output["interpretation"]["affinity_hint_comparison_interpretable"].get<bool>());
+    EXPECT_FALSE(output["interpretation"]["hard_pinning_supported"].get<bool>());
+    EXPECT_TRUE(output["interpretation"]["affinity_tags_are_hints"].get<bool>());
+    EXPECT_EQ(output["interpretation"]["shared_state_isolation_bytes"],
+              Constants::CORE_TO_CORE_SHARED_STATE_ISOLATION_BYTES);
+    EXPECT_EQ(output["checkpoint_lifecycle"]["current_request"], "terminal");
+    EXPECT_EQ(output["checkpoint_lifecycle"]["checkpoint_policy"], "bounded-loop-snapshots");
+    EXPECT_EQ(output["environment"]["processor_name"], "test-cpu");
+    EXPECT_EQ(output["environment"]["start"]["thermal_state"], "nominal");
+    EXPECT_TRUE(output["quality_warnings"].empty());
+
+    const nlohmann::ordered_json& scenario_json = output["scenarios"][0];
     EXPECT_EQ(scenario_json["headline_round_trip_ns"], 70.0);
+    EXPECT_EQ(scenario_json["headline_statistic"], "median-p50");
+    EXPECT_EQ(scenario_json["work_plan"]["calibration_warmup_round_trips"],
+              Constants::CORE_TO_CORE_CALIBRATION_WARMUP_ROUND_TRIPS);
     EXPECT_EQ(scenario_json["work_plan"]["headline_round_trips"], 3500000u);
+    EXPECT_EQ(scenario_json["calibration_cpu_raw"]["delta_ticks"], "168");
+    EXPECT_EQ(scenario_json["calibration_cpu_raw"]["timebase_numer"], 125u);
+    EXPECT_EQ(scenario_json["thread_hints"]["all_measured_initiator_affinity_applied"], true);
     EXPECT_EQ(scenario_json["loop_records"][0]["order_position"], 1u);
+    EXPECT_EQ(scenario_json["loop_records"][0]["headline_cpu_raw"]["delta_ticks"], "6000");
     EXPECT_EQ(scenario_json["loop_records"][0]["sample_window_range"]["count"], 2u);
+    EXPECT_EQ(scenario_json["loop_records"][0]["sample_window_delta_ticks"],
+              nlohmann::ordered_json::array({"150", "160"}));
   }
 }
 
-TEST(JsonSchemaTest, CoreToCoreBuilderSerializesOneWayValuesAndThreadHints) {
-  for (size_t population : {size_t{1}, size_t{2}}) {
+TEST(JsonSchemaTest, CoreToCoreBuilderSerializesOneWayValuesStatisticsAndQualityWarnings) {
+  const CoreToCoreLatencyMetadata base_metadata = make_core_to_core_metadata();
+  for (size_t population : {size_t{0}, size_t{1}, size_t{2}}) {
     SCOPED_TRACE(population);
     CoreToCoreLatencyConfig config;
-    config.loop_count = static_cast<int>(population);
+    config.loop_count = static_cast<int>(std::max<size_t>(1, population));
     config.latency_sample_count = static_cast<int>(population);
 
-    const std::string cpu_name = "test-cpu";
     ThreadHintStatus initiator_hint;
     initiator_hint.qos_applied = true;
     initiator_hint.qos_code = 0;
@@ -651,51 +818,154 @@ TEST(JsonSchemaTest, CoreToCoreBuilderSerializesOneWayValuesAndThreadHints) {
     responder_hint.affinity_code = 0;
     responder_hint.affinity_tag = 2;
 
-    const std::vector<CoreToCoreLatencyScenarioResult> scenarios = {
-        {
-            Constants::CORE_TO_CORE_SCENARIO_SAME_AFFINITY,
-            population == 2 ? std::vector<double>{12.0, 18.0} : std::vector<double>{10.0},
-            population == 2 ? std::vector<double>{15.0, 17.0} : std::vector<double>{10.5},
-            initiator_hint,
-            responder_hint,
-        },
-    };
-
-    const CoreToCoreLatencyJsonContext context = {
-        config, cpu_name, 4, 6, 100, 200, 20, scenarios, 4.5,
-    };
-
-    const nlohmann::json output_json = build_core_to_core_latency_json(context);
-
-    EXPECT_EQ(output_json[JsonKeys::CONFIGURATION][JsonKeys::MODE], Constants::CORE_TO_CORE_JSON_MODE_NAME);
-    ASSERT_TRUE(output_json["core_to_core_latency"].is_object());
-    ASSERT_EQ(output_json["core_to_core_latency"]["scenarios"].size(), 1u);
-    const nlohmann::json scenario_json = output_json["core_to_core_latency"]["scenarios"][0];
-    EXPECT_EQ(scenario_json["name"], Constants::CORE_TO_CORE_SCENARIO_SAME_AFFINITY);
-    if (population == 1) {
-      for (const char* key : {"round_trip_ns", "one_way_estimate_ns", JsonKeys::SAMPLES_NS}) {
-        EXPECT_FALSE(scenario_json[key].contains(JsonKeys::STATISTICS));
-      }
+    CoreToCoreLatencyScenarioResult scenario;
+    scenario.scenario_name = Constants::CORE_TO_CORE_SCENARIO_SAME_AFFINITY;
+    scenario.affinity_requested = true;
+    scenario.initiator_affinity_tag = 1;
+    scenario.responder_affinity_tag = 2;
+    scenario.initiator_hint = initiator_hint;
+    scenario.responder_hint = responder_hint;
+    scenario.status = CoreToCoreMeasurementStatus::Measured;
+    scenario.planned_loops = static_cast<size_t>(config.loop_count);
+    scenario.completed_loops = static_cast<size_t>(config.loop_count);
+    if (population == 0) {
+      scenario.loop_round_trip_ns = {10.0};
+      scenario.sample_round_trip_ns = {};
+    } else if (population == 1) {
+      scenario.loop_round_trip_ns = {10.0};
+      scenario.sample_round_trip_ns = {10.5};
     } else {
-      const nlohmann::json samples_json = scenario_json[JsonKeys::SAMPLES_NS];
-      EXPECT_EQ(samples_json[JsonKeys::VALUES], nlohmann::json::array({15.0, 17.0}));
+      scenario.loop_round_trip_ns = {12.0, 18.0};
+      scenario.sample_round_trip_ns = {15.0, 17.0};
+    }
+    for (size_t loop = 0; loop < scenario.loop_round_trip_ns.size(); ++loop) {
+      CoreToCoreLoopRecord rec;
+      rec.loop_index = loop;
+      rec.order_position = 0;
+      rec.status = CoreToCoreMeasurementStatus::Measured;
+      rec.attempted = true;
+      rec.round_trip_ns = scenario.loop_round_trip_ns[loop];
+      rec.headline_elapsed_seconds = 0.2;
+      rec.duration_quality = "within-target-window";
+      rec.initiator_hint = initiator_hint;
+      rec.responder_hint = responder_hint;
+      scenario.loop_records.push_back(rec);
+    }
+
+    const std::vector<CoreToCoreLatencyScenarioResult> scenarios = {scenario};
+    const CoreToCoreLatencyJsonContext context = {
+        config,
+        base_metadata,
+        mach_timebase_info_data_t{1, 1},
+        100,
+        200,
+        20,
+        scenarios,
+        4.5,
+        "complete",
+        "complete",
+        true,
+        true,
+        false,
+        true,
+        "",
+        1,
+        1,
+        scenario.planned_loops,
+        scenario.planned_loops,
+        scenario.completed_loops,
+        scenario.planned_loops,
+        scenario.planned_loops,
+        scenario.planned_loops,
+        scenario.completed_loops,
+        200,
+        200,
+        false,
+        0,
+        0,
+        "terminal",
+        1,
+    };
+
+    const nlohmann::ordered_json output_json = build_core_to_core_latency_json(context);
+    EXPECT_EQ(output_json["schema_version"], Constants::CORE_TO_CORE_JSON_SCHEMA_VERSION);
+    EXPECT_EQ(output_json["mode"], Constants::CORE_TO_CORE_JSON_MODE_NAME);
+    ASSERT_EQ(output_json["scenarios"].size(), 1u);
+    const nlohmann::ordered_json& scenario_json = output_json["scenarios"][0];
+    EXPECT_EQ(scenario_json["name"], Constants::CORE_TO_CORE_SCENARIO_SAME_AFFINITY);
+
+    const nlohmann::ordered_json& samples_json = scenario_json[JsonKeys::SAMPLES_NS];
+    if (population == 0) {
+      EXPECT_TRUE(samples_json[JsonKeys::VALUES].empty());
+      EXPECT_TRUE(samples_json[JsonKeys::STATISTICS].is_null());
+      ASSERT_TRUE(scenario_json["round_trip_ns"][JsonKeys::STATISTICS].is_object());
+      EXPECT_EQ(scenario_json["round_trip_ns"][JsonKeys::STATISTICS]["sample_count"], 1u);
+    } else if (population == 1) {
       ASSERT_TRUE(samples_json[JsonKeys::STATISTICS].is_object());
+      EXPECT_EQ(samples_json[JsonKeys::STATISTICS]["sample_count"], 1u);
+      EXPECT_DOUBLE_EQ(samples_json[JsonKeys::STATISTICS]["stddev"].get<double>(), 0.0);
+    } else {
+      EXPECT_EQ(samples_json[JsonKeys::VALUES], nlohmann::ordered_json::array({15.0, 17.0}));
+      ASSERT_TRUE(samples_json[JsonKeys::STATISTICS].is_object());
+      EXPECT_EQ(samples_json[JsonKeys::STATISTICS]["sample_count"], 2u);
       EXPECT_DOUBLE_EQ(samples_json[JsonKeys::STATISTICS]["average"].get<double>(), 16.0);
       EXPECT_DOUBLE_EQ(samples_json[JsonKeys::STATISTICS]["median"].get<double>(), 16.0);
-
       ASSERT_EQ(scenario_json["one_way_estimate_ns"][JsonKeys::VALUES].size(), 2u);
       EXPECT_DOUBLE_EQ(scenario_json["one_way_estimate_ns"][JsonKeys::VALUES][0].get<double>(), 6.0);
       EXPECT_DOUBLE_EQ(scenario_json["one_way_estimate_ns"][JsonKeys::VALUES][1].get<double>(), 9.0);
     }
-    ASSERT_TRUE(scenario_json["thread_hints"].contains("initiator"));
-    ASSERT_TRUE(scenario_json["thread_hints"].contains("responder"));
-    EXPECT_EQ(scenario_json["thread_hints"]["initiator"]["affinity_tag"], 1);
-    EXPECT_EQ(scenario_json["thread_hints"]["responder"]["qos_code"], 6);
-    EXPECT_TRUE(scenario_json["thread_hints"]["initiator"].contains("qos_applied"));
-    EXPECT_TRUE(scenario_json["thread_hints"]["initiator"].contains("qos_code"));
-    EXPECT_TRUE(scenario_json["thread_hints"]["initiator"].contains("affinity_requested"));
-    EXPECT_TRUE(scenario_json["thread_hints"]["initiator"].contains("affinity_applied"));
-    EXPECT_TRUE(scenario_json["thread_hints"]["initiator"].contains("affinity_code"));
-    EXPECT_TRUE(scenario_json["thread_hints"]["initiator"].contains("affinity_tag"));
+
+    EXPECT_TRUE(scenario_json["thread_hints"]["qos_requested"].get<bool>());
+    EXPECT_TRUE(scenario_json["thread_hints"]["affinity_requested"].get<bool>());
+    EXPECT_EQ(scenario_json["thread_hints"]["initiator_affinity_tag"], 1);
+    EXPECT_EQ(scenario_json["thread_hints"]["responder_affinity_tag"], 2);
+    EXPECT_FALSE(scenario_json["thread_hints"]["all_measured_initiator_affinity_applied"].get<bool>());
+    EXPECT_FALSE(scenario_json["thread_hints"]["all_measured_responder_qos_applied"].get<bool>());
+    ASSERT_FALSE(scenario_json["loop_records"].empty());
+    const nlohmann::ordered_json& loop_hints = scenario_json["loop_records"][0]["thread_hints"];
+    EXPECT_EQ(loop_hints["initiator"]["affinity_tag"], 1);
+    EXPECT_EQ(loop_hints["responder"]["qos_code"], 6);
+    EXPECT_TRUE(loop_hints["initiator"].contains("qos_applied"));
+    EXPECT_TRUE(loop_hints["initiator"].contains("affinity_requested"));
+    EXPECT_TRUE(loop_hints["initiator"].contains("affinity_applied"));
+    EXPECT_TRUE(loop_hints["initiator"].contains("affinity_code"));
+  }
+
+  {
+    SCOPED_TRACE("quality-warning-tokens");
+    CoreToCoreLatencyConfig config;
+    config.loop_count = 3;
+    config.latency_sample_count = 0;
+
+    CoreToCoreLatencyMetadata warn_meta = base_metadata;
+    warn_meta.environment_end.thermal_state = "serious";
+    warn_meta.main_thread_qos = {true, false, 1};
+
+    CoreToCoreLoopRecord bad_loop;
+    bad_loop.status = CoreToCoreMeasurementStatus::Measured;
+    bad_loop.duration_quality = "below-target-window";
+    bad_loop.initiator_hint = {false, 1, true, false, 5, 1};
+    bad_loop.responder_hint = {false, 1, true, false, 5, 1};
+
+    CoreToCoreLatencyScenarioResult warn_scenario;
+    warn_scenario.scenario_name = Constants::CORE_TO_CORE_SCENARIO_NO_AFFINITY;
+    warn_scenario.completed_loops = 3;
+    warn_scenario.loop_round_trip_ns = {10.0, 20.0, 30.0};
+    warn_scenario.loop_records = {bad_loop, bad_loop, bad_loop};
+    const std::vector<CoreToCoreLatencyScenarioResult> scenarios = {warn_scenario};
+
+    CoreToCoreLatencyJsonContext warn_ctx = {
+        config,   warn_meta, std::nullopt, 20000, 1000000, 2000, scenarios, 1.0,
+        "complete", "complete", true, true, false, false, "", 1, 1, 3, 3, 3, 3, 3, 3, 3, 1, 1, false, 0, 0, "terminal", 1};
+    const std::vector<std::string> warnings = collect_core_to_core_quality_warning_tokens(warn_ctx);
+    EXPECT_EQ(warnings, (std::vector<std::string>{
+                            "environment-not-nominal",
+                            "main-thread-qos-not-applied",
+                            "scenario-order-not-balanced",
+                            "worker-qos-not-applied",
+                            "affinity-hints-not-applied",
+                            "no_affinity_hint-duration-below-target-window",
+                            "no_affinity_hint-high-cv",
+                        }));
   }
 }

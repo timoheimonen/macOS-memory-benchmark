@@ -24,10 +24,18 @@
 #ifndef CORE_TO_CORE_LATENCY_INTERNAL_H
 #define CORE_TO_CORE_LATENCY_INTERNAL_H
 
+#include <cstdint>
+#include <functional>
+#include <mach/mach_time.h>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
-#include "benchmark/core_to_core_latency.h"
+#include "core/audit/host_environment.h"
+#include "core/timing/timer.h"
+#include "core_to_core/core_to_core_latency.h"
+#include "third_party/nlohmann/json.hpp"
 
 struct ScenarioDescriptor {
   std::string name;
@@ -41,8 +49,10 @@ struct ScenarioMeasurement {
   std::string status_reason;
   double round_trip_ns = 0.0;
   double headline_elapsed_seconds = 0.0;
+  std::optional<MachTimingSnapshot> headline_cpu_raw;
   std::string duration_quality;
   std::vector<double> samples_ns;
+  std::vector<uint64_t> sample_window_delta_ticks;
   ThreadHintStatus initiator_hint;
   ThreadHintStatus responder_hint;
 };
@@ -51,6 +61,29 @@ struct CoreToCoreFailureInjection {
   bool fail_timer_creation = false;
   bool fail_responder_startup = false;
   bool fail_initiator_startup = false;
+};
+
+/** @brief Deterministic test-hook table for core-to-core runner orchestration tests. */
+struct CoreToCoreRunnerTestHooks {
+  std::function<bool(const ScenarioDescriptor& scenario,
+                     const CoreToCoreWorkPlan& work_plan,
+                     int sample_count,
+                     ScenarioMeasurement& out_measurement)>
+      execute_scenario_override;
+  std::function<bool()> stop_requested;
+  std::function<void(size_t loop_index,
+                     size_t order_position,
+                     const ScenarioDescriptor& scenario)>
+      before_measurement_hook;
+  std::optional<bool> persists_checkpoints_override;
+  std::function<std::pair<size_t, size_t>()> observe_file_writes_override;
+  std::function<int(const nlohmann::ordered_json& payload, bool announce_success)>
+      write_checkpoint_override;
+  std::function<AuditHostEnvironmentSnapshot()> capture_environment;
+  std::function<nlohmann::ordered_json()> build_manifest;
+  std::function<double()> elapsed_seconds;
+  std::function<std::string()> utc_timestamp;
+  std::optional<mach_timebase_info_data_t> timebase_override;
 };
 
 std::string classify_core_to_core_duration_quality(double elapsed_seconds);
@@ -72,5 +105,13 @@ bool build_core_to_core_work_plan(double pilot_elapsed_seconds, CoreToCoreWorkPl
 bool execute_single_scenario(const ScenarioDescriptor& scenario, const CoreToCoreWorkPlan& work_plan, int sample_count,
                              ScenarioMeasurement& out_measurement,
                              const CoreToCoreFailureInjection* failure_injection = nullptr);
+
+/**
+ * @brief Run core-to-core orchestration with optional session, collection buffer, and test hooks.
+ */
+int run_core_to_core_latency_with_hooks(const CoreToCoreLatencyConfig& config,
+                                        JsonOutputSession* output_session,
+                                        nlohmann::ordered_json* collected_json,
+                                        const CoreToCoreRunnerTestHooks* hooks = nullptr);
 
 #endif  // CORE_TO_CORE_LATENCY_INTERNAL_H

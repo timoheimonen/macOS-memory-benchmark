@@ -94,9 +94,10 @@ make test-script-examples  # current script-example JSON entry paths
 make test-patterns-verifier # independent patterns artifact & mutation tests
 make test-cpu-verifiers    # independent CPU bandwidth, CPU latency & patterns verifier tests
 make test-tlb-verifier     # independent TLB schema-5 artifact & mutation tests
+make test-core2core-verifier # independent core-to-core schema-3 artifact & mutation tests
 make test-llm-verifier     # independent LLM artifact contract and mutation tests
 make test-integration      # real Apple Silicon/CLI workflows
-make test-all              # all GTest cases, then script-example, LLM verifier, CPU verifier, and TLB verifier tests
+make test-all              # all GTest cases, then script-example, LLM verifier, CPU verifier, TLB verifier, and core-to-core verifier tests
 make coverage-unit        # isolated LLVM report under /tmp
 make coverage-all
 ```
@@ -106,7 +107,7 @@ production C++ and Objective-C++ only and excludes tests, GoogleTest, the bundle
 assembly. The macOS 26.0 build links the system Metal and Foundation frameworks. GPU kernels are embedded MSL 2.3
 source compiled at runtime; the optional offline Metal Toolchain is not required.
 
-`make test-all` requires Python 3 for its script-example, LLM verifier, CPU verifier, and TLB verifier tests. It does not require `jq`.
+`make test-all` requires Python 3 for its script-example, LLM verifier, CPU verifier, TLB verifier, and core-to-core verifier tests. It does not require `jq`.
 
 ### First run
 
@@ -872,7 +873,7 @@ leading, middle, and trailing items.
 - Places the timed token and startup/control state in distinct 128-byte-aligned storage blocks. This is a conservative
   interference-isolation boundary for current Apple Silicon targets, not evidence of a particular physical handoff path
 - Defaults to three measured loops per scenario, so bare `--analyze-core2core` reports a median headline and CV/MAD instead of only a single-loop value
-- Can be combined only with optional `--output <target>`, `--count <count>`, `--latency-samples <count>`, `--sweep count=...`, `--sweep latency-samples=...`, `--sweep-max-runs <count>`, and `--help`
+- Can be combined only with optional `--output <target>`, `--count <count>`, `--latency-samples <count>` (`0` disables sample windows), `--sweep count=...`, `--sweep latency-samples=...`, `--sweep-max-runs <count>`, and `--help`
 - Executes three scheduler-hint scenarios: `no_affinity_hint`, `same_affinity_tag`, and `different_affinity_tags`
 - Calibrates each scenario independently with an excluded 100,000-round-trip pilot after a 1,000,000-round-trip warmup
   intended to reduce pilot startup transients; that scenario's resolved plan is reused across its measured `--count`
@@ -887,25 +888,32 @@ leading, middle, and trailing items.
   sample stddev, CV, MAD, min, and max; headline CV above the project's 7.5% diagnostic threshold emits a warning
   without filtering or invalidating measured values
 - With the default 1,000 windows targeting about 1 ms, sampling alone targets roughly 9 seconds across three scenarios and three loops; add continuous headlines, warmups, calibration, thread setup, and scheduler overhead when estimating the bare command's runtime
-- Includes per-loop order, status, elapsed-duration quality, measured pooled-sample boundaries, and per-thread QoS/affinity
-  API outcomes in JSON schema 2. Invalid loops contribute no pooled samples and serialize a zero-length sample range
+- Includes per-loop order, status, Mach `cpu_raw` (`timing.mach_timebase`, `calibration_cpu_raw`, `headline_cpu_raw`,
+  `sample_window_delta_ticks[]`), elapsed-duration quality, measured pooled-sample boundaries, per-thread QoS/affinity
+  API outcomes, `build_manifest`, start/end `environment`, `checkpoint_lifecycle`, `results_complete`, and
+  `run_accepted` in unified top-level JSON schema 3 (`mode: "analyze_core2core"`,
+  `methodology_version: "core2core-v4-arm64-calibrated-balanced-128b-audited"`). Invalid loops contribute no pooled
+  samples and serialize a zero-length sample range and empty `sample_window_delta_ticks`
 - Missing, interrupted, invalid, or failed measurements are unavailable/`null`, never numeric zero. Command/scenario completion metadata states whether all planned measurements completed
-- A direct command accepts exact `--output -` for one schema-2 JSON document on stdout while routing its runtime report
-  to stderr. A real file target receives the same payload through one atomic terminal write. Once the result state is
-  initialized, interruption or measurement failure retains and emits the available audit payload
+- A direct command accepts exact `--output -` for one schema-3 JSON document on stdout while routing its runtime report
+  to stderr (skipping intermediate snapshot serialization). A real file target receives bounded completed-loop atomic
+  checkpoints (`K = max(1, ceil(count / 8))`) plus one terminal write (with failed checkpoint persistence terminal and
+  not retried, setting `run_accepted: false`). Once the result state is initialized, interruption or measurement failure
+  retains and emits the available audit payload
 - Notes explicitly that macOS user-space cannot hard-pin exact core IDs
-- Sets `affinity_hint_comparison_interpretable` only when the command completed and both workers' affinity API calls
-  returned success in every measured affinity-tag loop. The field excludes QoS and calibration-pilot outcomes and does
-  not prove physical placement; otherwise affinity-scenario deltas must not be treated as an affinity-policy comparison
+- Sets `interpretation.affinity_hint_comparison_interpretable` only when `run_accepted == true` and both workers' affinity
+  API calls returned success in every measured affinity-tag loop. The field excludes QoS and calibration-pilot outcomes
+  and does not prove physical placement; otherwise affinity-scenario deltas must not be treated as an affinity-policy
+  comparison
 - Detailed methodology and JSON contract: [CORE_TO_CORE_WHITEPAPER.md](CORE_TO_CORE_WHITEPAPER.md)
 
 ### Latency-specific controls
 
 #### `--latency-samples <count>`
 
-- Sample count per latency test (`0..INT_MAX` in `--cpu-latency`, `1..INT_MAX` in `--analyze-core2core`)
+- Sample count per latency test (`0..INT_MAX` in `--cpu-latency` and `--analyze-core2core`)
 - Default: `1000`
-- In `--cpu-latency`, `0` disables sample windows; positive values run a separate pass whose windows continue from the
+- `0` disables sample windows in both `--cpu-latency` and `--analyze-core2core`; in `--cpu-latency`, positive values run a separate pass whose windows continue from the
   preceding window's terminal pointer and verify each window's end pointer (`sample-window-end-pointers`)
 - In `--cpu-latency`, the effective sample count is capped to that measurement's access count (`min(requested, access_count)`)
   so every sample window contains at least one access
@@ -978,26 +986,25 @@ leading, middle, and trailing items.
   machine-readable stdout. The sentinel is classified before path normalization
 - A supported stdout-target command emits exactly one two-space-indented UTF-8 JSON document followed by one newline
   after orchestration reaches its terminal state. Intermediate sweep and GPU checkpoint requests are
-  lazy no-ops; CPU bandwidth, CPU latency, and LLM skip intermediate snapshot preparation. None emits intermediate
+  lazy no-ops; CPU bandwidth, CPU latency, patterns, core-to-core, and LLM skip intermediate snapshot preparation. None emits intermediate
   documents
 - Post-parse human output is routed to stderr while the stdout target is active. Parse, preflight, and other pre-result
   failures leave stdout empty; `--help` remains a human-facing stdout command across all seven primary modes (including
   `--analyze-tlb --help`, `--output - --help`, and `--output=- --help`)
 - For result-producing modes, every other non-empty value is a file target, including `./-` and flag-shaped names such
   as `-G`. Thus `--output ./-` writes an ordinary file named `-`. Relative paths write under the current working
-  directory, and parent directories are created automatically. CPU bandwidth, CPU latency, patterns, GPU, and LLM-memory retain
+  directory, and parent directories are created automatically. CPU bandwidth, CPU latency, patterns, TLB, core-to-core, GPU, and LLM-memory retain
   the raw target spelling in `configuration.output_file`
 - Sweep file targets retain atomic per-attempt checkpoints (without intra-run loop snapshots). Direct `--analyze-tlb`
   file targets checkpoint atomically at completed pass boundaries (`base`, plus non-empty `refinement`/`validation`)
-  and command terminal (`checkpoint_lifecycle`, `snapshot_interval_loops: 1`); core-to-core direct file targets receive
-  one final atomic write. GPU file output retains its
-  terminal-measurement/failure checkpoints and post-release replacement. Direct CPU bandwidth, CPU latency, patterns, and LLM files
+  and command terminal (`checkpoint_lifecycle`, `snapshot_interval_loops: 1`). GPU file output retains its
+  terminal-measurement/failure checkpoints and post-release replacement. Direct CPU bandwidth, CPU latency, patterns, core-to-core, and LLM files
   snapshot every `K=max(1,ceil(count/8))` completed loops plus command terminal (`checkpoint_lifecycle`, max 8 progress
   writes, abrupt loss bound `3K`—or `K * active_patterns.size() * 3` for `-P`—completed attempts). No file is promised before the first successful snapshot, and
   failed persistence is terminal without retry
 - With GPU `--output -`, every logical checkpoint transition and post-checkpoint stop observation still runs, but its
   lazy payload builder is not invoked and no intermediate document is serialized. The command boundary writes one
-  terminal GPU schema 1 document. CPU bandwidth, CPU latency, patterns, and LLM retain task stop observations and emit one
+  terminal GPU schema 1 document. CPU bandwidth, CPU latency, patterns, core-to-core, and LLM retain task stop observations and emit one
   terminal document with no intermediate DOM. `configuration.output_file` remains `"-"`, and captured `argv` is not
   rewritten
 - GPU syntax/config errors, including a buffer below 64 MB, fail before result JSON is created. A backend-factory failure
@@ -1067,7 +1074,8 @@ leading, middle, and trailing items.
     entry has `status: "measured"`
   - TLB requires nested `mode: "analyze_tlb"`, `schema_version: 5`, `status: "complete"`, `results_complete: true`,
     and `run_accepted: true`
-  - Core-to-core requires nested `core_to_core_latency.status: "complete"` with `measurements_complete: true`
+  - Core-to-core requires nested `mode: "analyze_core2core"`, `schema_version: 3`, `status: "complete"`,
+    `results_complete: true`, and `run_accepted: true`
   - LLM-memory requires nested `mode: "llm_memory"`, `schema_version: 2`, `status: "complete"`, `results_complete: true`,
     `run_accepted: true`, and every planned `measurements[]` entry having `status: "measured"`
   Partial, interrupted, unsupported, and failed nested results never increment `completed_runs`.
@@ -1730,7 +1738,7 @@ console report.
 Every result-producing direct mode and supported sweep can serialize their payload either to a real file
 or, with the exact raw target `--output -`, once to stdout. The stdout transport does not wrap the result or change its
 measurement schema; sweep stdout is one final envelope rather than a checkpoint stream. Direct CPU bandwidth, CPU latency, patterns,
-and LLM files snapshot bounded completed-loop progress (`K=max(1,ceil(count/8))`) plus command terminal; sweep files
+core-to-core, and LLM files snapshot bounded completed-loop progress (`K=max(1,ceil(count/8))`) plus command terminal; sweep files
 checkpoint the envelope after each attempted run without intra-run loop snapshots, and stdout emits one final document
 or sweep envelope. See [API.md](API.md) for stream handling, process-status checks, current schema acceptance, and the
 transport support matrix.
@@ -2341,91 +2349,194 @@ retry. One later command exception after successful terminal persistence may wri
 A previous file cannot attest to a later failure: retain process outcome and terminal context. Stdout builds one final
 DOM; omitted/empty output disables JSON and builds none. Automatic calibration does not invent a default filename.
 
-### Core-to-core JSON shape
+### Core-to-core JSON shape (schema 3)
 
-Core-to-core file and stdout output use the same schema 2 payload and methodology
-`core2core-v3-calibrated-balanced-auditable-128b-isolation`. This abbreviated structural excerpt shows one of three scenarios and only
-its first loop record, while omitting detailed statistics/hint fields. Its counters describe the unabridged payload, and
-the displayed continuous and sample arrays are complete for the illustrated three-loop scenario:
+Core-to-core file and stdout output use the same unified top-level schema 3 payload (`mode: "analyze_core2core"`,
+`methodology_version: "core2core-v4-arm64-calibrated-balanced-128b-audited"`). This abbreviated structural excerpt shows
+one of three scenarios and only its first loop record, while omitting detailed build/environment/statistics fields:
 
 ```json
 {
+  "schema_version": 3,
+  "mode": "analyze_core2core",
+  "methodology_version": "core2core-v4-arm64-calibrated-balanced-128b-audited",
+  "component_identities": {
+    "version": "core2core-components-v1",
+    "asm_protocol_version": "core2core-arm64-ldar-stlr-128b-v1",
+    "schedule_policy": "cyclic-latin-square-across-count-loops",
+    "run_policy_version": "bounded-loop-snapshots-v1"
+  },
+  "software": {
+    "version": "<software-version>",
+    "timestamp": "YYYY-MM-DDTHH:MM:SSZ"
+  },
+  "build_manifest": { "...": "provenance + binary_sha256" },
   "configuration": {
-    "mode": "analyze_core2core",
-    "schema_version": 2,
-    "methodology_version": "core2core-v3-calibrated-balanced-auditable-128b-isolation",
-    "calibration_round_trips": 100000,
+    "loop_count": 3,
+    "latency_samples": 2,
+    "minimum_warmup_round_trips": 20000,
+    "minimum_headline_round_trips": 1000000,
+    "minimum_sample_window_round_trips": 2000,
+    "maximum_round_trips_per_phase": 100000000,
     "calibration_warmup_round_trips": 1000000,
+    "calibration_round_trips": 100000,
     "warmup_target_seconds": 0.025,
     "headline_target_seconds": 0.25,
     "headline_duration_window_seconds": {"minimum": 0.1, "maximum": 0.3},
     "sample_window_target_seconds": 0.001,
     "scenario_schedule": "cyclic-latin-square-across-count-loops",
     "headline_aggregate": "median-p50",
-    "repeatability_cv_warning_pct": 7.5
+    "repeatability_cv_warning_pct": 7.5,
+    "output_file": "core2core.json",
+    "argv": ["./memory_benchmark", "-C", "--count", "3", "--latency-samples", "2", "-o", "core2core.json"],
+    "resolved_sources": {"count": "explicit", "latency_samples": "explicit"}
   },
-  "core_to_core_latency": {
-    "status": "complete",
+  "timing": {
+    "mach_timebase": {"numer": 125, "denom": 3}
+  },
+  "scenarios": [
+    {
+      "name": "no_affinity_hint",
+      "status": "measured",
+      "status_reason": null,
+      "planned_loops": 3,
+      "completed_loops": 3,
+      "work_plan": {
+        "calibrated": true,
+        "calibration_warmup_round_trips": 1000000,
+        "calibration_round_trips": 100000,
+        "calibration_elapsed_seconds": 0.01,
+        "calibration_round_trip_ns": 100.0,
+        "warmup_round_trips": 250000,
+        "headline_round_trips": 2500000,
+        "sample_window_round_trips": 10000
+      },
+      "calibration_cpu_raw": {
+        "start_ticks": "100000",
+        "stop_ticks": "102400",
+        "delta_ticks": "2400",
+        "timebase_numer": 125,
+        "timebase_denom": 3
+      },
+      "round_trip_ns": {
+        "values": [99.0, 100.0, 101.0],
+        "statistics": {
+          "sample_count": 3,
+          "median": 100.0,
+          "coefficient_of_variation_pct": 1.0,
+          "median_absolute_deviation": 1.0
+        }
+      },
+      "headline_round_trip_ns": 100.0,
+      "headline_statistic": "median-p50",
+      "one_way_estimate_ns": {
+        "values": [49.5, 50.0, 50.5],
+        "statistics": {"sample_count": 3, "median": 50.0}
+      },
+      "samples_ns": {
+        "values": [100.2, 99.8, 100.1, 99.9, 100.3, 99.7],
+        "statistics": {"sample_count": 6, "median": 100.0}
+      },
+      "thread_hints": {
+        "qos_requested": true,
+        "affinity_requested": false,
+        "initiator_affinity_tag": 0,
+        "responder_affinity_tag": 0,
+        "all_measured_initiator_qos_applied": true,
+        "all_measured_responder_qos_applied": true,
+        "all_measured_initiator_affinity_applied": false,
+        "all_measured_responder_affinity_applied": false
+      },
+      "loop_records": [
+        {
+          "loop_index": 0,
+          "order_position": 0,
+          "status": "measured",
+          "status_reason": null,
+          "headline_elapsed_seconds": 0.2475,
+          "headline_cpu_raw": {
+            "start_ticks": "200000",
+            "stop_ticks": "6140000",
+            "delta_ticks": "5940000",
+            "timebase_numer": 125,
+            "timebase_denom": 3
+          },
+          "round_trip_ns": 99.0,
+          "one_way_estimate_ns": 49.5,
+          "duration_quality": "within-target-window",
+          "sample_window_range": {"start_index": 0, "count": 2},
+          "sample_window_delta_ticks": ["24048", "23952"],
+          "thread_hints": {
+            "initiator": {"qos_applied": true, "affinity_requested": false},
+            "responder": {"qos_applied": true, "affinity_requested": false}
+          }
+        }
+      ]
+    }
+  ],
+  "status": "complete",
+  "reason_code": "complete",
+  "results_complete": true,
+  "run_accepted": true,
+  "counters": {
+    "planned_scenarios": 3,
+    "completed_scenarios": 3,
+    "planned_loops": 3,
+    "attempted_loops": 3,
+    "completed_loops": 3,
     "planned_measurements": 9,
-    "completed_measurements": 9,
-    "measurements_complete": true,
-    "scenarios": [
-      {
-        "name": "no_affinity_hint",
-        "status": "measured",
-        "planned_loops": 3,
-        "completed_loops": 3,
-        "work_plan": {
-          "automatic_calibration": true,
-          "calibration_excluded_from_results": true,
-          "warmup_round_trips": 250000,
-          "headline_round_trips": 2500000,
-          "sample_window_round_trips": 10000
-        },
-        "headline_round_trip_ns": 100.0,
-        "headline_statistic": "median-p50-across-completed-continuous-loops",
-        "round_trip_ns": {
-          "values": [99.0, 100.0, 101.0],
-          "statistics": {
-            "median": 100.0,
-            "coefficient_of_variation_pct": 1.0,
-            "median_absolute_deviation": 1.0
-          }
-        },
-        "samples_ns": {
-          "values": [100.2, 99.8, 100.1, 99.9, 100.3, 99.7],
-          "statistics": {"median": 100.0}
-        },
-        "loop_records": [
-          {
-            "loop_index": 0,
-            "order_position": 0,
-            "status": "measured",
-            "round_trip_ns": 99.0,
-            "headline_elapsed_seconds": 0.2475,
-            "duration_quality": "within-target-window",
-            "sample_window_range": {"start_index": 0, "count": 2},
-            "thread_hints": {"initiator": {}, "responder": {}}
-          }
-        ]
-      }
-    ],
+    "attempted_measurements": 9,
+    "terminal_measurements": 9,
+    "measured_measurements": 9,
+    "planned_round_trips": "34500000",
+    "completed_round_trips": "34500000"
+  },
+  "interruption_requested": false,
+  "scenario_order_balance_complete": true,
+  "diagnostic": null,
+  "interpretation": {
     "hard_pinning_supported": false,
     "affinity_tags_are_hints": true,
-    "affinity_hint_comparison_interpretable": false
-  }
+    "affinity_hint_comparison_interpretable": false,
+    "shared_state_isolation_bytes": 128,
+    "sample_windows_run_as_separate_pass_after_headline": true,
+    "comparability_requires": [
+      "same-methodology-version",
+      "same-asm-protocol-version",
+      "same-work-plan",
+      "same-software-version",
+      "sufficiently-similar-hardware",
+      "sufficiently-similar-thermal-and-power-state"
+    ]
+  },
+  "checkpoint_lifecycle": {
+    "checkpoint_failed": false,
+    "observation_point": "before-current-snapshot-preparation",
+    "prior_file_writer_attempts": 2,
+    "prior_successful_file_writes": 2,
+    "current_request": "terminal",
+    "current_persistence_success": null,
+    "snapshot_interval_loops": 1,
+    "checkpoint_policy": "bounded-loop-snapshots",
+    "file_checkpoint_failure_is_terminal_and_not_retried": true,
+    "stdout_intermediate_checkpoints_are_lazy": true
+  },
+  "environment": { "...": "start/end host environment snapshots" },
+  "quality_warnings": [],
+  "execution_time_sec": 4.2
 }
 ```
 
 The numeric work-plan values above are illustrative calibrated outcomes; the actual values are scenario-specific and
 bounded by the documented minimums. `round_trip_ns.values` contains only measured continuous headlines, while
-`samples_ns` is a separate pooled sample-window-mean population. A measured loop's range covers exactly the values it
-appended to that pool; a non-measured loop has a zero-length range and contributes neither headline nor sample values. A
-loop that does not produce a valid measurement carries status/reason and `null` values instead of numeric zeros.
-Consumers should require `core_to_core_latency.status: "complete"` and `measurements_complete: true` for a complete
-comparison. Before interpreting affinity-tag
-differences, additionally require `affinity_hint_comparison_interpretable: true`; that field covers measured affinity API
-returns only, excludes QoS and pilot outcomes, and does not prove physical placement.
+`samples_ns` is a separate pooled sample-window-mean population (empty with `statistics: null` when `--latency-samples 0`).
+A measured loop's range covers exactly the values it appended to that pool; a non-measured loop has a zero-length range,
+empty `sample_window_delta_ticks`, and contributes neither headline nor sample values. A loop that does not produce a
+valid measurement carries status/reason and `null` values instead of numeric zeros. Consumers should require
+`schema_version == 3`, `mode == "analyze_core2core"`, `status == "complete"`, `results_complete == true`, and
+`run_accepted == true` for a complete comparison. Before interpreting affinity-tag differences, additionally require
+`interpretation.affinity_hint_comparison_interpretable == true`; that field covers measured affinity API returns only,
+excludes QoS and pilot outcomes, and does not prove physical placement.
 
 ### Sweep JSON shape
 
@@ -2873,10 +2984,12 @@ jq -e 'select(.schema_version == 5 and .mode == "analyze_tlb" and
               .status == "complete" and .results_complete == true and
               .run_accepted == true and .conclusions_valid == true)' tlb_analysis.json
 
-# Reject incomplete core-to-core output
-jq -e 'select(.configuration.schema_version == 2 and
-              .core_to_core_latency.status == "complete" and
-              .core_to_core_latency.measurements_complete == true)' core2core.json
+# Reject incomplete or unaccepted core-to-core output
+jq -e 'select(.schema_version == 3 and .mode == "analyze_core2core" and
+              .methodology_version == "core2core-v4-arm64-calibrated-balanced-128b-audited" and
+              (.configuration.output_file | type) == "string" and
+              .status == "complete" and .results_complete == true and
+              .run_accepted == true)' core2core.json
 
 # Reject incomplete sweep envelope
 jq -e 'select(.configuration.sweep_schema_version == 1 and
@@ -2956,28 +3069,33 @@ other modes, or other methodology identities. The separately governed `plot_anal
 `results_complete == true`, `run_accepted == true`, and `conclusions_valid == true` on current TLB schema 5 while retaining
 independent historical support for TLB schemas 1–4. CPU plotters do not accept GPU schema 1.
 
-### Independent CPU and TLB artifact verifiers (`verify_cpu_*_result.py`, `verify_patterns_result.py`, `verify_tlb_result.py`)
+### Independent CPU, TLB, and Core-to-Core artifact verifiers (`verify_cpu_*_result.py`, `verify_patterns_result.py`, `verify_tlb_result.py`, `verify_core_to_core_result.py`)
 
-Verify saved `-B` (`cpu_bandwidth`), `-L` (`cpu_latency`), `-P` (`patterns`), or `-T` (`analyze_tlb` schema 5) direct artifacts
-or schema-1 sweep envelopes independently without executing the benchmark:
+Verify saved `-B` (`cpu_bandwidth`), `-L` (`cpu_latency`), `-P` (`patterns`), `-T` (`analyze_tlb` schema 5), or `-C`
+(`analyze_core2core` schema 3) direct artifacts or schema-1 sweep envelopes independently without executing the benchmark:
 
 ```bash
 python3 script-examples/verify_cpu_bandwidth_result.py cpu_bw.json --binary ./memory_benchmark --require-raw-timing
 python3 script-examples/verify_cpu_latency_result.py cpu_lat.json --binary ./memory_benchmark --require-raw-timing
 python3 script-examples/verify_patterns_result.py patterns.json --binary ./memory_benchmark --require-raw-timing
 python3 script-examples/verify_tlb_result.py tlb_analysis.json --binary ./memory_benchmark --require-raw-timing
+python3 script-examples/verify_core_to_core_result.py core2core.json --binary ./memory_benchmark --require-raw-timing
 make test-patterns-verifier
 make test-cpu-verifiers
 make test-tlb-verifier
+make test-core2core-verifier
 ```
 
 `--binary PATH` hashes the binary against `build_manifest.binary_sha256` without running it; `--require-raw-timing`
-rejects missing `cpu_raw` (and `pilot_cpu_raw` for TLB) Mach ticks; `verify_cpu_latency_result.py` also accepts
-`--max-chain-nodes N` (default `8,388,608`); `verify_patterns_result.py` accepts `--max-random-indices N` (default
-`1,000,000`); and `verify_tlb_result.py` accepts `--max-work N` (default `20,000,000`, `0` to skip chain-oracle
-reconstruction). Exit `0` means consistent and accepted (`run_accepted: true`), exit `1` means inconsistent or
-consistently unaccepted, and exit `2` means unsupported schema/methodology or bounded resource/evidence limit. See
-[API.md](API.md#independent-cpu-artifact-verifiers) and [API.md](API.md#independent-tlb-artifact-verifier) for full details.
+rejects missing `cpu_raw` (plus `pilot_cpu_raw` for TLB, and `calibration_cpu_raw` / `headline_cpu_raw` for core-to-core)
+Mach ticks; `verify_cpu_latency_result.py` also accepts `--max-chain-nodes N` (default `8,388,608`);
+`verify_patterns_result.py` accepts `--max-random-indices N` (default `1,000,000`); `verify_tlb_result.py` accepts
+`--max-work N` (default `20,000,000`, `0` to skip chain-oracle reconstruction); and `verify_core_to_core_result.py`
+accepts `--max-work N` (default `1,000,000`). Exit `0` means consistent and accepted (`run_accepted: true`), exit `1`
+means inconsistent or consistently unaccepted, and exit `2` means unsupported schema/methodology or bounded
+resource/evidence limit. See [API.md](API.md#independent-cpu-artifact-verifiers),
+[API.md](API.md#independent-tlb-artifact-verifier), and [API.md](API.md#independent-core-to-core-artifact-verifier) for
+full details.
 
 ### `script-examples/latency_test_script.sh`
 

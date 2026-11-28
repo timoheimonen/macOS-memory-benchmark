@@ -20,7 +20,7 @@ expose calibration, workload, completion, and repeatability metadata so results 
 - **Bandwidth and latency:** main-memory and cache read/write/copy throughput plus dependent pointer-chase latency.
 - **Access-pattern analysis:** sequential, reverse, strided, and random workloads with `mprotect(PROT_READ)` sources, O(1) GF(2) read checksums, cold touched/untouched-sentinel write/copy post-validation, and exact effective-payload accounting.
 - **Dedicated TLB analysis:** schema-5 paired spread/packed chains via SplitMix64, `mprotect(PROT_READ)` and end-pointer/SHA-256 verification, adaptive rounds, Mach `cpu_raw` timing, bootstrap confidence intervals, and independent boundary validation.
-- **Core-to-core analysis:** calibrated acquire/release token-exchange measurements under scheduler-hint scenarios.
+- **Core-to-core analysis:** schema-3 audited calibrated acquire/release token-exchange measurements with Mach `cpu_raw` timing, bounded checkpoints, and scheduler-hint diagnostics.
 - **Metal GPU bandwidth:** standalone read/write/copy compute kernels with GPU timestamps and validation metadata.
 - **Synthetic LLM memory profile:** CPU and capability-gated Metal measurements of fixed-context decode and full-prompt
   prefill with contiguous or deterministic paged KV.
@@ -183,7 +183,7 @@ checkpoints are required; see the [Machine-Readable CLI API](documents/API.md) s
 | `--cpu-latency` | Standalone audited CPU pointer-chasing latency benchmark (`-L`) for L1/L2 (or `--cache-size`) and main memory with canonical hashed chains, optional `--compare-locality`, and sample windows. |
 | `--patterns` | Standalone audited CPU access-pattern benchmark (`-P`, schema 1, default `--count 3`) for sequential-forward, sequential-reverse, 64 B, 4096 B, 16384 B and 2 MiB virtual strides, and random access with `PROT_READ` GF(2) sources, read checksums, and write/copy post-validation. |
 | `--analyze-tlb` | Standalone audited paired spread/packed TLB analysis (`-T`, schema 5) with 9-option whitelist, SplitMix64 chains, `mprotect(PROT_READ)` verification, adaptive rounds, bootstrap confidence intervals, and independent boundary validation. |
-| `--analyze-core2core` | Calibrated two-thread acquire/release token-protocol round-trip latency under best-effort macOS scheduler hints. |
+| `--analyze-core2core` | Standalone audited two-thread acquire/release token-protocol handoff analysis (`-C`, schema 3) with exact 7-option whitelist (`--count`, `--latency-samples` with `0` disabling sample windows), Mach `cpu_raw` timing, bounded loop checkpoints (`K=max(1,ceil(count/8))`), and best-effort macOS scheduler hints. |
 | `--gpu-bandwidth` | Standalone Metal GPU read/write/copy effective compute-payload bandwidth. |
 | `--llm-memory` | Standalone synthetic LLM memory profile: CPU or Metal decode/prefill with contiguous or paged KV. |
 | `--sweep <key=a,b>` | Cartesian parameter sweep for supported CPU, pattern, TLB, core-to-core, and LLM-memory modes; requires `--output`. GPU schema 1 does not support sweeps. |
@@ -349,12 +349,17 @@ Standalone TLB analysis (`-T`/`--analyze-tlb`) uses top-level schema version `5`
 `methodology_version: "tlb-analysis-v5-arm64-paired-seeded-audited"`), preserving `build_manifest`,
 `pilot_cpu_raw`/`cpu_raw` Mach tick evidence, `chain_permutation_sha256`, `checkpoint_lifecycle`, `results_complete`,
 `run_accepted`, and `conclusions_valid` (and `--analyze-tlb --sweep` embeds nested schema-5 artifacts in a schema-1
-sweep envelope with `base_mode: "analyze_tlb"`). The bundled `script-examples/` accept compatible producer releases by checking `schema_version == 1`,
+sweep envelope with `base_mode: "analyze_tlb"`). Standalone core-to-core analysis (`-C`/`--analyze-core2core`) uses
+top-level schema version `3` (`mode: "analyze_core2core"`,
+`methodology_version: "core2core-v4-arm64-calibrated-balanced-128b-audited"`), preserving raw
+`configuration.output_file`, `build_manifest`, `calibration_cpu_raw`/`headline_cpu_raw`/`sample_window_delta_ticks[]`
+Mach tick evidence, `checkpoint_lifecycle`, `results_complete`, and `run_accepted` (and `--analyze-core2core --sweep`
+embeds nested schema-3 artifacts in a schema-1 sweep envelope with `base_mode: "analyze_core2core"`). The bundled `script-examples/` accept compatible producer releases by checking `schema_version == 1`,
 mode/methodology identity, `status == "complete"`, `results_complete == true`, `run_accepted == true`, and consumed field
 shapes; they retain `software.version` as provenance only and do not translate legacy standard JSON layouts.
 Consumers making conclusions should reject incomplete or interrupted runs according to the mode-specific status fields.
 Every result-producing direct command or supported sweep using `--output -` reserves stdout for one final JSON document and
-routes its post-parse human transcript to stderr; file output is atomic. Direct CPU bandwidth, CPU latency, patterns, and LLM files
+routes its post-parse human transcript to stderr; file output is atomic. Direct CPU bandwidth, CPU latency, patterns, core-to-core, and LLM files
 receive a progress snapshot every `K=max(1,ceil(count/8))` completed loops plus a terminal snapshot: at most eight
 progress writes, with up to `3K` (or `K * active_patterns.size() * 3` for `-P`) completed attempts potentially missing after abrupt termination.
 Direct TLB (`-T`) files receive atomic pass-boundary checkpoints after `base` (plus non-empty `refinement` and `validation`
@@ -438,7 +443,8 @@ make test-all
 
 `make test-all` requires Python 3; it runs all GTest cases followed by the script-example, independent LLM verifier
 (`test-llm-verifier`), independent CPU bandwidth/latency/patterns verifier (`test-cpu-verifiers`, plus standalone
-`make test-patterns-verifier`), and independent TLB verifier (`test-tlb-verifier`) suites. `jq` is not required by the test gate.
+`make test-patterns-verifier`), independent TLB verifier (`test-tlb-verifier`), and independent core-to-core verifier
+(`test-core2core-verifier`) suites. `jq` is not required by the test gate.
 
 Generate isolated LLVM production-source coverage reports under `/tmp`:
 
@@ -450,13 +456,13 @@ make coverage-all
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidance and [Project Structure](documents/PROJECT_STRUCTURE.md) for
 repository navigation and the current test-suite map. C++ reference documentation can be generated with `make docs`.
 
-CPU bandwidth, CPU latency, patterns, TLB analysis, and CPU LLM results retain the original Mach tick boundaries and timebase for duration
+CPU bandwidth, CPU latency, patterns, TLB analysis, core-to-core, and CPU LLM results retain the original Mach tick boundaries and timebase for duration
 reconstruction. The build embeds compiler, flags, SDK/deployment target and Git provenance; the command hashes the
 executable once before tasks. These fields bind available artifacts and do not constitute signed execution attestation.
 See the [Machine-Readable CLI API](documents/API.md) for availability and numeric rules. Python 3 is required to generate
 build provenance.
 
-Verify a saved CPU bandwidth, CPU latency, patterns, TLB, or LLM result (direct or sweep) independently (standard library only):
+Verify a saved CPU bandwidth, CPU latency, patterns, TLB, core-to-core, or LLM result (direct or sweep) independently (standard library only):
 
 ```bash
 python3 script-examples/verify_cpu_bandwidth_result.py cpu-bandwidth.json --binary ./memory_benchmark --require-raw-timing
@@ -466,6 +472,8 @@ make test-patterns-verifier
 make test-cpu-verifiers
 python3 script-examples/verify_tlb_result.py tlb-analysis.json --binary ./memory_benchmark --require-raw-timing
 make test-tlb-verifier
+python3 script-examples/verify_core_to_core_result.py core2core.json --binary ./memory_benchmark --require-raw-timing
+make test-core2core-verifier
 python3 script-examples/verify_llm_result.py llm-result.json --binary ./memory_benchmark --require-raw-timing
 make test-llm-verifier
 ```

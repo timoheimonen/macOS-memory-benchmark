@@ -25,11 +25,13 @@
 #define CORE_TO_CORE_LATENCY_H
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "core/config/constants.h"
+#include "core/timing/timer.h"
 #include "third_party/nlohmann/json.hpp"
 
 class JsonOutputSession;
@@ -64,6 +66,12 @@ struct CoreToCoreLatencyConfig {
   bool run_sweep = false;
   size_t sweep_max_runs = Constants::DEFAULT_SWEEP_MAX_RUNS;
   std::vector<CoreToCoreSweepSpec> sweep_specs;
+  bool user_specified_loop_count = false;
+  bool user_specified_latency_samples = false;
+  bool swept_loop_count = false;
+  bool swept_latency_samples = false;
+  bool collect_json_for_sweep = false;
+  std::vector<std::string> argv;
 };
 
 struct ThreadHintStatus {
@@ -86,7 +94,7 @@ enum class CoreToCoreMeasurementStatus {
 inline const char* core_to_core_measurement_status_to_string(CoreToCoreMeasurementStatus status) {
   switch (status) {
     case CoreToCoreMeasurementStatus::NotRun:
-      return "not-run";
+      return "not_run";
     case CoreToCoreMeasurementStatus::Measured:
       return "measured";
     case CoreToCoreMeasurementStatus::Interrupted:
@@ -101,6 +109,7 @@ inline const char* core_to_core_measurement_status_to_string(CoreToCoreMeasureme
 
 struct CoreToCoreWorkPlan {
   bool calibrated = false;
+  size_t calibration_warmup_round_trips = 0;
   size_t calibration_round_trips = 0;
   double calibration_elapsed_seconds = 0.0;
   double calibration_round_trip_ns = 0.0;
@@ -114,11 +123,14 @@ struct CoreToCoreLoopRecord {
   size_t order_position = 0;
   CoreToCoreMeasurementStatus status = CoreToCoreMeasurementStatus::NotRun;
   std::string status_reason;
+  bool attempted = false;
   std::optional<double> round_trip_ns;
   std::optional<double> headline_elapsed_seconds;
+  std::optional<MachTimingSnapshot> headline_cpu_raw;
   std::string duration_quality;
   size_t sample_start_index = 0;
   size_t completed_sample_windows = 0;
+  std::vector<uint64_t> sample_window_delta_ticks;
   ThreadHintStatus initiator_hint;
   ThreadHintStatus responder_hint;
 };
@@ -127,9 +139,13 @@ struct CoreToCoreLatencyScenarioResult {
   std::string scenario_name;
   std::vector<double> loop_round_trip_ns;
   std::vector<double> sample_round_trip_ns;
+  bool affinity_requested = false;
+  int initiator_affinity_tag = 0;
+  int responder_affinity_tag = 0;
   ThreadHintStatus initiator_hint;
   ThreadHintStatus responder_hint;
   CoreToCoreWorkPlan work_plan;
+  std::optional<MachTimingSnapshot> calibration_cpu_raw;
   std::vector<CoreToCoreLoopRecord> loop_records;
   CoreToCoreMeasurementStatus status = CoreToCoreMeasurementStatus::NotRun;
   std::string status_reason;

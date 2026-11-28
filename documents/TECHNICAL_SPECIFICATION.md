@@ -5,7 +5,7 @@
 This document specifies the current `memory_benchmark` implementation in this repository for macOS Apple Silicon.
 
 It is intentionally implementation-driven and reflects real behavior in code paths under `main.cpp`, `src/core`,
-`src/cpu_bandwidth`, `src/cpu_latency`, `src/tlb_analysis`, `src/benchmark`, `src/pattern_benchmark`, `src/gpu_bandwidth`, `src/llm_memory`,
+`src/cpu_bandwidth`, `src/cpu_latency`, `src/tlb_analysis`, `src/core_to_core`, `src/pattern_benchmark`, `src/gpu_bandwidth`, `src/llm_memory`,
 `src/output`, and `src/asm`.
 
 Primary goals:
@@ -41,8 +41,9 @@ Out of scope:
 - Build: `Makefile` (`clang++`, `as`), with Python 3 required to generate embedded build provenance.
 - Test frameworks: GoogleTest (`test_runner`) and Python `unittest` for script examples, the independent LLM
   artifact verifier (`test-llm-verifier`), the independent patterns artifact verifier (`test-patterns-verifier`), the
-  independent CPU bandwidth/latency/patterns artifact verifiers (`test-cpu-verifiers`), and the independent TLB
-  schema-5 artifact verifier (`test-tlb-verifier`). Objective-C++ test sources
+  independent CPU bandwidth/latency/patterns artifact verifiers (`test-cpu-verifiers`), the independent TLB
+  schema-5 artifact verifier (`test-tlb-verifier`), and the independent core-to-core schema-3 artifact verifier
+  (`test-core2core-verifier`). Objective-C++ test sources
   are compiled with test flags and ARC.
 - Build provenance records Git revision/dirty state, compiler, target, SDK, deployment target, and build/link flags.
   Make regenerates the manifest and invalidates objects when these inputs change; unavailable Git metadata remains null.
@@ -137,10 +138,12 @@ synchronous pipeline (mirroring LLM's audit and checkpoint discipline):
    `K=max(1,ceil(count/8))` atomic file checkpoints (`stdout` skips intermediate serialization), render console summary
    and quality warnings, and emit terminal JSON.
 
-Core-to-core keeps its dedicated parser and configuration. After successful combined parsing/preflight and human help
-handling, its command boundary creates the same output session, then either collects one schema-2 direct result or enters
-the core-to-core sweep runner. Human output is routed before sweep execution, the runtime banner, and worker threads are
-created.
+Core-to-core keeps its dedicated parser (`-n/--latency-samples 0..INT_MAX`) and configuration. After successful combined
+parsing/preflight and human help handling, its command boundary creates the same output session, captures
+`build_manifest` (`capture_binary_sha256()`) and `capture_host_environment()`, records `MachTimingSnapshot` (`cpu_raw`)
+and `sample_window_delta_ticks[]`, then either collects one schema-3 direct result with bounded `K=max(1,ceil(N/8))`
+atomic file checkpoints (`stdout` skips intermediate serialization) or enters the core-to-core sweep runner. Human output
+is routed before sweep execution, the runtime banner, and worker threads are created.
 
 GPU mode follows its own synchronous pipeline:
 
@@ -359,21 +362,22 @@ All seven primary modes (`-B`/`--cpu-bandwidth`, `-L`/`--cpu-latency`, `-P`/`--p
   one-node-per-page spread chain and an equal-cache-line packed control in the same round via `tlb_executor.cpp`. Full
   methodology and schema-5 JSON contract: [TLB_ANALYSIS_WHITEPAPER.md](TLB_ANALYSIS_WHITEPAPER.md).
 - `--analyze-core2core` uses dedicated mode parsing built on `cli_parser.h` and only
-  allows optional `--output`, `--count`, `--latency-samples`, `--sweep`, `--sweep-max-runs`, and `-h`/`--help`. Its
-  mode-specific loop default is `3`; the general loop default remains `1`. Core-to-core sweep supports `count` and
-  `latency-samples`, rejects duplicate sweep keys via `Messages::error_duplicate_sweep_parameter`, rejects combining a
-  direct option (`--count` or `--latency-samples`) with `--sweep` for the same key via
-  `Messages::error_sweep_option_conflict`, wraps parser execution in exception containment at the command boundary, and
-  atomically checkpoints a real-file combined output after every attempted run; an empty run plan or a
-  stop observed before a run checkpoints a terminal zero-attempt envelope. Stdout keeps the same state transitions but
-  emits only the terminal envelope. Only a nested `status: "complete"` result with `measurements_complete: true`
-  increments `completed_runs`.
+  allows optional `--output`, `--count` (`1..INT_MAX`, default `3`), `--latency-samples` (`0..INT_MAX`, default `1000`,
+  `0` disables sample windows), `--sweep`, `--sweep-max-runs` (`1..INT_MAX`, default `256`), and `-h`/`--help`.
+  Core-to-core sweep supports `count` and `latency-samples`, rejects duplicate sweep keys via
+  `Messages::error_duplicate_sweep_parameter`, rejects combining a direct option (`--count` or `--latency-samples`) with
+  `--sweep` for the same key via `Messages::error_sweep_option_conflict`, wraps parser execution in exception containment
+  at the command boundary, and atomically checkpoints a real-file combined output after every attempted run; an empty run
+  plan or a stop observed before a run checkpoints a terminal zero-attempt envelope. Stdout keeps the same state
+  transitions but emits only the terminal envelope. Only a nested `mode: "analyze_core2core"`, integer non-boolean
+  `schema_version: 3`, `status: "complete"`, `results_complete: true`, and `run_accepted: true` result increments
+  `completed_runs`.
   Direct and sweep execution use the shared scope-bound signal guard before creating workers and restore the calling
   thread's exact previous mask on every return path. Each scheduler-hint scenario runs an excluded pilot after a
   1,000,000-round-trip warmup intended to reduce pilot startup transients, reuses its duration-calibrated plan across
   measured loops, and participates in a cyclic Latin-square scenario schedule. The result is effective acquire/release
   token-protocol round-trip time, not an isolated physical cache-line migration or coherence-fabric latency. Full
-  methodology and JSON schema 2 contract: [CORE_TO_CORE_WHITEPAPER.md](CORE_TO_CORE_WHITEPAPER.md).
+  methodology and JSON schema 3 contract: [CORE_TO_CORE_WHITEPAPER.md](CORE_TO_CORE_WHITEPAPER.md).
 - `--gpu-bandwidth` uses a dedicated parser built on `cli_parser.h`. It accepts only
   `-G`/`--gpu-bandwidth`, `-b`/`--buffer-size`, `-i`/`--iterations`, `-r`/`--count`, `--seed`, `-o`/`--output`, and
   `-h`/`--help`. Duplicates, unknown/incompatible options (named explicitly), unexpected inline values, missing values,
@@ -1125,7 +1129,7 @@ interpretation contract.
 
 CPU bandwidth, cache, latency, pattern, and core-to-core assembly entrypoints are declared in `src/asm/asm_functions.h` and
 used by standalone mode executors (`src/cpu_bandwidth/`, `src/cpu_latency/`, `src/pattern_benchmark/`,
-`src/tlb_analysis/`, and `src/benchmark/core_to_core_*`), while the four LLM assembly entrypoints (`llm_decode_memory_asm`,
+`src/tlb_analysis/`, and `src/core_to_core/`), while the four LLM assembly entrypoints (`llm_decode_memory_asm`,
 `llm_decode_memory_paged_asm`, `llm_prefill_memory_asm`, and `llm_prefill_memory_paged_asm`) are declared with
 `extern "C"` in `src/llm_memory/llm_executor.h`:
 
@@ -1314,7 +1318,12 @@ measurement schema. [API.md](API.md) is the process-integration contract and sup
   `conclusions_valid`, `interruption_requested`, `diagnostic`, `interpretation`, `checkpoint_lifecycle`,
   `quality_warnings`, `execution_time_sec`); conclusions require `status == "complete"`, `results_complete == true`,
   `run_accepted == true`, and `conclusions_valid == true`.
-- Core-to-core schema 2: calibrated methodology configuration, `core_to_core_latency` command completion metadata, scenario work plans, nullable aggregate values, per-loop order/status/duration/hint/sample-boundary records, and affinity-comparison interpretability metadata.
+- Core-to-core schema 3: unified 22-key top-level payload (`schema_version: 3`, `mode: "analyze_core2core"`,
+  `methodology_version: "core2core-v4-arm64-calibrated-balanced-128b-audited"`, `component_identities`, `software`,
+  `build_manifest`, `configuration`, `timing.mach_timebase`, calibrated `scenarios[]` with `calibration_cpu_raw`,
+  `headline_cpu_raw`, and `sample_window_delta_ticks[]`, nullable aggregate values, per-loop order/status/duration/hint/sample-boundary
+  records, 11-key `counters`, `results_complete`, `run_accepted`, `interpretation`, `checkpoint_lifecycle`, `environment`,
+  `quality_warnings`, and `execution_time_sec`).
 - GPU schema 1: top-level mode/schema/methodology/status, exact counters and completeness, effective/copy/DRAM semantics,
   config/argv, environment, backend device/compile/allocation, memory budget, frozen plans, excluded calibration,
   status-bearing measurements/loop records, aggregates, and warnings.
@@ -1337,11 +1346,12 @@ measurement schema. [API.md](API.md) is the process-integration contract and sup
   `mode: "patterns"`, `schema_version: 1`, `status: "complete"`, `results_complete: true`, `run_accepted: true`,
   `configuration.output_file: ""`, and non-empty `measurements[]` all `status: "measured"`. TLB (`SweepNestedMode::TlbAnalysis`) requires top-level nested
   `mode: "analyze_tlb"`, integer non-boolean `schema_version: 5`, `status: "complete"`, `results_complete: true`, and
-  `run_accepted: true`; core-to-core requires
-  `core_to_core_latency.status: "complete"` and `measurements_complete: true`; and LLM-memory requires nested
+  `run_accepted: true`; core-to-core (`SweepNestedMode::CoreToCore`) requires top-level nested `mode: "analyze_core2core"`,
+  integer non-boolean `schema_version: 3`, `status: "complete"`, `results_complete: true`, and `run_accepted: true`;
+  and LLM-memory requires nested
   `mode: "llm_memory"`, integer `schema_version: 2`, `status: "complete"`, `results_complete: true`, `run_accepted: true`,
   and a non-empty `measurements` array in which every entry has `status: "measured"`. Partial, interrupted, and failed
-  attempts remain as evidence without incrementing the completed count. TLB's native `status: "failed"` or `"unsupported"`, CPU
+  attempts remain as evidence without incrementing the completed count. TLB's and core-to-core's native `status: "failed"` or `"unsupported"`, CPU
   bandwidth/latency/patterns' native `status: "unsupported"`, and LLM's native `status: "unsupported"` map to a failed attempt (propagating `reason_code`).
   For CPU bandwidth, CPU latency, patterns, and LLM sweeps, a pre-initialization `preparation-interrupted` stop records an
   interrupted attempt with `result: null` and `EXIT_SUCCESS`, while a pre-initialization setup failure records a failed
@@ -1357,11 +1367,11 @@ Command completeness for CPU bandwidth, CPU latency, and patterns schema 1 requi
 contracts and consumed field shapes match, retaining `software.version` as provenance only without translating legacy
 standard schema-3/2, legacy pattern schema-3, or unversioned historical JSON layouts.
 TLB requires `schema_version == 5 && mode == "analyze_tlb" && status == "complete" && results_complete == true && run_accepted == true && conclusions_valid == true`; core-to-core requires
-`core_to_core_latency.status: "complete" && core_to_core_latency.measurements_complete == true`. Metric consumers must
+`schema_version == 3 && mode == "analyze_core2core" && methodology_version == "core2core-v4-arm64-calibrated-balanced-128b-audited" && status == "complete" && results_complete == true && run_accepted == true`. Metric consumers must
 additionally require the selected aggregate/measurement's `status == "measured"` and non-null `value`; in patterns,
 `strided_2mb` may be `status == "skipped"` (`buffer-too-small-for-stride-transition`) in `resolved_plan.patterns.strided_2mb`
 and `aggregates.patterns.strided_2mb.<op>` (and omitted from `measurements[]`) while the command remains complete. Affinity-scenario interpretation
-also requires `affinity_hint_comparison_interpretable == true`. GPU requires `status == "complete" &&
+also requires `interpretation.affinity_hint_comparison_interpretable == true`. GPU requires `status == "complete" &&
 results_complete == true && conclusions_valid == true`; position-balanced comparisons additionally require
 `operation_order_balance_complete == true`.
 LLM requires `mode == "llm_memory" && schema_version == 2`, top-level backend/phase/layout equal to the request,
@@ -1426,26 +1436,35 @@ comparison policy must assess those separately and match frozen work, seeds, com
 - Statistics include average, median, P90/P95/P99, sample stddev, CV, MAD, min, and max.
 - Unavailable measurements use `null` plus status/reason, never numeric zero.
 
-### 18.4 Core-to-core schema 2
+### 18.4 Core-to-core schema 3
 
-- `configuration.schema_version` (number): `2`.
-- `configuration.methodology_version` (string): `core2core-v3-calibrated-balanced-auditable-128b-isolation`.
+- Top-level discriminators: `schema_version: 3`, `mode: "analyze_core2core"`,
+  `methodology_version: "core2core-v4-arm64-calibrated-balanced-128b-audited"`, and `component_identities`
+  (`version: "core2core-components-v1"`, `asm_protocol_version: "core2core-arm64-ldar-stlr-128b-v1"`,
+  `schedule_policy: "cyclic-latin-square-across-count-loops"`, `run_policy_version: "bounded-loop-snapshots-v1"`).
+- `software` (`version`, `timestamp`), `build_manifest` (`binary_sha256`), `environment` (start/end `NSProcessInfo`
+  snapshots), and `timing.mach_timebase` (`numer`, `denom`).
+- `configuration`: 18 keys including `loop_count` (`1..INT_MAX`), `latency_samples` (`0..INT_MAX`, `0` disables sample
+  windows), `maximum_round_trips_per_phase: 100000000`, raw `output_file`, exact `argv`, and `resolved_sources`.
 - Calibration metadata: excluded 100,000-round-trip pilot after a 1,000,000-round-trip calibration warmup; 25 ms
   final warmup target, 250 ms continuous headline target with a 100-300 ms intended window, and 1 ms sample-window
   target. Minimum work is 20,000/1,000,000/2,000 round trips respectively. Pilot warmup is intended to reduce startup
   transients; the calibration targets comparable durations but does not control environmental noise.
-- `core_to_core_latency.status`, `planned_measurements`, `completed_measurements`, and `measurements_complete` describe
-  command completion.
-- Each scenario contains `status`, `status_reason`, planned/completed loops, a calibrated `work_plan`, continuous
-  headline values/statistics, a nullable median headline, a distinct pooled `samples_ns` distribution, and
-  `loop_records`.
-- Loop records retain cyclic schedule position, status/reason, nullable round-trip and one-way estimates, headline
-  duration/quality, the exact pooled-sample range contributed by measured loops, and both workers' observed QoS/affinity
-  API outcomes. Invalid loops contribute no pooled samples and have a zero-length range.
-- `affinity_hint_comparison_interpretable` is true only for a complete command when both workers' affinity API calls
-  returned success in every measured affinity-tag record. It excludes QoS and calibration-pilot outcomes and does not
-  imply that macOS honored a particular physical placement or hard core pinning.
-- Invalid, failed, interrupted, and not-run measurements never become numeric zeroes.
+- Top-level `status`, `reason_code`, `results_complete`, `run_accepted`, 11-key `counters`, `interruption_requested`,
+  `scenario_order_balance_complete`, `diagnostic`, `checkpoint_lifecycle`, `quality_warnings`, and `execution_time_sec`
+  describe command completion and persistence.
+- Each scenario contains `status`, `status_reason`, planned/completed loops, a calibrated `work_plan` (`calibrated`),
+  `calibration_cpu_raw`, continuous headline values/statistics (`headline_statistic: "median-p50"`), a nullable median
+  headline, `one_way_estimate_ns` (with `values` and `statistics`), a distinct pooled `samples_ns` distribution, 8-key
+  scenario `thread_hints` (`all_measured_*`), and `loop_records`.
+- Loop records retain cyclic schedule position, status/reason, `headline_elapsed_seconds`, Mach `headline_cpu_raw`,
+  nullable round-trip and one-way estimates, duration quality, the exact pooled-sample range (`sample_window_range`) and
+  `sample_window_delta_ticks[]` contributed by measured loops, and both workers' observed QoS/affinity API outcomes.
+  Invalid loops contribute no pooled samples, have a zero-length range, and emit empty `sample_window_delta_ticks`.
+- `interpretation.affinity_hint_comparison_interpretable` is true only when `run_accepted == true` and both workers'
+  affinity API calls returned success in every measured affinity-tag record. It excludes QoS and calibration-pilot
+  outcomes and does not imply that macOS honored a particular physical placement or hard core pinning.
+- Invalid, failed, interrupted, and `not_run` measurements never become numeric zeroes.
 
 ### 18.5 GPU schema 1
 
@@ -1584,12 +1603,12 @@ and before banner, QoS, signal scope, sweep dispatch or direct plan admission, m
 selects it after its dedicated combined parse/preflight and help handling, but before sweep execution, the runtime banner,
 and worker creation. GPU selects it after its dedicated parser/help path and before its banner, QoS, signal scope, and
 backend factory. LLM selects it before banner, QoS, signal scope, sweep dispatch or direct work-plan admission,
-mappings, and workers. Direct core-to-core files receive one atomic final write; direct `-T` TLB files write atomic
+mappings, and workers. Direct `-T` TLB files write atomic
 pass-boundary `"progress"` snapshots after `base`, non-empty `refinement`, and non-empty `validation` plus one `"terminal"`
 snapshot (`checkpoint_lifecycle`, `snapshot_interval_loops: 1`); all sweep files
 (CPU bandwidth, CPU latency, patterns, TLB, core-to-core, and LLM) retain per-attempt atomic checkpoints (without
 intra-run snapshots). GPU files retain terminal-measurement/failure checkpoints and their post-release replacement.
-Direct CPU bandwidth, CPU latency, patterns, and LLM files snapshot every Kth fully completed loop,
+Direct CPU bandwidth, CPU latency, patterns, core-to-core, and LLM files snapshot every Kth fully completed loop,
 where `K=max(1,ceil(planned_loops/8))`, at most eight progress writes plus one post-release command terminal. An abrupt
 exit can lose up to `3K` (or `K * active_patterns.size() * 3` for `-P`) completed attempts, including while replacement is in progress; no file may exist before the
 first successful snapshot. Graceful interruption retains the finished prefix when terminal persistence succeeds.
@@ -1605,9 +1624,9 @@ The supported process contract, including help and pre-result-failure exceptions
 - Relative file `--output` paths are resolved against the current working directory
   (`JsonFilePathPolicy::ResolveAgainstCurrentDirectory`) by CPU bandwidth, CPU latency, patterns, TLB, core-to-core, and
   LLM command boundaries; standalone GPU uses `JsonFilePathPolicy::PreserveRaw`.
-- CPU bandwidth schema 1, CPU latency schema 1, patterns schema 1, TLB schema 5, GPU schema 1, and LLM schema 2 preserve the raw output spelling in
-  `configuration.output_file` (with GPU serializing `null` when empty, and CPU bandwidth/CPU latency/patterns/TLB/LLM serializing
-  `""` for disabled direct output or nested sweep runs); all six also retain exact captured `argv`. Exact `-` therefore
+- CPU bandwidth schema 1, CPU latency schema 1, patterns schema 1, TLB schema 5, core-to-core schema 3, GPU schema 1, and LLM schema 2 preserve the raw output spelling in
+  `configuration.output_file` (with GPU serializing `null` when empty, and CPU bandwidth/CPU latency/patterns/TLB/core-to-core/LLM serializing
+  `""` for disabled direct output or nested sweep runs); all seven also retain exact captured `argv`. Exact `-` therefore
   remains `"-"` in a stdout payload, while `./-`, `-G`, and every other non-empty non-sentinel value are real file
   targets.
 
@@ -1691,14 +1710,19 @@ Recommended validation commands:
 - Independent patterns schema-1 contract and mutation tests: `make test-patterns-verifier`
 - Independent CPU bandwidth, CPU latency, and patterns schema-1 contract and mutation tests: `make test-cpu-verifiers`
 - Independent TLB schema-5 artifact and schema-1 sweep envelope contract and mutation tests: `make test-tlb-verifier`
+- Independent core-to-core schema-3 artifact and schema-1 sweep envelope contract and mutation tests: `make test-core2core-verifier`
 - Independent LLM schema-2 artifact and schema-1 sweep envelope contract and mutation tests: `make test-llm-verifier`
 - Integration-only: `make test-integration`
 - Full test set: `make test-all`
-- CLI help smoke checks: `./memory_benchmark -h`, `./memory_benchmark -B -h`, `./memory_benchmark -L -h`, `./memory_benchmark -P -h`, `./memory_benchmark -T -h`
+- CLI help smoke checks: `./memory_benchmark -h`, `./memory_benchmark -B -h`, `./memory_benchmark -L -h`, `./memory_benchmark -P -h`, `./memory_benchmark -T -h`, `./memory_benchmark -C -h`
 - GPU help smoke check: `./memory_benchmark --gpu-bandwidth --help`
 - LLM help smoke check: `./memory_benchmark --llm-memory --help`
 - Deterministic CLI parser tests:
   `./test_runner '--gtest_filter=CliParserTest.*:ModeSelectorTest.*:TlbConfigTest.*:CoreToCoreCliTest.*:GpuBandwidthParserTest.*:LlmMemoryConfigTest.*:Messages*Test.*'`
+- Deterministic Core-to-core tests:
+  `./test_runner '--gtest_filter=CoreToCoreCliTest.*:CoreToCoreRunnerTest.*:CoreToCoreMessagesTest.*:JsonSchemaTest.*:SweepRunnerTest.*'`
+- Real Core-to-core ARM64 and E2E tests:
+  `./test_runner '--gtest_filter=*CoreToCore*Integration*'` and `python3 -m unittest -v tests/test_core_to_core_e2e_acceptance.py`
 - Deterministic TLB tests:
   `./test_runner '--gtest_filter=TlbConfigTest.*:TlbChainTest.*:TlbExecutorTest.*:TlbMeasurementSchedulerTest.*:TlbRuntimePolicyTest.*:TlbSweepPlannerTest.*:AnalysisTest.*:JsonSchemaTest.*:SweepRunnerTest.*'`
 - Deterministic LLM tests:
@@ -1722,17 +1746,19 @@ For narrow changes, prefer targeted `gtest` filters via `./test_runner --gtest_f
 
 The aggregate `make test-all` gate requires Python 3; after all GTest cases pass, it runs the focused script-example
 entry test (`test-script-examples`), independent LLM verifier tests (`test-llm-verifier`), independent CPU
-bandwidth/latency/patterns verifier tests (`test-cpu-verifiers`, including `test-patterns-verifier`), and independent
-TLB verifier tests (`test-tlb-verifier`). `jq` is not required by this gate.
+bandwidth/latency/patterns verifier tests (`test-cpu-verifiers`, including `test-patterns-verifier`), independent
+TLB verifier tests (`test-tlb-verifier`), and independent core-to-core verifier tests (`test-core2core-verifier`).
+`jq` is not required by this gate.
 
 `python3 script-examples/verify_cpu_bandwidth_result.py result.json`,
 `python3 script-examples/verify_cpu_latency_result.py result.json`,
-`python3 script-examples/verify_patterns_result.py result.json`, and
-`python3 script-examples/verify_tlb_result.py result.json` independently verify schema-1 `cpu_bandwidth`,
-`cpu_latency`, and `patterns` or schema-5 `analyze_tlb` direct artifacts and schema-1 sweep envelopes (shared library
-`script-examples/cpu_verify_common.py`), with
+`python3 script-examples/verify_patterns_result.py result.json`,
+`python3 script-examples/verify_tlb_result.py result.json`, and
+`python3 script-examples/verify_core_to_core_result.py result.json` independently verify schema-1 `cpu_bandwidth`,
+`cpu_latency`, and `patterns`, schema-5 `analyze_tlb`, or schema-3 `analyze_core2core` direct artifacts and schema-1
+sweep envelopes (shared library `script-examples/cpu_verify_common.py`), with
 `--binary PATH` and `--require-raw-timing` (plus `--max-chain-nodes N` on latency, `--max-random-indices N` on patterns,
-and `--max-work N` default `20,000,000` on TLB).
+`--max-work N` default `20,000,000` on TLB, and `--max-work N` default `1,000,000` on core-to-core).
 `python3 script-examples/verify_llm_result.py result.json` independently verifies either a single schema-2 LLM artifact
 across the eight supported profiles or a schema-1 LLM sweep envelope (`configuration.mode == "sweep"`,
 `configuration.base_mode == "llm_memory"`, `configuration.sweep_schema_version == 1`) without invoking producer
@@ -1756,9 +1782,9 @@ file. Verification does not prove original process success, physical traffic, or
   - `src/core/audit/build_manifest.h`, `src/core/audit/build_manifest.cpp`
   - `src/core/audit/checkpoint_policy.h`
   - `src/core/audit/deterministic_rng.h`
-- Independent CPU & TLB verifiers: `script-examples/cpu_verify_common.py`, `script-examples/verify_cpu_bandwidth_result.py`,
-  `script-examples/verify_cpu_latency_result.py`, `script-examples/verify_patterns_result.py`, and
-  `script-examples/verify_tlb_result.py`.
+- Independent CPU, TLB & Core-to-Core verifiers: `script-examples/cpu_verify_common.py`, `script-examples/verify_cpu_bandwidth_result.py`,
+  `script-examples/verify_cpu_latency_result.py`, `script-examples/verify_patterns_result.py`,
+  `script-examples/verify_tlb_result.py`, and `script-examples/verify_core_to_core_result.py`.
 - Independent LLM verifier: `script-examples/verify_llm_result.py`, `script-examples/llm_verify_profiles.py`,
   and `script-examples/llm_verify_oracles.py`.
 - Standalone CPU bandwidth (`-B` / `--cpu-bandwidth`):
@@ -1818,10 +1844,10 @@ file. Verification does not prove original process success, physical traffic, or
   - `src/tlb_analysis/tlb_sweep_planner.cpp`
   - `src/tlb_analysis/tlb_sweep_runner.cpp`
 - Standalone core-to-core latency:
-  - `src/benchmark/core_to_core_latency_cli.cpp`
-  - `src/benchmark/core_to_core_latency_runner.cpp`
-  - `src/benchmark/core_to_core_sweep_runner.cpp`
-  - `src/benchmark/core_to_core_latency_json.cpp`
+  - `src/core_to_core/core_to_core_latency_cli.cpp`
+  - `src/core_to_core/core_to_core_latency_runner.cpp`
+  - `src/core_to_core/core_to_core_sweep_runner.cpp`
+  - `src/core_to_core/core_to_core_latency_json.cpp`
 - Standalone patterns (`-P` / `--patterns`):
   - `src/pattern_benchmark/patterns.cpp`
   - `src/pattern_benchmark/patterns_work_plan.cpp`

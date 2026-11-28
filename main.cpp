@@ -43,9 +43,9 @@
 #include <exception>
 #include <iostream>
 
-#include "benchmark/core_to_core_latency.h"
 #include "core/config/mode_selector.h"
 #include "core/signal/signal_handler.h"
+#include "core_to_core/core_to_core_latency.h"
 #include "cpu_bandwidth/cpu_bandwidth.h"
 #include "cpu_latency/cpu_latency.h"
 #include "gpu_bandwidth/gpu_bandwidth.h"

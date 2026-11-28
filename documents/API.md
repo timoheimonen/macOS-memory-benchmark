@@ -29,8 +29,8 @@ transport. GPU schema 1 remains a direct-only mode and does not support sweeps.
 | Direct `--llm-memory` | Yes | Yes |
 | `--llm-memory --sweep ...` | Yes | Yes |
 
-GPU schema 1 is a direct-only mode and does not support sweeps. CPU bandwidth, CPU latency, patterns, and LLM sweeps all use the
-shared schema-1 sweep envelope (`base_mode`: `"cpu_bandwidth"`, `"cpu_latency"`, `"patterns"`, or `"llm_memory"`) and embed each run's
+GPU schema 1 is a direct-only mode and does not support sweeps. CPU bandwidth, CPU latency, patterns, TLB, core-to-core, and LLM sweeps all use the
+shared schema-1 sweep envelope (`base_mode`: `"cpu_bandwidth"`, `"cpu_latency"`, `"patterns"`, `"analyze_tlb"`, `"analyze_core2core"`, or `"llm_memory"`) and embed each run's
 complete nested payload under `runs[].result`.
 
 ## Invocation and stream contract
@@ -175,10 +175,9 @@ does not install a process-wide `SIGPIPE` policy.
 
 Real file targets retain their mode-specific persistence behavior:
 
-- direct `--cpu-bandwidth`, `--cpu-latency`, `--patterns`, and `--llm-memory` commands atomically snapshot bounded completed-loop
+- direct `--cpu-bandwidth`, `--cpu-latency`, `--patterns`, `--analyze-core2core`, and `--llm-memory` commands atomically snapshot bounded completed-loop
   progress and command terminal as specified below;
 - direct `--analyze-tlb` file targets atomically checkpoint at completed pass boundaries (`base`, plus non-empty `refinement` and `validation` passes) and command terminal (`checkpoint_lifecycle`, `snapshot_interval_loops: 1`);
-- core-to-core commands write one terminal payload through the shared atomic file writer;
 - parameter sweeps atomically checkpoint their combined envelope after each attempted run and also checkpoint a terminal
   zero-attempt envelope when the run plan is empty or interruption is observed before a run;
 - GPU mode retains its mode-specific terminal-measurement and failure checkpoints;
@@ -187,11 +186,11 @@ Real file targets retain their mode-specific persistence behavior:
 
 Stdout is final-only. Intermediate sweep and GPU checkpoint requests are successful lazy no-ops: their payload builders
 are not invoked, while all logical state changes, stop observations, counters, cleanup, and final result construction
-still occur. Direct CPU bandwidth, CPU latency, patterns, and LLM modes skip intermediate snapshot preparation on stdout while
+still occur. Direct CPU bandwidth, CPU latency, patterns, core-to-core, and LLM modes skip intermediate snapshot preparation on stdout while
 preserving task-boundary stop observations. The command serializes one terminal snapshot after orchestration finishes.
 Stdout is not JSON Lines and never contains a sequence of checkpoint documents.
 
-For direct CPU bandwidth, CPU latency, patterns, and LLM file targets, let `N=planned_loops` and `K=max(1,ceil(N/8))`, calculated
+For direct CPU bandwidth, CPU latency, patterns, core-to-core, and LLM file targets, let `N=planned_loops` and `K=max(1,ceil(N/8))`, calculated
 without addition overflow. File targets write progress after every Kth fully completed loop, at most eight times, and
 one command-terminal snapshot on success, graceful interruption or representable failure. The current cadence gives at
 most 4/7/9 normal snapshots for N=3/12/48. One late command exception after successful terminal persistence may write one
@@ -212,10 +211,9 @@ Stdout builds one final DOM; disabled output builds none.
 this snapshot, not the current write's eventual success. Builder failure is not writer entry; stdout/disabled no-ops
 are not file writes. For a successful N=3 file command the terminal document normally reports three prior successes,
 not four self-inclusive successes. No extra write is made just to count itself. A retained prior snapshot cannot attest
-to a future write/cleanup failure; final collection must retain actual process outcome and terminal context. Nested
-LLM sweep runs collect schema-2 payloads in memory without intra-run file snapshots (`prior_file_writer_attempts: 0`,
-`prior_successful_file_writes: 0`), while the enclosing sweep envelope performs atomic per-run file checkpoints or
-final-only stdout emission.
+to a future write/cleanup failure; final collection must retain actual process outcome and terminal context. Nested core-to-core and LLM sweep runs collect schema-3 (`analyze_core2core`) or schema-2 (`llm_memory`) payloads in memory
+without intra-run file snapshots (`prior_file_writer_attempts: 0`, `prior_successful_file_writes: 0`), while the enclosing
+schema-1 sweep envelope performs atomic per-run file checkpoints or final-only stdout emission.
 
 Use a real file target when crash-resilient intermediate checkpoints are required.
 
@@ -230,7 +228,7 @@ contract version 1 first appears in software version `0.62.0`.
 | CPU latency | `mode == "cpu_latency" && schema_version == 1` | `methodology_version == "cpu-latency-v1-arm64-calibrated-seeded-balanced"`, `component_identities` match, `status == "complete"`, `results_complete == true`, `run_accepted == true`, `configuration.output_file` is a string, and every planned measurement is `measured` |
 | Patterns | `mode == "patterns" && schema_version == 1` | `methodology_version == "patterns-v1-arm64-phase-calibrated-seeded-balanced"`, `component_identities` match, `status == "complete"`, `results_complete == true`, `run_accepted == true`, `configuration.output_file` is a string, and every scheduled measurement is `measured` |
 | TLB | `mode == "analyze_tlb" && schema_version == 5` | `methodology_version == "tlb-analysis-v5-arm64-paired-seeded-audited"`, `component_identities` match, `status == "complete"`, `results_complete == true`, `run_accepted == true`, `conclusions_valid == true`, `configuration.output_file` is a string, and every measurement in `measurement_records[]` is `measured` |
-| Core-to-core | `configuration.schema_version == 2` | `core_to_core_latency.status == "complete" && core_to_core_latency.measurements_complete == true` |
+| Core-to-core | `mode == "analyze_core2core" && schema_version == 3` | `methodology_version == "core2core-v4-arm64-calibrated-balanced-128b-audited"`, `component_identities` match, `status == "complete"`, `results_complete == true`, `run_accepted == true`, `configuration.output_file` is a string, and every scenario and planned loop record is `measured` |
 | GPU | `schema_version == 1` | `status == "complete" && results_complete == true && conclusions_valid == true` |
 | LLM memory profile | `mode == "llm_memory" && schema_version == 2` | Requested backend/phase/layout match, methodology and run-policy match the exact identities, `status == "complete"`, `results_complete == true`, `run_accepted == true`, and every planned measurement is `measured` |
 | CPU bandwidth / CPU latency / pattern / TLB sweep | `configuration.sweep_schema_version == 1` | `status == "complete" && conclusions_valid == true` |
@@ -266,7 +264,13 @@ a generic diagnostic. Nested TLB classification (`SweepNestedMode::TlbAnalysis`)
 `results_complete == true`, and `run_accepted == true` before incrementing `completed_runs`; nested `status == "failed"`
 or `"unsupported"` maps to a failed sweep attempt preserving the nested `reason_code` (or fallback
 `nested-tlb-run-failed` / `nested-tlb-run-unsupported`), `"interrupted"` maps to an interrupted attempt, and incomplete
-results map to partial (`nested-tlb-result-incomplete`).
+results map to partial (`nested-tlb-result-incomplete`). Nested core-to-core classification (`SweepNestedMode::CoreToCore`)
+recognizes only top-level integer (non-boolean) `schema_version == 3` and `mode == "analyze_core2core"`, requiring
+`status == "complete"`, `results_complete == true`, and `run_accepted == true` (plus `configuration.output_file == ""`
+for sweep-nested runs) before incrementing `completed_runs`; nested `status == "failed"` or `"unsupported"` maps to a
+failed sweep attempt preserving the nested `reason_code` (or fallback `nested-core-to-core-run-failed` /
+`nested-core-to-core-run-unsupported`), `"interrupted"` maps to an interrupted attempt (fallback
+`nested-core-to-core-run-interrupted`), and incomplete results map to partial (`nested-core-to-core-result-incomplete`).
 
 Command completeness does not make every optional metric available. A selected CPU bandwidth or CPU latency target metric
 must have its measured/accepted state, a non-null aggregate `value`, and (for `--compare-locality`) non-null
@@ -276,10 +280,10 @@ must have its measured/accepted state, a non-null aggregate `value`, and (for `-
 command remains complete; consumers of a particular pattern/operation metric must require
 `aggregates.patterns.<kind>.<op>.status == "measured"` and a non-null `value`. TLB consumers must also honor the
 selected detection/evidence fields. Core-to-core affinity-scenario conclusions additionally require
-`affinity_hint_comparison_interpretable == true`. Position-balanced comparisons additionally require
+`interpretation.affinity_hint_comparison_interpretable == true`. Position-balanced comparisons additionally require
 `operation_order_balance_complete == true` (in `cpu_bandwidth`, `patterns`, and `gpu_bandwidth`),
-`pattern_order_balance_complete == true` (in `patterns`), and `target_order_balance_complete == true` (in `cpu_bandwidth`
-and `cpu_latency`).
+`pattern_order_balance_complete == true` (in `patterns`), `target_order_balance_complete == true` (in `cpu_bandwidth`
+and `cpu_latency`), and `scenario_order_balance_complete == true` (in `analyze_core2core` and `llm_memory`).
 
 LLM schema 2 replaces the unpublished schema-1 contract without compatibility aliases or a fallback reader. It has top-level `mode: "llm_memory"`, `schema_version: 2`, and exact
 `backend`, `phase`, `kv_layout`, and `methodology_version` selectors. Methodology is derived as
@@ -925,6 +929,37 @@ python3 script-examples/verify_tlb_result.py result.json [--binary PATH] [--requ
   or size limits, or missing required raw timing. `make test-tlb-verifier` runs `tests/test_tlb_verifier.py` and is
   wired into `make test-all`. See [TLB Analysis Whitepaper](TLB_ANALYSIS_WHITEPAPER.md) for the full specification.
 
+## Independent core-to-core artifact verifier
+
+`script-examples/verify_core_to_core_result.py` (Python 3 standard library only, sharing `script-examples/cpu_verify_common.py`)
+verifies both direct `-C` / `--analyze-core2core` schema-3 artifacts (`mode == "analyze_core2core"`, `schema_version == 3`,
+`methodology_version == "core2core-v4-arm64-calibrated-balanced-128b-audited"`) and schema-1 core-to-core sweep envelopes
+(`configuration.mode == "sweep"`, `configuration.base_mode == "analyze_core2core"`, `configuration.sweep_schema_version == 1`,
+with sweep keys `count` in `1..INT32_MAX` and `latency-samples` in `0..INT32_MAX`):
+
+```bash
+python3 script-examples/verify_core_to_core_result.py result.json [--binary PATH] [--require-raw-timing] [--max-work N]
+```
+
+- **Shared bounds and options**: Supports `-` or piped stdin, 64 MiB UTF-8 JSON limit, depth 64, 1,000,000 JSON nodes, and
+  `--max-work N` (default `1,000,000`). `--binary PATH` hashes the supplied executable once against `build_manifest.binary_sha256`
+  without executing it; `--require-raw-timing` rejects missing `cpu_raw` Mach ticks on calibration or measured loop headlines.
+- **Verified invariants**: All 22 top-level keys, `component_identities` (`core2core-components-v1`,
+  `core2core-arm64-ldar-stlr-128b-v1`, `cyclic-latin-square-across-count-loops`, `bounded-loop-snapshots-v1`),
+  `build_manifest`, `configuration` (18 keys) + `resolved_sources` + `argv` `-o`/`--output` parity, `timing.mach_timebase`,
+  `calibration_cpu_raw` & `work_plan` pilot-to-target scaling, cyclic Latin-square `order_position == (s_idx - loop_index) % 3`
+  with contiguous execution prefix and `scenario_order_balance_complete`, per-loop `headline_cpu_raw`, `round_trip_ns`,
+  `one_way_estimate_ns`, `duration_quality`, `sample_window_range`, `sample_window_delta_ticks[]` -> `samples_ns.values`,
+  linearly interpolated descriptive statistics and `headline_round_trip_ns`, 8-key scenario `thread_hints` & `interpretation`,
+  `checkpoint_lifecycle`, `environment`, `quality_warnings`, 11 `counters` keys, non-complete `partial`/`interrupted`/`failed`
+  state machines, `run_accepted`, and schema-1 sweep envelope progression/homogeneity.
+- **Exit codes and `make test-core2core-verifier`**: Emits one sorted JSON verdict (`artifact_consistent`, `run_accepted`,
+  `reason_code`, `artifact_kind: "analyze_core2core"` or `"analyze_core2core_sweep"`, `checks: {checksum: "unavailable", timing, build}`,
+  `oracle_work_used`, plus sweep summary keys). Exit `0` means consistent and accepted; exit `1` means inconsistent or
+  consistently unaccepted; exit `2` means unsupported schema/mode/methodology, exceeded `--max-work` or input/structure limits,
+  or missing required raw timing. `make test-core2core-verifier` runs `tests/test_core_to_core_verifier.py` and is wired into
+  `make test-all`. See [Core-to-Core Whitepaper](CORE_TO_CORE_WHITEPAPER.md) for the full specification.
+
 ## Consumer acceptance procedure
 
 A caller accepts a benchmark conclusion only after all of the following checks succeed:
@@ -998,9 +1033,11 @@ jq -e '.schema_version == 5 and .mode == "analyze_tlb" and
        .status == "complete" and .results_complete == true and
        .run_accepted == true and .conclusions_valid == true' tlb.json
 
-jq -e '.configuration.schema_version == 2 and
-       .core_to_core_latency.status == "complete" and
-       .core_to_core_latency.measurements_complete == true' core2core.json
+jq -e '.schema_version == 3 and .mode == "analyze_core2core" and
+       .methodology_version == "core2core-v4-arm64-calibrated-balanced-128b-audited" and
+       (.configuration.output_file | type) == "string" and
+       .status == "complete" and .results_complete == true and
+       .run_accepted == true' core2core.json
 
 jq -e '.configuration.sweep_schema_version == 1 and
        .status == "complete" and .conclusions_valid == true' sweep.json
@@ -1058,10 +1095,10 @@ separate. Require the successful producer process outcome before applying `jq -e
 
 ## Compatibility policy
 
-- `version`, the GPU `software_version` field, and CPU bandwidth/latency/LLM `software.version` identify the application
+- `version`, the GPU `software_version` field, and CPU bandwidth/latency/patterns/TLB/core-to-core/LLM `software.version` identify the application
   release; none is a result schema version or compatibility selector. Consumers may retain and display this provenance
   independently of schema and methodology acceptance.
-- CPU bandwidth schema 1, CPU latency schema 1, patterns schema 1, TLB schema 5, core-to-core schema 2, GPU schema 1, and
+- CPU bandwidth schema 1, CPU latency schema 1, patterns schema 1, TLB schema 5, core-to-core schema 3, GPU schema 1, and
   LLM schema 2 remain authoritative at their existing locations. The schema field is intentionally not normalized across
   these established payloads.
 - LLM schema 2 deliberately replaces the unpublished schema-1 shape and changes methodology selectors. The concrete
@@ -1080,10 +1117,10 @@ separate. Require the successful producer process outcome before applying `jq -e
   is unchanged.
 - A transport change alone does not change the measurement schema.
 - Schema-location normalization belongs in client code; this API does not move existing version fields.
-- Direct CPU bandwidth, CPU latency, patterns, TLB, GPU, and LLM payloads retain raw `configuration.output_file`. With stdout transport
+- Direct CPU bandwidth, CPU latency, patterns, TLB, core-to-core, GPU, and LLM payloads retain raw `configuration.output_file`. With stdout transport
   it is the original target token `"-"`, not a filesystem path; `./-`, flag-shaped names, and every other non-empty
-  non-sentinel value retain their file meaning. Nested CPU bandwidth, CPU latency, patterns, TLB, and LLM sweep payloads record
-  `configuration.output_file: ""` because the sweep envelope owns persistence. All six additionally retain their exact
+  non-sentinel value retain their file meaning. Nested CPU bandwidth, CPU latency, patterns, TLB, core-to-core, and LLM sweep payloads record
+  `configuration.output_file: ""` because the sweep envelope owns persistence. All seven primary modes additionally retain their exact
   captured `argv`.
 
 ## Benchmark process policy

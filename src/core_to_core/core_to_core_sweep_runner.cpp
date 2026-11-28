@@ -18,13 +18,13 @@
  * @brief Core-to-core parameter sweep runner implementation.
  */
 
-#include "benchmark/core_to_core_sweep_runner.h"
+#include "core_to_core/core_to_core_sweep_runner.h"
 
 #include <iostream>
 #include <utility>
 #include <vector>
 
-#include "benchmark/core_to_core_latency.h"
+#include "core_to_core/core_to_core_latency.h"
 #include "core/sweep/sweep_runner.h"
 #include "core/config/constants.h"
 #include "core/config/sweep_utils.h"
@@ -67,9 +67,11 @@ void apply_assignment(CoreToCoreLatencyConfig& config, const CoreToCoreSweepAssi
   switch (assignment.spec->parameter) {
     case CoreToCoreSweepParameter::Count:
       config.loop_count = assignment.value->integer_value;
+      config.swept_loop_count = true;
       break;
     case CoreToCoreSweepParameter::LatencySamples:
       config.latency_sample_count = assignment.value->integer_value;
+      config.swept_latency_samples = true;
       break;
   }
 }
@@ -80,6 +82,7 @@ CoreToCoreLatencyConfig build_run_config(const CoreToCoreLatencyConfig& base_con
   run_config.run_sweep = false;
   run_config.sweep_specs.clear();
   run_config.output_file.clear();
+  run_config.collect_json_for_sweep = true;
 
   for (const CoreToCoreSweepAssignment& assignment : assignments) {
     apply_assignment(run_config, assignment);

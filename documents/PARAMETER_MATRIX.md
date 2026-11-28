@@ -12,7 +12,7 @@ Runtime platform: macOS 26 or later on Apple Silicon (ARM64).
 | `-L` | `--cpu-latency` | — | Run the standalone audited CPU pointer-chasing latency benchmark |
 | `-P` | `--patterns` | — | Run the standalone audited CPU access-pattern benchmark |
 | `-T` | `--analyze-tlb` | — | Run standalone audited TLB analysis (schema 5) |
-| `-C` | `--analyze-core2core` | — | Run standalone two-thread acquire/release token-protocol handoff analysis |
+| `-C` | `--analyze-core2core` | — | Run standalone audited two-thread acquire/release token-protocol handoff analysis (schema 3) |
 | `-G` | `--gpu-bandwidth` | — | Run standalone Metal GPU memory bandwidth |
 | `-M` | `--llm-memory` | — | Run the standalone CPU/Metal synthetic LLM memory profile |
 | — | `--llm-memory-backend` | `cpu\|metal` | LLM execution backend; default `cpu`; CPU and capability-gated Metal support decode/prefill with contiguous or paged KV |
@@ -33,7 +33,7 @@ Runtime platform: macOS 26 or later on Apple Silicon (ARM64).
 | `-b` | `--buffer-size` | `<MB>` | Default `512` MB. `--cpu-bandwidth` and `--cpu-latency` permit `0` (`0..2^53 - 1`) to omit main memory while at least one cache target remains active; `--patterns` accepts `1..2^53 - 1` (`0` rejected) and enforces strict `memory_budget` without capping; `--gpu-bandwidth` minimum is `64` MB |
 | `-r` | `--count` | `<count>` | Positive loop count; default `3` for `--cpu-bandwidth`, `--cpu-latency`, `--patterns`, `--analyze-core2core`, `--gpu-bandwidth`, and `--llm-memory`. Maximum is `2^53 - 1` (`9,007,199,254,740,991`) in `--cpu-bandwidth`, `--cpu-latency`, and `--patterns`, `INT_MAX` in `--analyze-core2core`/`--gpu-bandwidth`, and `floor((2^53 - 1) / 3)` (`3,002,399,751,580,330`) in `--llm-memory` |
 | — | `--seed` | `<uint64>` | Unsigned 64-bit reproducibility seed (`0..UINT64_MAX`) for `--cpu-bandwidth`, `--cpu-latency`, `--patterns`, `--analyze-tlb`, `--gpu-bandwidth`, or `--llm-memory`; generated once when omitted |
-| `-n` | `--latency-samples` | `<count>` | Sample-window count up to `INT_MAX` (`2,147,483,647`); default `1000` in `--cpu-latency` and `--analyze-core2core`. `--cpu-latency` permits `0` to disable sample windows; `--analyze-core2core` requires a positive count |
+| `-n` | `--latency-samples` | `<count>` | Sample-window count up to `INT_MAX` (`2,147,483,647`); default `1000` in `--cpu-latency` and `--analyze-core2core`. `0` disables sample windows in both `--cpu-latency` and `--analyze-core2core` |
 | `-s` | `--latency-stride-bytes` | `<bytes>` | Positive, pointer-aligned (`8`-byte aligned) latency-chain stride; default `256` bytes. Maximum is `UINT32_MAX` (`4,294,967,295`) in `--cpu-latency`, and at most the system page size in `--analyze-tlb` |
 | `-m` | `--latency-chain-mode` | `<mode>` | Chain policy: `auto` (default), `global-random`, `random-box`, `same-random-in-box`, or `diff-random-in-box` |
 | `-l` | `--latency-tlb-locality-kb` | `<KB>` | Latency-chain locality window; default `1024` KB (`0..2^53 - 1` in `--cpu-latency`). With `auto`, `0` selects `global-random` |
@@ -42,7 +42,7 @@ Runtime platform: macOS 26 or later on Apple Silicon (ARM64).
 | `-t` | `--threads` | `<count>` | Positive requested bandwidth worker count. `--cpu-bandwidth` and `--patterns` accept `1..UINT32_MAX` (`4,294,967,295`; `--cpu-bandwidth` defaults to logical cores for main memory and `1` for caches, explicit applies to all targets; `--patterns` defaults to logical cores, preserves `requested_workers`, and clamps `effective_workers` per pattern); CPU LLM accepts `1..(2^53 - 1)` and preserves requested, detected, and executable effective counts separately, while `--cpu-latency` and Metal LLM reject this option |
 | `-k` | `--cache-size` | `<KB>` | Custom cache target: `16..1048576` KB, or `0` in `--cpu-bandwidth` and `--cpu-latency` to omit cache targets |
 | `-u` | `--non-cacheable` | — | Apply best-effort `madvise(MADV_RANDOM)` cache-discouraging allocation hints; does not create truly uncached memory |
-| `-o` | `--output` | `<target>` | Result target syntax. Exact `-` selects one final stdout document for result-producing modes. An empty direct value disables JSON; every other non-empty value is a file. Direct `--cpu-bandwidth`, `--cpu-latency`, `--patterns`, and `--llm-memory` file outputs snapshot every `K=max(1,ceil(count/8))` completed loops and at command terminal; direct `--analyze-tlb` file outputs checkpoint atomically at completed pass boundaries (`base`, non-empty `refinement`/`validation`) and command terminal; sweep files checkpoint after each attempted run without intra-run snapshots |
+| `-o` | `--output` | `<target>` | Result target syntax. Exact `-` selects one final stdout document for result-producing modes. An empty direct value disables JSON; every other non-empty value is a file. Direct `--cpu-bandwidth`, `--cpu-latency`, `--patterns`, `--analyze-core2core`, and `--llm-memory` file outputs snapshot every `K=max(1,ceil(count/8))` completed loops and at command terminal; direct `--analyze-tlb` file outputs checkpoint atomically at completed pass boundaries (`base`, non-empty `refinement`/`validation`) and command terminal; sweep files checkpoint after each attempted run without intra-run snapshots |
 | `-S` | `--sweep` | `<key=a,b>` | Add a Cartesian sweep parameter; repeat once per distinct key and use with `--output` |
 | `-X` | `--sweep-max-runs` | `<count>` | Positive generated-run limit; default `256`, or `16` with `--analyze-tlb`; effective only with `--sweep`. Upper bound is `2^53 - 1` (`9,007,199,254,740,991`) in `--cpu-bandwidth`, `--cpu-latency`, `--patterns`, `--analyze-tlb`, and active `--llm-memory --sweep`; `INT_MAX` in `--analyze-core2core`; rejected by `--gpu-bandwidth` |
 | `-h` | `--help` | — | Show help across all seven primary modes (including `--analyze-tlb`) after syntactic, whitelist, duplicate, and value-parse validation |
@@ -164,14 +164,16 @@ TLB analysis (`-T` / `--analyze-tlb`) uses an exact **9-option whitelist** (`tlb
 
 ### Modifiers with `--analyze-core2core` (standalone mode)
 
+Core-to-core analysis (`-C` / `--analyze-core2core`) uses an exact **7-option whitelist** (`core2core-v4-arm64-calibrated-balanced-128b-audited`, schema 3). Short and long aliases are equivalent, and every non-sweep option may appear at most once.
+
 | Modifier | Compatible | Notes |
 |----------|------------|-------|
-| `--output <target>` | ✅ | Exact `-` selects final JSON stdout; an empty direct value disables JSON and an empty sweep value is invalid; every other non-empty value is a file, including `./-` and `-G` |
-| `--count <n>` | ✅ | Core-to-core default `3` (general default remains `1`); scenario order rotates and the headline is the loop median P50 |
-| `--latency-samples <n>` | ✅ | Positive integer; default `1000`. Separate calibrated sample windows per scenario/loop do not define the continuous headline |
-| `--sweep <key=a,b>` | ✅ | Requires `--output`; supported keys: `count`, `latency-samples`; cannot be combined with the matching direct option |
-| `--sweep-max-runs <n>` | ✅ | Default `256`; accepted without `--sweep` but has no effect then |
-| `--help` | ✅ | Prints general help to stdout and exits `0` after syntactic/whitelist/duplicate/value checks, without running core-to-core analysis or opening output sessions (including with `--output -`) |
+| `-o, --output <target>` | ✅ | Exact `-` selects one final schema-3 JSON (or schema-1 sweep envelope) on stdout; an empty direct value disables JSON (invalid for sweeps); every other non-empty value is a file (including `./-` and `-G`) with bounded atomic checkpoints every `K=max(1,ceil(count/8))` completed loops and at command terminal |
+| `-r, --count <n>` | ✅ | Positive integer (`1..2147483647`); default `3`. Cyclic Latin-square scenario order rotates across loops and the scenario headline is the loop median P50 |
+| `-n, --latency-samples <n>` | ✅ | Non-negative integer (`0..2147483647`); default `1000`. `0` disables sample windows; positive values run separate 1 ms auto-calibrated sample windows per scenario/loop and do not define the continuous headline |
+| `-S, --sweep <key=a,b>` | ✅ | Requires non-empty `--output`; supported keys: `count` (`1..INT_MAX`), `latency-samples` (`0..INT_MAX`); cannot be combined with the matching direct option |
+| `-X, --sweep-max-runs <n>` | ✅ | `1..2147483647`; default `256`; accepted without `--sweep` with no effect |
+| `-h, --help` | ✅ | Prints general help to stdout and exits `0` after syntactic/whitelist/duplicate/value checks, without running core-to-core analysis or opening output sessions (including with `--output -`) |
 | All others | ❌ | Rejected by the standalone whitelist (`Unsupported option '<token>': ...`) |
 
 ### Modifiers with `--gpu-bandwidth` (standalone mode)
@@ -330,7 +332,7 @@ Additional sweep rules:
   `run_accepted: true`, and `configuration.output_file: ""`. A pattern attempt requires nested `mode: "patterns"`,
   `schema_version: 1`, `status: "complete"`, `results_complete: true`, `run_accepted: true`, `configuration.output_file: ""`,
   and a non-empty `measurements[]` array in which every scheduled entry is `status: "measured"`; TLB requires nested `mode: "analyze_tlb"`, `schema_version: 5`, `status: "complete"`, `results_complete: true`, and `run_accepted: true`;
-  core-to-core requires nested `core_to_core_latency.status: "complete"` and `measurements_complete: true`; LLM-memory
+  core-to-core requires nested `mode: "analyze_core2core"`, `schema_version: 3`, `status: "complete"`, `results_complete: true`, and `run_accepted: true`; LLM-memory
   requires nested `mode: "llm_memory"`, `schema_version: 2`, `status: "complete"`, `results_complete: true`,
   `run_accepted: true`, and every planned `measurements[]` entry having `status: "measured"`. The authoritative schema-1
   sweep acceptance predicate is exactly `status == "complete" && conclusions_valid == true`. Producers maintain

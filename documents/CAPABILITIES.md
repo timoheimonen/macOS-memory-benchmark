@@ -13,7 +13,7 @@ Bandwidth is reported as **effective workload payload divided by measured time**
 | CPU latency (`--cpu-latency`) | Dependent pointer-chase load-to-use latency | Bulk bandwidth or an isolated TLB/page-walk cost |
 | Access patterns (`--patterns`) | Audited read, write, and copy payload-rate sensitivity across 7 access orders, regularity, and virtual strides with GF(2) read checksums and cold post-validation | Which single cache, prefetch, translation, or scheduling mechanism caused a difference |
 | TLB analysis (`--analyze-tlb`) | Audited schema-5 paired spread/packed latency deltas (`mprotect(PROT_READ)` chains, end-pointer/SHA-256 verification, Mach `cpu_raw`) and empirical boundary estimates | Guaranteed architectural TLB sizes or direct DRAM latency |
-| Core-to-core (`--analyze-core2core`) | Effective round-trip time of a repeated two-thread acquire/release token exchange under scheduler hints | Isolated physical cache-line migration or coherence-path latency, exact physical-core placement, or a definitive topology map |
+| Core-to-core (`--analyze-core2core`) | Audited schema-3 effective round-trip time of a repeated two-thread acquire/release token exchange under scheduler hints with Mach `cpu_raw` timing and bounded checkpoints | Isolated physical cache-line migration or coherence-path latency, exact physical-core placement, or a definitive topology map |
 | LLM memory profile (`--llm-memory`) | Effective logical model-payload rate and synthetic work-unit latency for CPU or capability-gated Metal decode/prefill with contiguous or paged KV | Transformer computation, inference tokens/s, TTFT, physical DRAM traffic, runtime page allocation, ANE execution, or framework performance |
 | JSON output (`--output`) and sweeps (`--sweep`) | Auditable measurement evidence through recoverable files or one final stdout document for every result-producing direct mode and supported sweep | Comparability when commands, software, hardware, or run conditions differ |
 
@@ -242,11 +242,11 @@ See the [TLB Analysis Whitepaper](TLB_ANALYSIS_WHITEPAPER.md) for the methodolog
 
 ## Core-to-Core Cache-Line Handoff
 
-Standalone `--analyze-core2core` mode measures the effective elapsed time of a repeated two-thread acquire/release token-exchange protocol. The result includes the protocol instructions, coherence behavior, and scheduler effects; it is not a direct observation of physical cache-line migration or an isolated coherence-fabric latency. The mode reports a continuous round-trip headline, an estimated one-way value, repeatability across loops, and a separate distribution of sample-window means.
+Standalone `-C`/`--analyze-core2core` mode (`mode: "analyze_core2core"`, schema 3, `core2core-v4-arm64-calibrated-balanced-128b-audited`, exact 7-option whitelist) measures the effective elapsed time of a repeated two-thread acquire/release token-exchange protocol with 128-byte shared-state isolation (`shared_state_isolation_bytes: 128`). The result includes the protocol instructions, coherence behavior, and scheduler effects; it is not a direct observation of physical cache-line migration or an isolated coherence-fabric latency. The mode reports a continuous round-trip headline (`median-p50` across `--count` loops, default `3`), an estimated one-way value (`0.5 * round_trip_ns`), repeatability across loops, and a separate distribution of sample-window means (`--latency-samples`, default `1000`, with `0` disabling sample windows).
 
-Scheduler-hint scenarios receive their own calibrated work plans, and their order rotates across loops to reduce systematic position bias. macOS user space cannot guarantee exact physical-core pinning, so results are scheduler-influenced handoff measurements rather than definitive topology probes. For affinity-policy comparisons, require complete measurement evidence and successful affinity API returns in every measured affinity record; inspect QoS outcomes separately because the affinity-interpretability field does not include them.
+Scheduler-hint scenarios (`no_affinity_hint`, `same_affinity_tag`, `different_affinity_tags`) receive their own excluded calibrated work plans (`work_plan.calibrated`, `calibration_cpu_raw`), and their order rotates across loops in cyclic Latin-square order to reduce systematic position bias. Measurements retain Mach `timing.mach_timebase`, per-loop `headline_cpu_raw` and `sample_window_delta_ticks[]`, `build_manifest`, and start/end `environment` snapshots; direct file targets write bounded completed-loop atomic checkpoints (`K=max(1,ceil(count/8))`) plus one terminal snapshot (`checkpoint_lifecycle`), while exact `--output -` emits one final schema-3 payload on stdout. macOS user space cannot guarantee exact physical-core pinning, so results are scheduler-influenced handoff measurements rather than definitive topology probes. Consumers check separate `results_complete` and `run_accepted` predicates; for affinity-policy comparisons, additionally require `interpretation.affinity_hint_comparison_interpretable == true` (meaning `run_accepted == true` and successful affinity API returns in every measured affinity record, while QoS outcomes are still inspected separately). Independent verification is supported via `script-examples/verify_core_to_core_result.py` (`make test-core2core-verifier`).
 
-See the [Core-to-Core Whitepaper](CORE_TO_CORE_WHITEPAPER.md) for the assembly protocol and result contract.
+See the [Core-to-Core Whitepaper](CORE_TO_CORE_WHITEPAPER.md) for the assembly protocol, schema 3, and result contract.
 
 ## Parameter Sweeps and JSON Evidence
 
@@ -259,21 +259,24 @@ Every result-producing direct mode and supported sweep reserves the exact target
 machine-readable output: stdout contains one final JSON document and the post-parse human transcript is routed to
 stderr. An empty output value disables JSON for a direct command but is missing/invalid for a sweep. Every other
 non-empty value is a file target, including `./-` and flag-shaped names such as `-G`. File output is atomic; CPU
-bandwidth, CPU latency, patterns, TLB, GPU, LLM, and sweep files retain their mode-specific checkpoints, while stdout remains
-final-only. Direct CPU bandwidth, CPU latency, patterns, TLB, and LLM stdout skip intermediate snapshot preparation while preserving
+bandwidth, CPU latency, patterns, TLB, core-to-core, GPU, LLM, and sweep files retain their mode-specific checkpoints, while stdout remains
+final-only. Direct CPU bandwidth, CPU latency, patterns, TLB, core-to-core, and LLM stdout skip intermediate snapshot preparation while preserving
 task-boundary stop observations; GPU stdout retains logical checkpoint transitions without intermediate serialization.
 The current support matrix and process acceptance procedure are in the [Machine-Readable CLI API](API.md).
 
 CPU bandwidth (`-B`), CPU latency (`-L`), and patterns (`-P`) results use schema version `1` (`mode: "cpu_bandwidth"` with
 `methodology_version: "cpu-bandwidth-v1-arm64-calibrated-seeded-balanced"`, `mode: "cpu_latency"` with
 `methodology_version: "cpu-latency-v1-arm64-calibrated-seeded-balanced"`, and `mode: "patterns"` with
-`methodology_version: "patterns-v1-arm64-phase-calibrated-seeded-balanced"`), while standalone TLB analysis (`-T`) uses
+`methodology_version: "patterns-v1-arm64-phase-calibrated-seeded-balanced"`), standalone TLB analysis (`-T`) uses
 top-level schema version `5` (`mode: "analyze_tlb"` with `methodology_version: "tlb-analysis-v5-arm64-paired-seeded-audited"`),
-all preserving raw `configuration.output_file`, `build_manifest`, `cpu_raw` Mach tick evidence, `checkpoint_lifecycle`,
-`results_complete`, and `run_accepted`. All four modes are independently verifiable (direct or schema-1 sweep envelopes) with
+and standalone core-to-core analysis (`-C`) uses top-level schema version `3` (`mode: "analyze_core2core"` with
+`methodology_version: "core2core-v4-arm64-calibrated-balanced-128b-audited"`),
+all preserving raw `configuration.output_file`, `build_manifest`, `cpu_raw` Mach tick evidence (`calibration_cpu_raw`/`headline_cpu_raw`/`sample_window_delta_ticks[]` for `-C`), `checkpoint_lifecycle`,
+`results_complete`, and `run_accepted`. All five modes are independently verifiable (direct or schema-1 sweep envelopes) with
 `script-examples/verify_cpu_bandwidth_result.py`, `script-examples/verify_cpu_latency_result.py`,
-`script-examples/verify_patterns_result.py`, and `script-examples/verify_tlb_result.py`
-(`make test-patterns-verifier`, `make test-cpu-verifiers`, and `make test-tlb-verifier`). Bundled `script-examples/` scripts
+`script-examples/verify_patterns_result.py`, `script-examples/verify_tlb_result.py`, and
+`script-examples/verify_core_to_core_result.py`
+(`make test-patterns-verifier`, `make test-cpu-verifiers`, `make test-tlb-verifier`, and `make test-core2core-verifier`). Bundled `script-examples/` scripts
 accept compatible producer releases after validating schema 1, mode, methodology identity, `status == "complete"`,
 `results_complete == true`, `run_accepted == true`, and consumed field shapes, retaining `software.version` as provenance
 only without translating legacy standard JSON layouts. (`plot_analyzetlb.py` supports TLB schema 5 with `run_accepted == true`

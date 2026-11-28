@@ -67,6 +67,7 @@ const std::string& reason_unsigned_integer_invalid();
 const std::string& reason_unsigned_integer_out_of_range();
 const std::string& reason_positive_integer();
 std::string reason_positive_int_range(long long max_val);
+std::string reason_nonnegative_int_range(long long max_val);
 const std::string& reason_tlb_density_invalid();
 const std::string& reason_sweep_syntax();
 const std::string& reason_sweep_empty_value();
