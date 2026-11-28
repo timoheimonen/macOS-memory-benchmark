@@ -62,7 +62,7 @@ int parse_gpu_bandwidth_arguments(int argc, char* argv[],
  *
  * Parsing, validation, and help handling precede output-session creation. For
  * an exact `--output -` target, post-parse human output is routed to stderr and
- * one initialized terminal schema-v1 result is emitted to stdout. Other output
+ * one initialized terminal schema-2 result is emitted to stdout. Other output
  * values retain file checkpoint behavior and raw path spelling.
  *
  * @param argc Number of command-line arguments.

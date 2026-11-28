@@ -18,7 +18,11 @@
 #include <cstdlib>
 #include <exception>
 #include <limits>
+#include <string_view>
 
+#include "core/audit/build_manifest.h"
+#include "core/audit/checkpoint_policy.h"
+#include "core/audit/host_environment.h"
 #include "core/config/constants.h"
 #include "core/signal/signal_handler.h"
 #include "gpu_bandwidth/gpu_json.h"
@@ -172,11 +176,21 @@ AttemptExecution execute_backend_attempt(GpuBackend& backend,
 }
 
 bool initialize_result(const GpuBandwidthConfig& config,
-                       GpuRunResult& result) {
+                       GpuRunResult& result,
+                       const GpuRunnerTestHooks& hooks) {
   const MainThreadQosResult qos = result.main_thread_qos;
   result = GpuRunResult{};
   result.main_thread_qos = qos;
   result.timestamp = build_utc_timestamp();
+  result.snapshot_interval_loops =
+      calculate_bounded_snapshot_interval_loops(config.loop_count);
+  result.snapshot_request = "terminal";
+  const std::string binary_sha256 =
+      hooks.build_manifest ? std::string{} : capture_binary_sha256();
+  result.build_manifest =
+      hooks.build_manifest
+          ? hooks.build_manifest()
+          : build_runtime_provenance_manifest_json(binary_sha256);
   result.counters.planned_loops = config.loop_count;
   for (GpuOperation operation : kGpuOperations) {
     const size_t index = operation_index(operation);
@@ -312,9 +326,10 @@ void update_completion_state(GpuRunResult& result) {
                                   : GpuRunStatus::Partial;
     result.reason_code = all_validated ? "complete" : "partial-results";
   }
-  result.results_complete =
-      result.status == GpuRunStatus::Complete && all_validated;
-  result.conclusions_valid = result.results_complete;
+  result.results_complete = all_validated && !result.interruption_requested;
+  result.run_accepted = (result.status == GpuRunStatus::Complete) &&
+                        result.results_complete && !result.checkpoint_failed &&
+                        all_validated;
   result.operation_order_balance_complete =
       all_validated &&
       result.counters.completed_loops % kGpuOperationCount == 0;
@@ -381,110 +396,6 @@ bool stop_requested(const GpuRunnerTestHooks& hooks) {
   return hooks.stop_requested ? hooks.stop_requested() : signal_received();
 }
 
-int write_checkpoint(const GpuBandwidthConfig& config,
-                     const GpuRunResult& result,
-                     const GpuRunnerTestHooks& hooks,
-                     JsonOutputSession* output_session) {
-  if (hooks.checkpoint) {
-    return hooks.checkpoint(result);
-  }
-  if (output_session != nullptr) {
-    return output_session->checkpoint(
-        [&config, &result]() {
-          return build_gpu_bandwidth_json(config, result);
-        },
-        false);
-  }
-  if (config.output_file.empty()) {
-    return EXIT_SUCCESS;
-  }
-  return save_gpu_bandwidth_json(config, result, false);
-}
-
-bool checkpoint_enabled(const GpuBandwidthConfig& config,
-                        const GpuRunnerTestHooks& hooks,
-                        const JsonOutputSession* output_session) {
-  if (hooks.checkpoint) {
-    return true;
-  }
-  if (output_session != nullptr) {
-    return output_session->kind() != JsonOutputKind::Disabled;
-  }
-  return !config.output_file.empty();
-}
-
-/** Persist the existing production-only post-release file replacement. */
-int write_post_release_file_checkpoint(
-    const GpuBandwidthConfig& config, const GpuRunResult& result,
-    const GpuRunnerTestHooks& hooks,
-    JsonOutputSession* output_session) {
-  if (hooks.checkpoint) {
-    return EXIT_SUCCESS;
-  }
-  if (output_session != nullptr) {
-    if (output_session->kind() != JsonOutputKind::File) {
-      return EXIT_SUCCESS;
-    }
-    return output_session->checkpoint(
-        [&config, &result]() {
-          return build_gpu_bandwidth_json(config, result);
-        },
-        false);
-  }
-  if (config.output_file.empty()) {
-    return EXIT_SUCCESS;
-  }
-  return save_gpu_bandwidth_json(config, result, false);
-}
-
-/** Apply the terminal-task checkpoint and its one post-checkpoint stop read. */
-int checkpoint_terminal_state(const GpuBandwidthConfig& config,
-                              GpuRunResult& result,
-                              const GpuRunnerTestHooks& hooks,
-                              JsonOutputSession* output_session,
-                              bool stop_seen_before_checkpoint,
-                              bool& should_stop) {
-  should_stop = stop_seen_before_checkpoint ||
-                result.status == GpuRunStatus::Failed;
-  if (checkpoint_enabled(config, hooks, output_session) &&
-      write_checkpoint(config, result, hooks, output_session) !=
-          EXIT_SUCCESS) {
-    if (stop_requested(hooks)) {
-      result.interruption_requested = true;
-      finalize_remaining_interrupted(result);
-    } else {
-      finalize_unstarted_failed(result);
-    }
-    result.status = GpuRunStatus::Failed;
-    result.reason_code = "checkpoint-write-failed";
-    result.results_complete = false;
-    result.conclusions_valid = false;
-    should_stop = true;
-    return EXIT_FAILURE;
-  }
-
-  const bool post_checkpoint_stop = stop_requested(hooks);
-  if (post_checkpoint_stop && !stop_seen_before_checkpoint) {
-    result.interruption_requested = true;
-    finalize_remaining_interrupted(result);
-    if (result.status != GpuRunStatus::Failed) {
-      result.status = GpuRunStatus::Interrupted;
-      result.reason_code = "interruption-requested";
-    }
-    result.results_complete = false;
-    result.conclusions_valid = false;
-    should_stop = true;
-    if (checkpoint_enabled(config, hooks, output_session) &&
-        write_checkpoint(config, result, hooks, output_session) !=
-            EXIT_SUCCESS) {
-      result.status = GpuRunStatus::Failed;
-      result.reason_code = "checkpoint-write-failed";
-      return EXIT_FAILURE;
-    }
-  }
-  return EXIT_SUCCESS;
-}
-
 GpuWorkPlan make_plan(const GpuBandwidthConfig& config,
                       const GpuRunResult& result,
                       GpuOperation operation, size_t passes,
@@ -527,30 +438,17 @@ void assign_frozen_plans_to_slots(GpuRunResult& result) {
   }
 }
 
-int interrupt_before_measurements(const GpuBandwidthConfig& config,
-                                  GpuRunResult& result,
-                                  const GpuRunnerTestHooks& hooks,
-                                  JsonOutputSession* output_session) {
+void interrupt_before_measurements(GpuRunResult& result) {
   result.interruption_requested = true;
   finalize_remaining_interrupted(result);
   result.status = GpuRunStatus::Interrupted;
   result.reason_code = "interruption-requested";
-  result.results_complete = false;
-  result.conclusions_valid = false;
-  if (checkpoint_enabled(config, hooks, output_session) &&
-      write_checkpoint(config, result, hooks, output_session) !=
-          EXIT_SUCCESS) {
-    result.status = GpuRunStatus::Failed;
-    result.reason_code = "checkpoint-write-failed";
-    return EXIT_FAILURE;
-  }
-  return EXIT_SUCCESS;
+  update_completion_state(result);
 }
 
 int calibrate_operation(const GpuBandwidthConfig& config,
                         GpuBackend& backend, GpuRunResult& result,
                         const GpuRunnerTestHooks& hooks,
-                        JsonOutputSession* output_session,
                         GpuOperation operation,
                         const std::function<void()>& update_elapsed) {
   const size_t index = operation_index(operation);
@@ -581,8 +479,8 @@ int calibrate_operation(const GpuBandwidthConfig& config,
   while (true) {
     if (stop_requested(hooks)) {
       update_elapsed();
-      return interrupt_before_measurements(config, result, hooks,
-                                           output_session);
+      interrupt_before_measurements(result);
+      return EXIT_SUCCESS;
     }
 
     latest_plan = make_plan(config, result, operation, passes, false);
@@ -621,8 +519,8 @@ int calibrate_operation(const GpuBandwidthConfig& config,
     }
     if (stop_requested(hooks)) {
       update_elapsed();
-      return interrupt_before_measurements(config, result, hooks,
-                                           output_session);
+      interrupt_before_measurements(result);
+      return EXIT_SUCCESS;
     }
 
     const double elapsed = executed.timed.gpu_elapsed_seconds;
@@ -698,8 +596,7 @@ void release_backend(GpuBackend& backend, GpuRunResult& result) {
     finalize_unstarted_failed(result);
     result.status = GpuRunStatus::Failed;
     result.reason_code = release.reason_code;
-    result.results_complete = false;
-    result.conclusions_valid = false;
+    result.run_accepted = false;
   }
   update_completion_state(result);
 }
@@ -759,30 +656,109 @@ int run_gpu_bandwidth_suite_impl(
     GpuRunResult& result, JsonOutputSession* output_session,
     const GpuRunnerTestHooks& hooks) {
   const auto start_time = std::chrono::steady_clock::now();
+  bool backend_initialized_attempted = false;
   bool resources_allocated = false;
+  size_t local_file_writer_attempts = 0;
+  size_t local_successful_file_writes = 0;
+  const bool persists_checkpoints =
+      hooks.checkpoint
+          ? true
+          : (output_session != nullptr ? output_session->persists_checkpoints()
+                                       : !config.output_file.empty());
   const auto update_elapsed = [&]() {
     result.elapsed_host_seconds = std::chrono::duration<double>(
         std::chrono::steady_clock::now() - start_time).count();
   };
-  const auto finish_pre_run_failure = [&]() {
-    update_elapsed();
-    if (checkpoint_enabled(config, hooks, output_session) &&
-        write_checkpoint(config, result, hooks, output_session) !=
-            EXIT_SUCCESS) {
+  const auto write_bounded_checkpoint = [&](const char* request_kind) -> int {
+    if (!persists_checkpoints || result.checkpoint_failed) {
+      return EXIT_SUCCESS;
+    }
+    result.snapshot_request = request_kind;
+    if (!hooks.checkpoint && output_session != nullptr) {
+      result.prior_file_writer_attempts =
+          output_session->file_writer_attempts();
+      result.prior_successful_file_writes =
+          output_session->successful_file_writes();
+    } else {
+      result.prior_file_writer_attempts = local_file_writer_attempts;
+      result.prior_successful_file_writes = local_successful_file_writes;
+    }
+
+    int write_status = EXIT_FAILURE;
+    if (hooks.checkpoint) {
+      ++local_file_writer_attempts;
+      try {
+        write_status = hooks.checkpoint(result);
+      } catch (...) {
+        write_status = EXIT_FAILURE;
+      }
+      if (write_status == EXIT_SUCCESS) {
+        ++local_successful_file_writes;
+      }
+    } else if (output_session != nullptr) {
+      write_status = output_session->checkpoint(
+          [&config, &result]() {
+            return build_gpu_bandwidth_json(config, result);
+          },
+          false);
+    } else if (!config.output_file.empty()) {
+      ++local_file_writer_attempts;
+      try {
+        write_status = save_gpu_bandwidth_json(config, result, false);
+      } catch (...) {
+        write_status = EXIT_FAILURE;
+      }
+      if (write_status == EXIT_SUCCESS) {
+        ++local_successful_file_writes;
+      }
+    } else {
+      write_status = EXIT_SUCCESS;
+    }
+
+    if (write_status != EXIT_SUCCESS) {
+      result.checkpoint_failed = true;
+      if (std::string_view(request_kind) == "progress") {
+        bool stop_pending = false;
+        try {
+          stop_pending = stop_requested(hooks);
+        } catch (...) {
+          stop_pending = false;
+        }
+        if (stop_pending) {
+          result.interruption_requested = true;
+          finalize_remaining_interrupted(result);
+        } else {
+          finalize_unstarted_failed(result);
+        }
+      }
       result.status = GpuRunStatus::Failed;
       result.reason_code = "checkpoint-write-failed";
+      update_completion_state(result);
+      return EXIT_FAILURE;
     }
+    return EXIT_SUCCESS;
+  };
+  const auto finish_pre_run_failure = [&]() {
+    if (backend_initialized_attempted) {
+      result.environment_end = backend.snapshot_environment();
+    }
+    update_completion_state(result);
+    update_elapsed();
+    static_cast<void>(write_bounded_checkpoint("terminal"));
     return EXIT_FAILURE;
   };
 
   try {
-    if (!initialize_result(config, result)) {
+    if (!initialize_result(config, result, hooks)) {
       result.status = GpuRunStatus::Failed;
       result.reason_code = "planned-measurement-count-overflow";
       return finish_pre_run_failure();
     }
 
     result.backend_initialization = backend.initialize();
+    backend_initialized_attempted = true;
+    result.environment_start = backend.snapshot_environment();
+    result.environment_end = result.environment_start;
     if (result.backend_initialization.status != GpuBackendStatus::Success) {
       result.status = result.backend_initialization.status ==
                               GpuBackendStatus::Unsupported
@@ -823,12 +799,10 @@ int run_gpu_bandwidth_suite_impl(
       return finish_pre_run_failure();
     }
     resources_allocated = true;
-    result.environment_start = backend.snapshot_environment();
 
     for (GpuOperation operation : kGpuOperations) {
       const int calibration_status = calibrate_operation(
-          config, backend, result, hooks, output_session, operation,
-          update_elapsed);
+          config, backend, result, hooks, operation, update_elapsed);
       if (calibration_status != EXIT_SUCCESS ||
           result.status == GpuRunStatus::Interrupted) {
         assign_frozen_plans_to_slots(result);
@@ -840,29 +814,10 @@ int run_gpu_bandwidth_suite_impl(
           }
           update_completion_state(result);
         }
-        update_elapsed();
-        if (result.status != GpuRunStatus::Interrupted &&
-            result.reason_code != "checkpoint-write-failed" &&
-            hooks.checkpoint &&
-            write_checkpoint(config, result, hooks, output_session) !=
-                EXIT_SUCCESS) {
-          if (stop_requested(hooks)) {
-            result.interruption_requested = true;
-            finalize_remaining_interrupted(result);
-          } else {
-            finalize_unstarted_failed(result);
-          }
-          result.status = GpuRunStatus::Failed;
-          result.reason_code = "checkpoint-write-failed";
-        }
         release_backend(backend, result);
+        resources_allocated = false;
         update_elapsed();
-        if (write_post_release_file_checkpoint(
-                config, result, hooks, output_session) != EXIT_SUCCESS) {
-          result.status = GpuRunStatus::Failed;
-          result.reason_code = "checkpoint-write-failed";
-          result.results_complete = false;
-          result.conclusions_valid = false;
+        if (write_bounded_checkpoint("terminal") != EXIT_SUCCESS) {
           return EXIT_FAILURE;
         }
         return result.status == GpuRunStatus::Interrupted
@@ -878,13 +833,8 @@ int run_gpu_bandwidth_suite_impl(
            ++position) {
         if (stop_requested(hooks)) {
           update_elapsed();
-          const int interrupted =
-              interrupt_before_measurements(config, result, hooks,
-                                            output_session);
+          interrupt_before_measurements(result);
           stop_all = true;
-          if (interrupted != EXIT_SUCCESS) {
-            break;
-          }
           break;
         }
 
@@ -904,40 +854,44 @@ int run_gpu_bandwidth_suite_impl(
             measurement.status == GpuMeasurementStatus::Invalid) {
           result.status = GpuRunStatus::Failed;
           result.reason_code = measurement.reason_code;
+          if (stop_requested(hooks)) {
+            result.interruption_requested = true;
+            finalize_remaining_interrupted(result);
+          } else {
+            finalize_unstarted_failed(result);
+          }
+          update_completion_state(result);
+          stop_all = true;
+          break;
+        }
+
+        const bool has_remaining_work =
+            (position + 1 < loop.planned_order.size()) ||
+            (loop.loop_index + 1 < config.loop_count);
+        if (has_remaining_work && stop_requested(hooks)) {
+          interrupt_before_measurements(result);
+          stop_all = true;
+          break;
         }
         update_completion_state(result);
-
-        const bool stop_after_task = stop_requested(hooks);
-        if (stop_after_task) {
-          result.interruption_requested = true;
-          finalize_remaining_interrupted(result);
-          if (result.status != GpuRunStatus::Failed) {
-            result.status = GpuRunStatus::Interrupted;
-            result.reason_code = "interruption-requested";
-          }
-          result.results_complete = false;
-          result.conclusions_valid = false;
-          update_completion_state(result);
-        } else if (result.status == GpuRunStatus::Failed) {
-          finalize_unstarted_failed(result);
-          update_completion_state(result);
-        }
-
-        update_elapsed();
-        bool terminal_stop = false;
-        if (checkpoint_terminal_state(config, result, hooks, output_session,
-                                      stop_after_task,
-                                      terminal_stop) != EXIT_SUCCESS) {
-          stop_all = true;
-          break;
-        }
-        if (terminal_stop || result.status == GpuRunStatus::Failed) {
-          stop_all = true;
-          break;
-        }
       }
       if (stop_all) {
         break;
+      }
+      if (persists_checkpoints &&
+          ((loop.loop_index + 1) % result.snapshot_interval_loops == 0) &&
+          (loop.loop_index + 1 < config.loop_count)) {
+        result.environment_end = backend.snapshot_environment();
+        update_elapsed();
+        if (write_bounded_checkpoint("progress") != EXIT_SUCCESS) {
+          stop_all = true;
+          break;
+        }
+        if (stop_requested(hooks)) {
+          interrupt_before_measurements(result);
+          stop_all = true;
+          break;
+        }
       }
     }
 
@@ -946,16 +900,8 @@ int run_gpu_bandwidth_suite_impl(
     resources_allocated = false;
     update_elapsed();
 
-    // The terminal measurement checkpoint intentionally retains resources.
-    // A final production-only replacement records the post-release allocation
-    // snapshot; injected checkpoint tests keep the exact task-boundary count.
-    if (write_post_release_file_checkpoint(
-            config, result, hooks, output_session) != EXIT_SUCCESS) {
-      finalize_unstarted_failed(result);
-      result.status = GpuRunStatus::Failed;
-      result.reason_code = "checkpoint-write-failed";
-      result.results_complete = false;
-      result.conclusions_valid = false;
+    if (!result.checkpoint_failed &&
+        write_bounded_checkpoint("terminal") != EXIT_SUCCESS) {
       return EXIT_FAILURE;
     }
 
@@ -974,14 +920,16 @@ int run_gpu_bandwidth_suite_impl(
   if (resources_allocated) {
     finalize_unstarted_failed(result);
     release_backend(backend, result);
+  } else {
+    if (backend_initialized_attempted) {
+      result.environment_end = backend.snapshot_environment();
+    }
+    update_completion_state(result);
   }
-  result.results_complete = false;
-  result.conclusions_valid = false;
+  result.run_accepted = false;
   update_elapsed();
-  if (write_post_release_file_checkpoint(
-          config, result, hooks, output_session) != EXIT_SUCCESS) {
-    result.status = GpuRunStatus::Failed;
-    result.reason_code = "checkpoint-write-failed";
+  if (!result.checkpoint_failed) {
+    static_cast<void>(write_bounded_checkpoint("terminal"));
   }
   return EXIT_FAILURE;
 }

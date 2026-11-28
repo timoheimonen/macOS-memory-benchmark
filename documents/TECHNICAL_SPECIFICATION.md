@@ -42,8 +42,8 @@ Out of scope:
 - Test frameworks: GoogleTest (`test_runner`) and Python `unittest` for script examples, the independent LLM
   artifact verifier (`test-llm-verifier`), the independent patterns artifact verifier (`test-patterns-verifier`), the
   independent CPU bandwidth/latency/patterns artifact verifiers (`test-cpu-verifiers`), the independent TLB
-  schema-5 artifact verifier (`test-tlb-verifier`), and the independent core-to-core schema-3 artifact verifier
-  (`test-core2core-verifier`). Objective-C++ test sources
+  schema-5 artifact verifier (`test-tlb-verifier`), the independent core-to-core schema-3 artifact verifier
+  (`test-core2core-verifier`), and the independent GPU bandwidth schema-2 artifact verifier (`test-gpu-verifier`). Objective-C++ test sources
   are compiled with test flags and ARC.
 - Build provenance records Git revision/dirty state, compiler, target, SDK, deployment target, and build/link flags.
   Make regenerates the manifest and invalidates objects when these inputs change; unavailable Git metadata remains null.
@@ -148,18 +148,21 @@ is routed before sweep execution, the runtime banner, and worker threads are cre
 GPU mode follows its own synchronous pipeline:
 
 1. Parse and validate the exact GPU option whitelist, derive buffer bytes/seed, and finish human-facing help handling.
-2. Classify the raw output target with preserve-raw file semantics and create the command-scoped output session.
-3. Apply shared best-effort main-thread QoS and enter `BenchmarkSignalMaskGuard`.
-4. Create the pure-C++ `GpuBackend` factory product and initialize the private Metal backend.
+2. Classify the raw output target with preserve-raw file semantics (`JsonFilePathPolicy::PreserveRaw`) and create the command-scoped output session.
+3. Capture executable SHA-256 (`capture_binary_sha256()`) into `build_manifest`, apply shared best-effort main-thread QoS, and enter `BenchmarkSignalMaskGuard`.
+4. Create the pure-C++ `GpuBackend` factory product, initialize the private Metal backend, and capture the initial `environment` snapshot (`capture_host_environment()`).
 5. Verify default device, unified memory, Apple7 family, runtime MSL compilation/pipelines, `maxBufferLength`, and
    two-buffer memory budget.
 6. Allocate two private/tracked data buffers plus one shared/tracked status buffer for the suite lifetime.
 7. Resolve excluded automatic calibration or exact explicit work, then freeze read/write/copy plans.
 8. Execute cyclic operation tasks. Each logical task is warmup → precondition → one timed command buffer → required
-   validation, followed by status/counter/aggregate update and a logical checkpoint. File sessions persist it; stdout
-   sessions keep it lazy while preserving the following stop observation.
-9. Release Metal resources and record the final allocation/environment snapshot. File sessions perform the existing
-   post-release replacement; stdout sessions serialize one terminal schema-1 payload at the command boundary after
+   validation, followed by status/counter/aggregate update and `has_remaining_work`-gated stop checks. For non-empty file
+   targets, bounded loop snapshots (`K=max(1,ceil(loop_count/8))`) persist an atomic `"progress"` checkpoint after every
+   non-terminal `K`-th fully completed loop; stdout sessions skip intermediate snapshot preparation lazily while
+   preserving stop observations.
+9. Release Metal resources and record the final allocation/environment snapshot. File sessions perform a single
+   post-release `"terminal"` snapshot (unless a prior `"progress"` snapshot already failed; failed checkpoints are terminal
+   and not retried); stdout sessions serialize one terminal schema-2 payload at the command boundary after
    console rendering, then return success/failure according to explicit run and output status.
 
 LLM-memory follows its own synchronous pipeline. CPU and Metal decode/prefill are active with contiguous
@@ -384,7 +387,7 @@ All seven primary modes (`-B`/`--cpu-bandwidth`, `-L`/`--cpu-latency`, `-P`/`--p
   partial numeric tokens, non-positive iterations/count, and signed seeds fail before Metal work. Defaults are 512 MB
   per buffer, three loops, generated seed, and automatic passes. `--buffer-size` uses LP64-safe `[0, ULONG_MAX]` range
   parsing before enforcing the 64 MB minimum, checked MB→bytes overflow, and explicit work guardrails before backend
-  creation. Copy's 2× payload makes its pass limit the strict CLI ceiling shared by all three operations. GPU schema 1
+  creation. Copy's 2× payload makes its pass limit the strict CLI ceiling shared by all three operations. GPU schema 2
   rejects sweep options.
 - `--llm-memory` uses a dedicated parser built on `cli_parser.h`. It accepts only
   `-M`/`--llm-memory`, optional `--llm-memory-backend <cpu|metal>`, the five
@@ -817,18 +820,21 @@ task starts. A genuine command/timer/validation/checkpoint failure has priority 
 
 Every planned loop has three pre-created measurement slots. Interruption finalization preserves terminal slots and turns
 every remaining `not-run` slot into `interrupted`, `value_gb_s: null`, reason `interruption-before-task`. Such slots do
-not increment attempted/completed counters. `results_complete` and `conclusions_valid` are true only for top-level
-complete with every planned measurement validated. A graceful interrupt returns `EXIT_SUCCESS` but serializes
-`status: "interrupted"` and false conclusions.
+not increment attempted/completed counters. `results_complete` is `all_validated && !interruption_requested`, and
+`run_accepted` additionally requires `status == "complete" && !checkpoint_failed` (so a post-release terminal checkpoint
+failure after all measurements validate keeps `results_complete: true` while setting `status: "failed"`,
+`reason_code: "checkpoint-write-failed"`, and `run_accepted: false`). A graceful interrupt returns `EXIT_SUCCESS` but
+serializes `status: "interrupted"`, `results_complete: false`, and `run_accepted: false`.
 
-With output enabled, the runner offers a logical checkpoint after each terminal measurement. It reads stop once before
-and once immediately after that boundary; if the second read first observes the signal, it offers at most one additional
-interruption checkpoint. File sessions persist those checkpoints atomically, and valid post-parse initialized backend/
-capability/compile/allocation/work-plan failures also produce one file checkpoint. Stdout sessions invoke no
-intermediate payload builder or serializer but preserve every state transition and stop read, then emit one terminal
-schema 1 payload at the command boundary. CLI/config errors, including a buffer below 64 MB, and backend-factory failure
-before result initialization do not produce JSON. A file checkpoint failure stops the run as failed; the file may remain
-at the preceding successful checkpoint.
+With output enabled, the runner uses bounded loop checkpoints (`K=max(1,ceil(loop_count/8))`): for real files, it writes
+an atomic `"progress"` snapshot at the end of every non-terminal `K`-th fully completed loop, plus a single post-release
+`"terminal"` snapshot (and one `"terminal"` snapshot on initialized calibration or pre-run backend/capability/compile/
+allocation/work-plan failures). Stop is checked before each task and after its terminal result (gated by
+`has_remaining_work`), plus once immediately after a persisted `"progress"` snapshot. Stdout sessions invoke no
+intermediate payload builder or serializer (`prior_file_writer_attempts: 0`) while preserving task- and loop-boundary
+stop reads, then emit one terminal schema 2 payload at the command boundary. CLI/config errors, including a buffer below
+64 MB, and backend-factory failure before result initialization do not produce JSON. A file checkpoint failure stops the
+run as failed without retry; the file may remain at the preceding successful checkpoint.
 
 ### 13.6 Interpretation and validation boundary
 
@@ -842,9 +848,10 @@ The M4 Instruments audit exposed no usable memory-traffic counter, so it could n
 reduction/status-atomic traffic. That auxiliary traffic is included in GPU elapsed time but excluded from the logical
 payload numerator; the separate final checksum remains outside primary timing.
 
-Apple7 plus unified memory defines capability support. It does not validate performance. M4 is the schema-1 release
-reference cohort: the completed 0.61.0 automatic and fixed-work populations establish a stable effective-payload baseline
-for their exact hardware, OS, compiler, kernel, and methodology identity. The frozen pre-remediation validation identity uses
+Apple7 plus unified memory defines capability support. It does not validate performance. M4 is the historical schema-1
+(`0.61.0`) release reference cohort: the completed `0.61.0` automatic and fixed-work populations establish a stable
+effective-payload baseline for their exact hardware, OS, compiler, kernel, and methodology identity. The frozen
+pre-remediation validation identity uses
 `gpu-linear-word-mod32-tg-reduce-v2`, the frozen 8192-threadgroup cap, canonical MSL SHA-256
 `b9a242d2b959c9c11f6f130a52afd66f111d6761be2193beec1f051baa094296`, and the exact executable identity retained
 with the local validation record. The canonical source SHA-256 introduced in 0.61.2 and retained by the current
@@ -1324,9 +1331,13 @@ measurement schema. [API.md](API.md) is the process-integration contract and sup
   `headline_cpu_raw`, and `sample_window_delta_ticks[]`, nullable aggregate values, per-loop order/status/duration/hint/sample-boundary
   records, 11-key `counters`, `results_complete`, `run_accepted`, `interpretation`, `checkpoint_lifecycle`, `environment`,
   `quality_warnings`, and `execution_time_sec`).
-- GPU schema 1: top-level mode/schema/methodology/status, exact counters and completeness, effective/copy/DRAM semantics,
-  config/argv, environment, backend device/compile/allocation, memory budget, frozen plans, excluded calibration,
-  status-bearing measurements/loop records, aggregates, and warnings.
+- GPU schema 2 (`src/gpu_bandwidth/gpu_json.cpp`): 29 top-level keys (`schema_version: 2`, `mode: "gpu_bandwidth"`,
+  `methodology_version: "gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited"`,
+  `component_identities`, `software`, `build_manifest`, `status`, `reason_code`, `interruption_requested`,
+  `results_complete`, `run_accepted`, `operation_order_balance_complete`, `execution_time_sec`, `dram_residency`,
+  `payload_semantics`, `copy_payload_semantics`, `methodology`, `configuration`, `counters`, `checkpoint_lifecycle`,
+  `environment`, `backend`, `memory_budget`, `work_plans`, `excluded_calibration_attempts`, `measurements`,
+  `loop_records`, `aggregates`, and `quality_warnings`).
 - LLM schema 2: top-level backend/phase/layout/methodology/status, `configuration`, generic `resolved_plan`, tagged
   `backend_evidence`, memory-budget/calibration evidence, status-bearing generic work-unit measurements, measured-only
   aggregates, and interpretation, plus additive exact traffic, checksum, loop/checkpoint, environment, and warning
@@ -1371,9 +1382,10 @@ TLB requires `schema_version == 5 && mode == "analyze_tlb" && status == "complet
 additionally require the selected aggregate/measurement's `status == "measured"` and non-null `value`; in patterns,
 `strided_2mb` may be `status == "skipped"` (`buffer-too-small-for-stride-transition`) in `resolved_plan.patterns.strided_2mb`
 and `aggregates.patterns.strided_2mb.<op>` (and omitted from `measurements[]`) while the command remains complete. Affinity-scenario interpretation
-also requires `interpretation.affinity_hint_comparison_interpretable == true`. GPU requires `status == "complete" &&
-results_complete == true && conclusions_valid == true`; position-balanced comparisons additionally require
-`operation_order_balance_complete == true`.
+also requires `interpretation.affinity_hint_comparison_interpretable == true`. GPU requires `schema_version == 2 &&
+mode == "gpu_bandwidth" && methodology_version == "gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited" &&
+status == "complete" && results_complete == true && run_accepted == true`; position-balanced comparisons additionally
+require `operation_order_balance_complete == true`.
 LLM requires `mode == "llm_memory" && schema_version == 2`, top-level backend/phase/layout equal to the request,
 methodology equal to `llm-memory-v2-<backend>-<phase>-<layout>`, `status == "complete"`, `results_complete == true`,
 `run_accepted == true`, the run-policy identity `bounded-loop-snapshots-v1` (or LLM policy token), and every planned
@@ -1466,15 +1478,23 @@ comparison policy must assess those separately and match frozen work, seeds, com
   outcomes and does not imply that macOS honored a particular physical placement or hard core pinning.
 - Invalid, failed, interrupted, and `not_run` measurements never become numeric zeroes.
 
-### 18.5 GPU schema 1
+### 18.5 GPU schema 2
 
-- Top-level discriminator is `schema_version: 1`, `mode: "gpu_bandwidth"`, methodology
-  `gpu-bandwidth-v1-private-runtime-single-cmdbuf-calibrated-balanced`; it is not nested under standard configuration.
+- Top-level discriminator is `schema_version: 2`, `mode: "gpu_bandwidth"`, methodology
+  `gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited`; it is not nested under standard configuration.
+- `component_identities` (6 keys): `version` (`"gpu-bandwidth-components-v1"`), `kernel_revision`
+  (`"gpu-linear-word-mod32-tg-reduce-v2"`), `msl_language_version` (`"2.3"`), `timed_accumulator_algorithm`
+  (`"gpu-dual-mod32-v2"`), `final_checksum_algorithm` (`"gpu-dual-mod32-v1"`), and `run_policy_version`
+  (`"bounded-loop-snapshots-v1"`).
+- `software` (`version`, `timestamp`), `build_manifest` (`binary_sha256` captured via `capture_binary_sha256()`), and
+  bounded `checkpoint_lifecycle` (`K=max(1,ceil(loop_count/8))`, `"progress"` / `"terminal"` snapshots, non-retried
+  `checkpoint-write-failed` -> `run_accepted: false`).
 - Run statuses: `not-started`, `complete`, `partial`, `interrupted`, `failed`, `unsupported`. Measurement statuses:
   `not-run`, `measured`, `interrupted`, `invalid`, `failed`. Only measured has finite positive `value_gb_s`; unavailable
   state is `null` plus reason.
 - Exact counters distinguish planned/attempted/completed loops and planned/attempted/terminal/completed/validated
-  measurements. Completeness/conclusions require every planned measurement validated; order balance additionally requires
+  measurements. `results_complete` requires every planned measurement validated without interruption, while
+  `run_accepted` additionally requires `status == "complete"` and `!checkpoint_failed`; order balance additionally requires
   a multiple of three completed loops.
 - Payload semantics, copy 2× semantics, `dram_residency: "unverified"`, exact argv/configuration/seed, environment,
   device/capabilities, compilation provenance, allocation/budget, work plans, excluded calibration attempts,
@@ -1607,8 +1627,8 @@ mappings, and workers. Direct `-T` TLB files write atomic
 pass-boundary `"progress"` snapshots after `base`, non-empty `refinement`, and non-empty `validation` plus one `"terminal"`
 snapshot (`checkpoint_lifecycle`, `snapshot_interval_loops: 1`); all sweep files
 (CPU bandwidth, CPU latency, patterns, TLB, core-to-core, and LLM) retain per-attempt atomic checkpoints (without
-intra-run snapshots). GPU files retain terminal-measurement/failure checkpoints and their post-release replacement.
-Direct CPU bandwidth, CPU latency, patterns, core-to-core, and LLM files snapshot every Kth fully completed loop,
+intra-run snapshots).
+Direct CPU bandwidth, CPU latency, patterns, core-to-core, GPU, and LLM files snapshot every Kth fully completed loop,
 where `K=max(1,ceil(planned_loops/8))`, at most eight progress writes plus one post-release command terminal. An abrupt
 exit can lose up to `3K` (or `K * active_patterns.size() * 3` for `-P`) completed attempts, including while replacement is in progress; no file may exist before the
 first successful snapshot. Graceful interruption retains the finished prefix when terminal persistence succeeds.
@@ -1624,7 +1644,7 @@ The supported process contract, including help and pre-result-failure exceptions
 - Relative file `--output` paths are resolved against the current working directory
   (`JsonFilePathPolicy::ResolveAgainstCurrentDirectory`) by CPU bandwidth, CPU latency, patterns, TLB, core-to-core, and
   LLM command boundaries; standalone GPU uses `JsonFilePathPolicy::PreserveRaw`.
-- CPU bandwidth schema 1, CPU latency schema 1, patterns schema 1, TLB schema 5, core-to-core schema 3, GPU schema 1, and LLM schema 2 preserve the raw output spelling in
+- CPU bandwidth schema 1, CPU latency schema 1, patterns schema 1, TLB schema 5, core-to-core schema 3, GPU schema 2, and LLM schema 2 preserve the raw output spelling in
   `configuration.output_file` (with GPU serializing `null` when empty, and CPU bandwidth/CPU latency/patterns/TLB/core-to-core/LLM serializing
   `""` for disabled direct output or nested sweep runs); all seven also retain exact captured `argv`. Exact `-` therefore
   remains `"-"` in a stdout payload, while `./-`, `-G`, and every other non-empty non-sentinel value are real file
@@ -1645,7 +1665,7 @@ This codebase uses boundary-aware mixed error handling:
   separately so interrupted, unsupported, error, or failed evidence can still reach the selected target.
 - Metal backend calls: synchronous/noexcept status results; nil/NSError/command failures become stable reason codes plus
   separate raw diagnostics. GPU correctness/timer invalidity fails the run, initialized unsupported capability remains
-  distinct and is serializable, graceful interruption is process success with invalid conclusions, and a backend-factory
+  distinct and is serializable, graceful interruption is process success with `run_accepted: false`, and a backend-factory
   failure before result initialization leaves stdout empty.
 - LLM configuration/logical-preflight, checked JSON-output peak estimation, and auxiliary admission that fail before
   runner-result initialization have no schema payload. After runner-result initialization, Metal capability absence is
@@ -1687,7 +1707,7 @@ Practical caveats:
 - Comparing runs across time requires similar background-load conditions.
 - Small buffers can become cache-dominated. Larger main-memory-sized working sets reduce that effect, but buffer size
   alone does not prove that physical DRAM served the measured traffic.
-- GPU private buffers live in unified memory, not separate VRAM. GPU schema 1 cannot verify DRAM residency, and both
+- GPU private buffers live in unified memory, not separate VRAM. GPU schema 2 cannot verify DRAM residency, and both
   small and large buffers can include cache/dispatch/reduction effects. Copy uses logical read+write payload.
 - CPU and GPU GB/s should not be directly compared because timing, kernels, parallelism, resource modes, cache effects,
   dispatch processing, and observable validation work differ.
@@ -1711,6 +1731,7 @@ Recommended validation commands:
 - Independent CPU bandwidth, CPU latency, and patterns schema-1 contract and mutation tests: `make test-cpu-verifiers`
 - Independent TLB schema-5 artifact and schema-1 sweep envelope contract and mutation tests: `make test-tlb-verifier`
 - Independent core-to-core schema-3 artifact and schema-1 sweep envelope contract and mutation tests: `make test-core2core-verifier`
+- Independent GPU bandwidth schema-2 artifact contract and mutation tests: `make test-gpu-verifier`
 - Independent LLM schema-2 artifact and schema-1 sweep envelope contract and mutation tests: `make test-llm-verifier`
 - Integration-only: `make test-integration`
 - Full test set: `make test-all`
@@ -1737,7 +1758,7 @@ Recommended validation commands:
   K/V-write and padding validation, multi-threadgroup work, and a bounded run crossing the 256 MiB segment boundary.
 - Deterministic GPU-focused tests:
   `./test_runner --gtest_filter='CliParserTest.*:GpuBandwidthParserTest.*:GpuMemoryBudgetTest.*:GpuRunnerTest.*:GpuJsonTest.*:GpuWorkPlanTest.*:GpuTimedAccumulatorOracleTest.*:ModeSelectorTest.*:HashUtilsTest.*'`
-- Real Metal contract: `./test_runner '--gtest_filter=GpuMetalBackendIntegrationTest.*'`; unsupported hardware may skip
+- Real Metal contract: `./test_runner '--gtest_filter=GpuMetalBackendIntegrationTest.*'` and standalone Tier 1–4 real-Metal E2E acceptance `python3 -m unittest -v tests/test_gpu_e2e_acceptance.py`; unsupported hardware may skip
   this integration suite but does not replace deterministic unsupported-path coverage. On a supported host, sandbox
   `metal-device-unavailable` skips require narrowly scoped unsandboxed probes and applicable real-device gates, as
   specified in `AGENTS.md`; sandbox skips do not establish hardware unavailability.
@@ -1747,18 +1768,24 @@ For narrow changes, prefer targeted `gtest` filters via `./test_runner --gtest_f
 The aggregate `make test-all` gate requires Python 3; after all GTest cases pass, it runs the focused script-example
 entry test (`test-script-examples`), independent LLM verifier tests (`test-llm-verifier`), independent CPU
 bandwidth/latency/patterns verifier tests (`test-cpu-verifiers`, including `test-patterns-verifier`), independent
-TLB verifier tests (`test-tlb-verifier`), and independent core-to-core verifier tests (`test-core2core-verifier`).
+TLB verifier tests (`test-tlb-verifier`), independent core-to-core verifier tests (`test-core2core-verifier`), and
+independent GPU verifier tests (`test-gpu-verifier`).
 `jq` is not required by this gate.
 
 `python3 script-examples/verify_cpu_bandwidth_result.py result.json`,
 `python3 script-examples/verify_cpu_latency_result.py result.json`,
 `python3 script-examples/verify_patterns_result.py result.json`,
-`python3 script-examples/verify_tlb_result.py result.json`, and
-`python3 script-examples/verify_core_to_core_result.py result.json` independently verify schema-1 `cpu_bandwidth`,
-`cpu_latency`, and `patterns`, schema-5 `analyze_tlb`, or schema-3 `analyze_core2core` direct artifacts and schema-1
-sweep envelopes (shared library `script-examples/cpu_verify_common.py`), with
+`python3 script-examples/verify_tlb_result.py result.json`,
+`python3 script-examples/verify_core_to_core_result.py result.json`, and
+`python3 script-examples/verify_gpu_bandwidth_result.py result.json` independently verify schema-1 `cpu_bandwidth`,
+`cpu_latency`, and `patterns`, schema-5 `analyze_tlb`, schema-3 `analyze_core2core`, or schema-2 `gpu_bandwidth` direct
+artifacts and (for CPU/TLB/core-to-core) schema-1 sweep envelopes (shared library `script-examples/cpu_verify_common.py`), with
 `--binary PATH` and `--require-raw-timing` (plus `--max-chain-nodes N` on latency, `--max-random-indices N` on patterns,
-`--max-work N` default `20,000,000` on TLB, and `--max-work N` default `1,000,000` on core-to-core).
+`--max-work N` default `20,000,000` on TLB, `--max-work N` default `1,000,000` on core-to-core, and `--require-gpu-timing`
+plus `--max-work N` default `1,000,000` on GPU). For `-G` (`gpu_bandwidth`), `verify_gpu_bandwidth_result.py` reconstructs
+the 35-field `plan_identity`, `SplitMix64` operation seeds, O(1) mod-$2^{32}$ `timed_accumulator` (`gpu-dual-mod32-v2`)
+and `final_checksum` (`gpu-dual-mod32-v1`), Metal GPU timestamps/rates, cyclic Latin-square order, aggregates, bounded
+`checkpoint_lifecycle`, and `run_accepted` (rejecting sweeps with exit `2`).
 `python3 script-examples/verify_llm_result.py result.json` independently verifies either a single schema-2 LLM artifact
 across the eight supported profiles or a schema-1 LLM sweep envelope (`configuration.mode == "sweep"`,
 `configuration.base_mode == "llm_memory"`, `configuration.sweep_schema_version == 1`) without invoking producer
@@ -1782,9 +1809,10 @@ file. Verification does not prove original process success, physical traffic, or
   - `src/core/audit/build_manifest.h`, `src/core/audit/build_manifest.cpp`
   - `src/core/audit/checkpoint_policy.h`
   - `src/core/audit/deterministic_rng.h`
-- Independent CPU, TLB & Core-to-Core verifiers: `script-examples/cpu_verify_common.py`, `script-examples/verify_cpu_bandwidth_result.py`,
+- Independent CPU, TLB, Core-to-Core & GPU verifiers: `script-examples/cpu_verify_common.py`, `script-examples/verify_cpu_bandwidth_result.py`,
   `script-examples/verify_cpu_latency_result.py`, `script-examples/verify_patterns_result.py`,
-  `script-examples/verify_tlb_result.py`, and `script-examples/verify_core_to_core_result.py`.
+  `script-examples/verify_tlb_result.py`, `script-examples/verify_core_to_core_result.py`, and
+  `script-examples/verify_gpu_bandwidth_result.py`.
 - Independent LLM verifier: `script-examples/verify_llm_result.py`, `script-examples/llm_verify_profiles.py`,
   and `script-examples/llm_verify_oracles.py`.
 - Standalone CPU bandwidth (`-B` / `--cpu-bandwidth`):

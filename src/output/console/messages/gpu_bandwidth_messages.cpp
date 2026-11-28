@@ -89,7 +89,7 @@ std::string gpu_usage_options(const std::string& prog_name) {
         << "  -r, --count <count>   Number of balanced read/write/copy loops (default: "
         << Constants::GPU_DEFAULT_LOOP_COUNT << ").\n"
         << "      --seed <uint64>   Reproducible base seed; generated once when omitted.\n"
-        << "  -o, --output <target> JSON output target; exact - writes one final schema 1 document\n"
+        << "  -o, --output <target> JSON output target; exact - writes one final schema 2 document\n"
         << "                        to stdout and routes human output to stderr; exact ./- and\n"
         << "                        every other non-empty target are files with atomic checkpoints.\n"
         << "                        An empty value disables JSON for this direct command.\n"

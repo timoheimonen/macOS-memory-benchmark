@@ -262,10 +262,11 @@ GpuWorkPlan build_gpu_work_plan(const GpuWorkPlanRequest& request) {
                                 ? "explicit-fixed-work"
                                 : "automatic-150ms-100-250ms-max-two-corrections";
   plan.duration_quality_policy = "report-without-performance-retry-after-freeze";
-  plan.timed_accumulator_algorithm = "gpu-dual-mod32-v2";
+  plan.timed_accumulator_algorithm = Constants::GPU_TIMED_ACCUMULATOR_ALGORITHM;
   plan.final_checksum_algorithm =
-      request.operation == GpuOperation::Read ? "not-applicable"
-                                              : "gpu-dual-mod32-v1";
+      request.operation == GpuOperation::Read
+          ? "not-applicable"
+          : Constants::GPU_FINAL_CHECKSUM_ALGORITHM;
 
   const GpuPassLimits limits = calculate_gpu_pass_limits(
       request.requested_buffer_bytes, request.operation);

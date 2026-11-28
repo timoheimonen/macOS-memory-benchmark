@@ -95,9 +95,10 @@ make test-patterns-verifier # independent patterns artifact & mutation tests
 make test-cpu-verifiers    # independent CPU bandwidth, CPU latency & patterns verifier tests
 make test-tlb-verifier     # independent TLB schema-5 artifact & mutation tests
 make test-core2core-verifier # independent core-to-core schema-3 artifact & mutation tests
+make test-gpu-verifier     # independent GPU schema-2 artifact & mutation tests
 make test-llm-verifier     # independent LLM artifact contract and mutation tests
 make test-integration      # real Apple Silicon/CLI workflows
-make test-all              # all GTest cases, then script-example, LLM verifier, CPU verifier, TLB verifier, and core-to-core verifier tests
+make test-all              # all GTest cases, then script-example, LLM verifier, CPU verifier, TLB verifier, core-to-core verifier, and GPU verifier tests
 make coverage-unit        # isolated LLVM report under /tmp
 make coverage-all
 ```
@@ -107,7 +108,7 @@ production C++ and Objective-C++ only and excludes tests, GoogleTest, the bundle
 assembly. The macOS 26.0 build links the system Metal and Foundation frameworks. GPU kernels are embedded MSL 2.3
 source compiled at runtime; the optional offline Metal Toolchain is not required.
 
-`make test-all` requires Python 3 for its script-example, LLM verifier, CPU verifier, TLB verifier, and core-to-core verifier tests. It does not require `jq`.
+`make test-all` requires Python 3 for its script-example, LLM verifier, CPU verifier, TLB verifier, core-to-core verifier, and GPU verifier tests. It does not require `jq`.
 
 ### First run
 
@@ -643,12 +644,13 @@ leading, middle, and trailing items.
   CV above 5% produces a warning without filtering samples
 - Has warm-memory/cache-inclusive semantics and always reports DRAM residency as unverified. Copy GB/s counts aggregate
   read + write payload and is not CPU↔GPU transfer bandwidth
-- A direct command accepts exact `--output -` for one terminal GPU schema 1 document on stdout and routes its runtime
+- Records `component_identities`, `software`, `build_manifest` (runtime `binary_sha256`), bounded `K=max(1,ceil(count/8))` completed-loop atomic file snapshots + single post-release terminal snapshot (`checkpoint_lifecycle`), `results_complete`, and `run_accepted`, and supports independent O(1) verification via `script-examples/verify_gpu_bandwidth_result.py` (`make test-gpu-verifier`)
+- A direct command accepts exact `--output -` for one terminal GPU schema 2 document on stdout and routes its runtime
   transcript to stderr. Initialized unsupported or failed state remains in that payload with a non-zero process status;
   a parser/config error or backend-factory failure before result initialization leaves stdout empty
 - `--gpu-bandwidth --output - --help` and the reversed help/output order remain human-facing help commands: they emit
   help to stdout, perform no Metal work, and create no `-`/`-.tmp` artifact
-- Detailed methodology and GPU schema 1 contract: [GPU_BANDWIDTH_WHITEPAPER.md](GPU_BANDWIDTH_WHITEPAPER.md)
+- Detailed methodology and GPU schema 2 contract: [GPU_BANDWIDTH_WHITEPAPER.md](GPU_BANDWIDTH_WHITEPAPER.md)
 
 #### `--llm-memory`
 
@@ -985,8 +987,8 @@ leading, middle, and trailing items.
 - For every result-producing direct mode and supported sweep, an exact raw value of `-` selects
   machine-readable stdout. The sentinel is classified before path normalization
 - A supported stdout-target command emits exactly one two-space-indented UTF-8 JSON document followed by one newline
-  after orchestration reaches its terminal state. Intermediate sweep and GPU checkpoint requests are
-  lazy no-ops; CPU bandwidth, CPU latency, patterns, core-to-core, and LLM skip intermediate snapshot preparation. None emits intermediate
+  after orchestration reaches its terminal state. Intermediate sweep checkpoint requests are
+  lazy no-ops; CPU bandwidth, CPU latency, patterns, core-to-core, GPU, and LLM skip intermediate snapshot preparation. None emits intermediate
   documents
 - Post-parse human output is routed to stderr while the stdout target is active. Parse, preflight, and other pre-result
   failures leave stdout empty; `--help` remains a human-facing stdout command across all seven primary modes (including
@@ -997,14 +999,13 @@ leading, middle, and trailing items.
   the raw target spelling in `configuration.output_file`
 - Sweep file targets retain atomic per-attempt checkpoints (without intra-run loop snapshots). Direct `--analyze-tlb`
   file targets checkpoint atomically at completed pass boundaries (`base`, plus non-empty `refinement`/`validation`)
-  and command terminal (`checkpoint_lifecycle`, `snapshot_interval_loops: 1`). GPU file output retains its
-  terminal-measurement/failure checkpoints and post-release replacement. Direct CPU bandwidth, CPU latency, patterns, core-to-core, and LLM files
-  snapshot every `K=max(1,ceil(count/8))` completed loops plus command terminal (`checkpoint_lifecycle`, max 8 progress
+  and command terminal (`checkpoint_lifecycle`, `snapshot_interval_loops: 1`). Direct CPU bandwidth, CPU latency, patterns, core-to-core, GPU, and LLM files
+  snapshot every `K=max(1,ceil(count/8))` completed loops plus command terminal (after resource release in GPU and LLM; `checkpoint_lifecycle`, max 8 progress
   writes, abrupt loss bound `3K`—or `K * active_patterns.size() * 3` for `-P`—completed attempts). No file is promised before the first successful snapshot, and
   failed persistence is terminal without retry
 - With GPU `--output -`, every logical checkpoint transition and post-checkpoint stop observation still runs, but its
-  lazy payload builder is not invoked and no intermediate document is serialized. The command boundary writes one
-  terminal GPU schema 1 document. CPU bandwidth, CPU latency, patterns, core-to-core, and LLM retain task stop observations and emit one
+  lazy payload builder is not invoked and no intermediate document is serialized (`prior_file_writer_attempts: 0`). The command boundary writes one
+  terminal GPU schema 2 document. CPU bandwidth, CPU latency, patterns, core-to-core, and LLM retain task stop observations and emit one
   terminal document with no intermediate DOM. `configuration.output_file` remains `"-"`, and captured `argv` is not
   rewritten
 - GPU syntax/config errors, including a buffer below 64 MB, fail before result JSON is created. A backend-factory failure
@@ -1042,7 +1043,7 @@ leading, middle, and trailing items.
 - Combining a direct option and `--sweep` for the same parameter is rejected uniformly across all sweep-capable modes
   (`--cpu-bandwidth`, `--cpu-latency`, `--patterns`, `--analyze-tlb`, `--analyze-core2core`, and `--llm-memory`) via
   `Cannot specify both --<opt> and --sweep <key>`
-- `--gpu-bandwidth` does not support `--sweep` or `--sweep-max-runs` (GPU schema 1)
+- `--gpu-bandwidth` does not support `--sweep` or `--sweep-max-runs` (GPU schema 2)
 
 #### `--sweep-max-runs <count>`
 
@@ -1172,7 +1173,7 @@ memory_benchmark --analyze-core2core --sweep latency-samples=500,1000 --output -
 # Standalone GPU bandwidth, automatic calibrated work
 memory_benchmark --gpu-bandwidth --output gpu_bandwidth.json
 
-# Standalone GPU automation: one final schema 1 document on stdout
+# Standalone GPU automation: one final schema 2 document on stdout
 memory_benchmark --gpu-bandwidth --buffer-size 512 --count 3 --seed 42 --output - >gpu_bandwidth_stdout.json 2>gpu_bandwidth.log
 
 # Standalone GPU bandwidth, reproducible fixed work
@@ -1299,7 +1300,7 @@ memory_benchmark --analyze-core2core --sweep threads=1,2 --output core2core_swee
 # invalid: GPU mode accepts only its standalone whitelist
 memory_benchmark --gpu-bandwidth --threads 4
 
-# invalid: GPU mode has no schema-v1 sweep support
+# invalid: GPU mode has no sweep support (schema 2)
 memory_benchmark --gpu-bandwidth --sweep buffer-size=64,128 --output gpu_sweep.json
 
 # invalid: LLM mode accepts only its standalone whitelist
@@ -1738,7 +1739,7 @@ console report.
 Every result-producing direct mode and supported sweep can serialize their payload either to a real file
 or, with the exact raw target `--output -`, once to stdout. The stdout transport does not wrap the result or change its
 measurement schema; sweep stdout is one final envelope rather than a checkpoint stream. Direct CPU bandwidth, CPU latency, patterns,
-core-to-core, and LLM files snapshot bounded completed-loop progress (`K=max(1,ceil(count/8))`) plus command terminal; sweep files
+core-to-core, GPU, and LLM files snapshot bounded completed-loop progress (`K=max(1,ceil(count/8))`) plus command terminal; sweep files
 checkpoint the envelope after each attempted run without intra-run loop snapshots, and stdout emits one final document
 or sweep envelope. See [API.md](API.md) for stream handling, process-status checks, current schema acceptance, and the
 transport support matrix.
@@ -2023,27 +2024,38 @@ This is a structure illustration, not a recorded hardware measurement. All 26 to
 
 Both file and stdout transports emit this same schema-1 payload (`configuration.output_file` preserves `"-"` on stdout and `""` in nested sweeps). Command acceptance requires `schema_version == 1`, `mode == "patterns"`, `methodology_version == "patterns-v1-arm64-phase-calibrated-seeded-balanced"`, `status == "complete"`, `results_complete == true`, and `run_accepted == true`, while consuming one aggregate metric additionally requires `aggregates.patterns.<kind>.<op>.status == "measured"` and a non-null `value`.
 
-### GPU bandwidth JSON shape
+### GPU bandwidth JSON shape (schema 2)
 
-GPU file and stdout output use the same separate top-level schema. It must not be sent to a standard-schema parser merely
+GPU file and stdout output use the same separate top-level schema 2. It must not be sent to a standard-schema parser merely
 because it contains read/write/copy values. The following valid JSON object is an abbreviated field-selection fragment
 representing a complete automatic stdout run; it deliberately omits, rather than empties, the populated nested evidence
 arrays:
 
 ```json
 {
-  "software_version": "<software-version>",
-  "version": "<software-version>",
-  "timestamp": "...",
-  "schema_version": 1,
+  "schema_version": 2,
   "mode": "gpu_bandwidth",
-  "methodology_version": "gpu-bandwidth-v1-private-runtime-single-cmdbuf-calibrated-balanced",
+  "methodology_version": "gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited",
+  "component_identities": {
+    "version": "gpu-bandwidth-components-v1",
+    "kernel_revision": "gpu-linear-word-mod32-tg-reduce-v2",
+    "msl_language_version": "2.3",
+    "timed_accumulator_algorithm": "gpu-dual-mod32-v2",
+    "final_checksum_algorithm": "gpu-dual-mod32-v1",
+    "run_policy_version": "bounded-loop-snapshots-v1"
+  },
+  "software": {
+    "version": "<software-version>",
+    "timestamp": "YYYY-MM-DDTHH:MM:SSZ"
+  },
+  "build_manifest": { "...": "provenance + binary_sha256" },
   "status": "complete",
   "reason_code": "complete",
   "interruption_requested": false,
   "results_complete": true,
-  "conclusions_valid": true,
+  "run_accepted": true,
   "operation_order_balance_complete": true,
+  "execution_time_sec": 2.0659895,
   "dram_residency": "unverified",
   "payload_semantics": "effective-kernel-payload-divided-by-metal-gpu-time",
   "copy_payload_semantics": "aggregate-read-plus-write",
@@ -2067,6 +2079,18 @@ arrays:
     "terminal_measurements": 9,
     "completed_measurements": 9,
     "validated_measurements": 9
+  },
+  "checkpoint_lifecycle": {
+    "checkpoint_failed": false,
+    "observation_point": "before-current-snapshot-preparation",
+    "prior_file_writer_attempts": 0,
+    "prior_successful_file_writes": 0,
+    "current_request": "terminal",
+    "current_persistence_success": null,
+    "snapshot_interval_loops": 1,
+    "checkpoint_policy": "bounded-loop-snapshots",
+    "file_checkpoint_failure_is_terminal_and_not_retried": true,
+    "stdout_intermediate_checkpoints_are_lazy": true
   }
 }
 ```
@@ -2078,7 +2102,7 @@ empty. The authoritative rules are:
 
 - Top-level run status vocabulary is `not-started`, `complete`, `partial`, `interrupted`, `failed`, `unsupported`.
   Consumers accepting a full result require `status: "complete"`, `results_complete: true`, and
-  `conclusions_valid: true`.
+  `run_accepted: true`.
 - Measurement status vocabulary is `not-run`, `measured`, `interrupted`, `invalid`, `failed`. Only `measured` has a
   finite positive `value_gb_s`; every other status serializes it as `null` with a stable `reason_code`.
 - `planned_loops` equals requested count. A loop is attempted when its first operation starts and completed only when all
@@ -2110,16 +2134,20 @@ empty. The authoritative rules are:
   exact source SHA-256, compiler identifier, SDK, deployment target, and any compiler diagnostic. A non-null runtime
   library succeeds even if a warning diagnostic exists; a nil library fails.
 
-GPU file checkpoints use the shared atomic writer after every terminal measurement and once for auditable post-parse
-pre-run failures; resource-held execution paths also retain the existing post-release replacement. Exact `--output -`
-executes those logical checkpoint transitions lazily without building or serializing intermediate payloads, including
-the same immediate post-checkpoint stop read, then emits one terminal schema 1 document at the command boundary. On
-interruption, a started logical task is allowed to finish warmup/precondition/timing/required validation; a valid current
-result remains measured. All not-started slots become `interrupted` with
-`value_gb_s: null` and `reason_code: "interruption-before-task"`. A real command, timer, validation, or checkpoint error
-wins over interruption. Graceful interruption returns success at the process boundary but has top-level
-`status: "interrupted"` and false completeness/conclusions. A stop first observed after a terminal checkpoint may cause
-at most one additional interruption checkpoint. Completion of the current task wins; completeness never does.
+GPU file checkpoints use bounded completed-loop snapshots (`K=max(1,ceil(count/8))`) with the shared atomic writer: an
+atomic `"progress"` snapshot is written after every `K`-th fully completed loop when `(loop_index + 1) < count` (at most
+eight progress writes; abrupt-loss bound `3K` completed measurements), followed by a single post-release `"terminal"`
+snapshot (and one `"terminal"` snapshot for auditable post-parse pre-run failures). A checkpoint failure sets
+`checkpoint_failed: true`, `status: "failed"`, `reason_code: "checkpoint-write-failed"`, `run_accepted: false`, and is
+never retried (leaving `results_complete: true` if all measurements validated before a terminal write failure). Exact
+`--output -` skips intermediate snapshot preparation lazily (`prior_file_writer_attempts: 0`), preserving task- and
+loop-boundary stop observations, then emits one terminal schema 2 document at the command boundary. On interruption, a
+started logical task is allowed to finish warmup/precondition/timing/required validation; a valid current result remains
+measured. All not-started slots become `interrupted` with `value_gb_s: null` and `reason_code: "interruption-before-task"`.
+A real command, timer, validation, or checkpoint error wins over interruption. Graceful interruption returns success at
+the process boundary but has top-level `status: "interrupted"` and false `results_complete`/`run_accepted`. A stop first
+observed after a persisted `"progress"` checkpoint triggers the post-release terminal snapshot without starting another
+loop. Completion of the current task wins; completeness never does.
 
 GPU retains the raw output token in `configuration.output_file` and captures exact `argv`; therefore a stdout payload
 records `"-"` while `--output ./-` remains an ordinary file. Initialized `unsupported` or failed results are serialized
@@ -2998,10 +3026,12 @@ jq -e 'select(.configuration.sweep_schema_version == 1 and
 # Optional producer-consistency check; not part of the sweep acceptance predicate
 jq -e 'select(.completed_runs == .planned_runs)' sweep.json
 
-# Reject incomplete GPU schema 1 output and inspect validated headlines
-jq -e 'select(.mode == "gpu_bandwidth" and .schema_version == 1 and
+# Reject incomplete GPU schema 2 output and inspect validated headlines
+jq -e 'select(.mode == "gpu_bandwidth" and .schema_version == 2 and
+              .methodology_version == "gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited" and
+              (.configuration.output_file | type) == "string" and
               .status == "complete" and .results_complete == true and
-              .conclusions_valid == true) |
+              .run_accepted == true) |
        .aggregates |
        with_entries(.value = {headline_gb_s: .value.headline_gb_s,
                               sample_count: .value.sample_count,
@@ -3067,12 +3097,14 @@ a string `configuration.output_file`, and the expected types for the fields it c
 is not a compatibility condition. These scripts do not translate legacy standard schema-3/2, unversioned historical JSON,
 other modes, or other methodology identities. The separately governed `plot_analyzetlb.py` requires `status == "complete"`,
 `results_complete == true`, `run_accepted == true`, and `conclusions_valid == true` on current TLB schema 5 while retaining
-independent historical support for TLB schemas 1–4. CPU plotters do not accept GPU schema 1.
+independent historical support for TLB schemas 1–4. CPU plotters do not accept GPU payloads (and `plot_analyzetlb.py`
+explicitly rejects `mode == "gpu_bandwidth"` across all schema versions).
 
-### Independent CPU, TLB, and Core-to-Core artifact verifiers (`verify_cpu_*_result.py`, `verify_patterns_result.py`, `verify_tlb_result.py`, `verify_core_to_core_result.py`)
+### Independent CPU, TLB, Core-to-Core, and GPU artifact verifiers (`verify_cpu_*_result.py`, `verify_patterns_result.py`, `verify_tlb_result.py`, `verify_core_to_core_result.py`, `verify_gpu_bandwidth_result.py`)
 
-Verify saved `-B` (`cpu_bandwidth`), `-L` (`cpu_latency`), `-P` (`patterns`), `-T` (`analyze_tlb` schema 5), or `-C`
-(`analyze_core2core` schema 3) direct artifacts or schema-1 sweep envelopes independently without executing the benchmark:
+Verify saved `-B` (`cpu_bandwidth`), `-L` (`cpu_latency`), `-P` (`patterns`), `-T` (`analyze_tlb` schema 5), `-C`
+(`analyze_core2core` schema 3), or `-G` (`gpu_bandwidth` schema 2) direct artifacts (or schema-1 sweep envelopes for
+CPU/TLB/core-to-core) independently without executing the benchmark:
 
 ```bash
 python3 script-examples/verify_cpu_bandwidth_result.py cpu_bw.json --binary ./memory_benchmark --require-raw-timing
@@ -3080,21 +3112,25 @@ python3 script-examples/verify_cpu_latency_result.py cpu_lat.json --binary ./mem
 python3 script-examples/verify_patterns_result.py patterns.json --binary ./memory_benchmark --require-raw-timing
 python3 script-examples/verify_tlb_result.py tlb_analysis.json --binary ./memory_benchmark --require-raw-timing
 python3 script-examples/verify_core_to_core_result.py core2core.json --binary ./memory_benchmark --require-raw-timing
+python3 script-examples/verify_gpu_bandwidth_result.py gpu_bandwidth.json --binary ./memory_benchmark --require-gpu-timing
 make test-patterns-verifier
 make test-cpu-verifiers
 make test-tlb-verifier
 make test-core2core-verifier
+make test-gpu-verifier
 ```
 
 `--binary PATH` hashes the binary against `build_manifest.binary_sha256` without running it; `--require-raw-timing`
 rejects missing `cpu_raw` (plus `pilot_cpu_raw` for TLB, and `calibration_cpu_raw` / `headline_cpu_raw` for core-to-core)
-Mach ticks; `verify_cpu_latency_result.py` also accepts `--max-chain-nodes N` (default `8,388,608`);
+Mach ticks; `--require-gpu-timing` (on `verify_gpu_bandwidth_result.py`) rejects missing `"gpu-timestamps"` across
+completed calibrations and measurements; `verify_cpu_latency_result.py` also accepts `--max-chain-nodes N` (default `8,388,608`);
 `verify_patterns_result.py` accepts `--max-random-indices N` (default `1,000,000`); `verify_tlb_result.py` accepts
-`--max-work N` (default `20,000,000`, `0` to skip chain-oracle reconstruction); and `verify_core_to_core_result.py`
-accepts `--max-work N` (default `1,000,000`). Exit `0` means consistent and accepted (`run_accepted: true`), exit `1`
+`--max-work N` (default `20,000,000`, `0` to skip chain-oracle reconstruction); and `verify_core_to_core_result.py` and
+`verify_gpu_bandwidth_result.py` accept `--max-work N` (default `1,000,000`). Exit `0` means consistent and accepted (`run_accepted: true`), exit `1`
 means inconsistent or consistently unaccepted, and exit `2` means unsupported schema/methodology or bounded
 resource/evidence limit. See [API.md](API.md#independent-cpu-artifact-verifiers),
-[API.md](API.md#independent-tlb-artifact-verifier), and [API.md](API.md#independent-core-to-core-artifact-verifier) for
+[API.md](API.md#independent-tlb-artifact-verifier), [API.md](API.md#independent-core-to-core-artifact-verifier), and
+[API.md](API.md#independent-gpu-artifact-verifier) for
 full details.
 
 ### `script-examples/latency_test_script.sh`
@@ -3243,7 +3279,7 @@ versions are not a stability baseline for current patterns schema 1 and should n
 - **Inferring prefetch, cache-thrash, or TLB diagnoses from pattern ratios alone**: use controlled follow-up experiments;
   use `--analyze-tlb` for the supported TLB analysis.
 - **Calling GPU private storage VRAM or GPU GB/s verified DRAM bandwidth**: Apple Silicon private resources live in
-  unified system memory, and schema 1 deliberately says `dram_residency: "unverified"`.
+  unified system memory, and schema 2 deliberately says `dram_residency: "unverified"`.
 - **Treating GPU copy as one-way or CPU↔GPU bandwidth**: its exact numerator counts both the buffer read and write.
 - **Comparing CPU and GPU GB/s directly**: the shared unit and 2× copy convention do not align timing, kernels, cache,
   resource mode, dispatch, or validation semantics.
@@ -3290,7 +3326,7 @@ budget (`min(30% available, available - 1024 MiB)` or `384 MiB` fallback) via `t
 
 ### GPU mode reports unsupported
 
-GPU schema 1 requires `MTLCreateSystemDefaultDevice`, `hasUnifiedMemory`, and Apple7-family capability. With a real
+GPU schema 2 requires `MTLCreateSystemDefaultDevice`, `hasUnifiedMemory`, and Apple7-family capability. With a real
 `--output` file, a valid command writes an `unsupported` audit checkpoint even when no measurement starts; with exact
 `--output -`, it emits that initialized payload once at the command boundary. Both return a non-zero process status. This
 is different from a CLI validation or backend-factory error before result initialization, which does not create result
@@ -3388,7 +3424,7 @@ Make sure you are passing `script-examples/final_output.txt` generated by the la
 - [TLB_ANALYSIS_WHITEPAPER.md](TLB_ANALYSIS_WHITEPAPER.md) - TLB analysis methodology and JSON schema
 - [CORE_TO_CORE_WHITEPAPER.md](CORE_TO_CORE_WHITEPAPER.md) - Core-to-Core Cache-Line Handoff Latency Benchmark: methodology, assembly protocol, scheduler-hint scenarios, and JSON contract
 - [GPU_BANDWIDTH_WHITEPAPER.md](GPU_BANDWIDTH_WHITEPAPER.md) - Metal GPU memory-bandwidth methodology, validation,
-  schema 1, capability boundaries, and maintenance policy
+  schema 2, capability boundaries, and maintenance policy
 - [LLM_MEMORY_PROFILE_WHITEPAPER.md](LLM_MEMORY_PROFILE_WHITEPAPER.md) - synthetic CPU and Metal
   decode/prefill methodology for both layouts, execution, schema 2, validation, and interpretation limits
 - [TECHNICAL_SPECIFICATION.md](TECHNICAL_SPECIFICATION.md) - architecture and implementation details

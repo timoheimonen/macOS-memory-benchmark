@@ -75,9 +75,9 @@ def load_tlb_json(path: Path):
   if not isinstance(data, dict):
     raise RuntimeError("Top-level JSON value must be an object.")
 
-  if data.get("mode") == "gpu_bandwidth" and data.get("schema_version") == 1:
+  if data.get("mode") == "gpu_bandwidth":
     raise RuntimeError(
-        "GPU bandwidth schema 1 is not supported by the analyze-TLB plotter.")
+        f"GPU bandwidth schema {data.get('schema_version')} is not supported by the analyze-TLB plotter.")
 
   if "mode" in data or "schema_version" in data:
     mode = data.get("mode")

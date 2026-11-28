@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "core/config/constants.h"
 #include "gpu_bandwidth/gpu_work_plan.h"
 
 enum class GpuBackendStatus {
@@ -68,7 +69,7 @@ struct GpuPipelineMetadata {
 
 struct GpuCompilationMetadata {
   std::string compilation_mode = "runtime-source";
-  std::string msl_language_version = "2.3";
+  std::string msl_language_version = Constants::GPU_MSL_LANGUAGE_VERSION;
   std::string floating_point_math = "not_applicable_integer_only";
   std::string preprocessor_macros = "none";
   std::string kernel_revision;
@@ -193,7 +194,8 @@ struct GpuTimedResult : GpuBackendPhaseResult {
 
 struct GpuValidationResult : GpuBackendPhaseResult {
   GpuValidationStatus validation_status = GpuValidationStatus::NotRun;
-  std::string timed_accumulator_algorithm = "gpu-dual-mod32-v2";
+  std::string timed_accumulator_algorithm =
+      Constants::GPU_TIMED_ACCUMULATOR_ALGORITHM;
   std::string final_checksum_algorithm = "not-applicable";
   GpuDualChecksum expected_final_checksum;
   GpuDualChecksum actual_final_checksum;
@@ -235,6 +237,9 @@ class GpuBackend {
 
 /** Create the private Objective-C++ Metal backend without initializing it. */
 std::unique_ptr<GpuBackend> create_metal_gpu_backend();
+
+/** Return the canonical embedded MSL kernel revision without creating a Metal device. */
+const char* canonical_gpu_kernel_revision() noexcept;
 
 /** Hash the canonical embedded MSL bytes without creating a Metal device. */
 std::string canonical_gpu_kernel_source_sha256();

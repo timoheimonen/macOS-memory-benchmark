@@ -7,7 +7,7 @@
 
 /**
  * @file gpu_json.cpp
- * @brief GPU bandwidth JSON schema v1 implementation
+ * @brief GPU bandwidth JSON schema 2 implementation
  */
 
 #include "gpu_bandwidth/gpu_json.h"
@@ -17,6 +17,8 @@
 #include <filesystem>
 #include <string>
 
+#include "core/audit/build_manifest.h"
+#include "core/audit/checkpoint_policy.h"
 #include "core/config/constants.h"
 #include "core/config/version.h"
 #include "output/json/json_output/json_output_api.h"
@@ -396,18 +398,39 @@ OrderedJson allocation_json(const GpuAllocationResult& allocation) {
 nlohmann::ordered_json build_gpu_bandwidth_json(
     const GpuBandwidthConfig& config, const GpuRunResult& result) {
   OrderedJson output;
-  output["software_version"] = SOFTVERSION;
-  output["version"] = SOFTVERSION;
-  output["timestamp"] =
-      result.timestamp.empty() ? build_utc_timestamp() : result.timestamp;
   output["schema_version"] = Constants::GPU_JSON_SCHEMA_VERSION;
   output["mode"] = Constants::GPU_JSON_MODE_NAME;
   output["methodology_version"] = Constants::GPU_METHODOLOGY_VERSION;
+  const std::string& kernel_revision =
+      result.backend_initialization.compilation.kernel_revision;
+  const std::string& msl_version =
+      result.backend_initialization.compilation.msl_language_version;
+  output["component_identities"] = OrderedJson{
+      {"version", Constants::GPU_COMPONENT_IDENTITY_VERSION},
+      {"kernel_revision",
+       kernel_revision.empty() ? std::string(canonical_gpu_kernel_revision())
+                               : kernel_revision},
+      {"msl_language_version",
+       msl_version.empty() ? std::string(Constants::GPU_MSL_LANGUAGE_VERSION)
+                           : msl_version},
+      {"timed_accumulator_algorithm",
+       Constants::GPU_TIMED_ACCUMULATOR_ALGORITHM},
+      {"final_checksum_algorithm", Constants::GPU_FINAL_CHECKSUM_ALGORITHM},
+      {"run_policy_version", Constants::GPU_RUN_POLICY_VERSION}};
+  output["software"] = OrderedJson{
+      {"version", SOFTVERSION},
+      {"timestamp",
+       result.timestamp.empty() ? build_utc_timestamp() : result.timestamp}};
+  output["build_manifest"] = result.build_manifest.is_object()
+                                 ? result.build_manifest
+                                 : unavailable_build_manifest_json();
   output["status"] = gpu_run_status_to_string(result.status);
   output["reason_code"] = result.reason_code;
   output["interruption_requested"] = result.interruption_requested;
   output["results_complete"] = result.results_complete;
-  output["conclusions_valid"] = result.conclusions_valid;
+  output["run_accepted"] = result.run_accepted &&
+                           result.status == GpuRunStatus::Complete &&
+                           result.results_complete && !result.checkpoint_failed;
   output["operation_order_balance_complete"] =
       result.operation_order_balance_complete;
   output["execution_time_sec"] = finite_or_null(result.elapsed_host_seconds);
@@ -476,6 +499,15 @@ nlohmann::ordered_json build_gpu_bandwidth_json(
       {"terminal_measurements", result.counters.terminal_measurements},
       {"completed_measurements", result.counters.completed_measurements},
       {"validated_measurements", result.counters.validated_measurements}};
+
+  output["checkpoint_lifecycle"] =
+      build_checkpoint_lifecycle_json(CheckpointLifecycleState{
+          result.checkpoint_failed,
+          result.prior_file_writer_attempts,
+          result.prior_successful_file_writes,
+          result.snapshot_request,
+          result.snapshot_interval_loops,
+      });
 
   const GpuDeviceMetadata& device =
       result.backend_initialization.device;

@@ -94,7 +94,7 @@ namespace Constants {
 
   // Standalone GPU memory-bandwidth mode. The calibration values are aliases
   // of the shared bandwidth policy; the dispatch, payload, and grid limits are
-  // methodology guardrails serialized by GPU schema v1.
+  // methodology guardrails serialized by GPU schema 2.
   constexpr unsigned long GPU_DEFAULT_BUFFER_SIZE_MB =
       DEFAULT_BUFFER_SIZE_MB;
   constexpr unsigned long GPU_MIN_BUFFER_SIZE_MB = 64;
@@ -117,12 +117,21 @@ namespace Constants {
   constexpr size_t GPU_MAX_THREADGROUPS_PER_GRID = 8192;
   constexpr size_t GPU_AUXILIARY_BUFFER_BYTES = 4096;
   constexpr double GPU_STREAMING_CV_WARNING_PCT = 5.0;
-  constexpr int GPU_JSON_SCHEMA_VERSION = 1;
+  constexpr int GPU_JSON_SCHEMA_VERSION = 2;
   constexpr const char* GPU_JSON_MODE_NAME = "gpu_bandwidth";
   constexpr const char* GPU_METHODOLOGY_VERSION =
-      "gpu-bandwidth-v1-private-runtime-single-cmdbuf-calibrated-balanced";
+      "gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited";
   constexpr const char* GPU_WORK_PLAN_IDENTITY_VERSION =
       "gpu-work-plan-v1";
+  constexpr const char* GPU_COMPONENT_IDENTITY_VERSION =
+      "gpu-bandwidth-components-v1";
+  constexpr const char* GPU_MSL_LANGUAGE_VERSION = "2.3";
+  constexpr const char* GPU_TIMED_ACCUMULATOR_ALGORITHM =
+      "gpu-dual-mod32-v2";
+  constexpr const char* GPU_FINAL_CHECKSUM_ALGORITHM =
+      "gpu-dual-mod32-v1";
+  constexpr const char* GPU_RUN_POLICY_VERSION =
+      "bounded-loop-snapshots-v1";
 
   // Standalone LLM memory profile. Calibration aliases intentionally share
   // the established bandwidth duration policy, while work-unit and accounted-

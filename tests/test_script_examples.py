@@ -808,6 +808,7 @@ class AnalyzeTlbPlotterTest(unittest.TestCase):
         cases.append(("empty_sweep", empty_sweep))
 
         cases.append(("gpu_schema_1", {"mode": "gpu_bandwidth", "schema_version": 1}))
+        cases.append(("gpu_schema_2", {"mode": "gpu_bandwidth", "schema_version": 2}))
 
         with tempfile.TemporaryDirectory(prefix="script-example-tlb-rej-") as temporary:
             root = Path(temporary)

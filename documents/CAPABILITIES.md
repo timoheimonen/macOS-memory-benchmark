@@ -9,7 +9,7 @@ Bandwidth is reported as **effective workload payload divided by measured time**
 | Capability | What it measures | What it does not establish |
 |---|---|---|
 | CPU bandwidth (`--cpu-bandwidth`) | Effective read, write, and copy payload rate for main-memory or cache-sized working sets | Physical DRAM traffic, cache residency, or memory-controller utilization |
-| GPU bandwidth (`--gpu-bandwidth`) | Effective Metal compute-kernel payload rate using GPU timestamps | Verified DRAM residency, separate VRAM performance, or CPU-to-GPU transfer rate |
+| GPU bandwidth (`--gpu-bandwidth`) | Audited schema-2 effective Metal compute-kernel payload rate using GPU timestamps, dual-mod32 checksums, `build_manifest` provenance, bounded checkpoints, and independent O(1) verification | Verified DRAM residency, separate VRAM performance, or CPU-to-GPU transfer rate |
 | CPU latency (`--cpu-latency`) | Dependent pointer-chase load-to-use latency | Bulk bandwidth or an isolated TLB/page-walk cost |
 | Access patterns (`--patterns`) | Audited read, write, and copy payload-rate sensitivity across 7 access orders, regularity, and virtual strides with GF(2) read checksums and cold post-validation | Which single cache, prefetch, translation, or scheduling mechanism caused a difference |
 | TLB analysis (`--analyze-tlb`) | Audited schema-5 paired spread/packed latency deltas (`mprotect(PROT_READ)` chains, end-pointer/SHA-256 verification, Mach `cpu_raw`) and empirical boundary estimates | Guaranteed architectural TLB sizes or direct DRAM latency |
@@ -31,11 +31,13 @@ These results are useful for comparing thread scaling, operation types, working-
 
 ## Metal GPU Memory Bandwidth
 
-Standalone `--gpu-bandwidth` mode measures effective read, write, and copy payload rates for versioned Metal compute kernels. GPU command-buffer timestamps define the primary timing interval. Read and write count one full-buffer payload per pass; copy counts both its read and write sides. Copy operates between Metal buffers and is not a CPU-to-GPU transfer test.
+Standalone `-G`/`--gpu-bandwidth` mode (`mode: "gpu_bandwidth"`, `schema_version: 2`, `methodology_version: "gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited"`) measures effective read, write, and copy payload rates for versioned Metal compute kernels. GPU command-buffer timestamps define the primary timing interval. Read and write count one full-buffer payload per pass; copy counts both its read and write sides. Copy operates between Metal buffers and is not a CPU-to-GPU transfer test.
 
 The buffers use private Metal storage on Apple Silicon unified memory. “Private” means GPU-only resource access through the API; it neither means separate VRAM nor proves physical DRAM residency. The mode requires unified memory and `MTLGPUFamilyApple7` capability or a compatible later family. Capability support is not a performance guarantee.
 
-Automatic mode calibrates work per operation, while explicit iterations provide fixed work. Measurements include warmup, preconditioning, GPU timing, and validation, so they describe steady-state warm-memory kernel execution rather than cold-cache behavior. GPU caches, dispatch overhead, other GPU activity, thermals, power state, the driver, and runtime compilation can all affect results.
+Automatic mode calibrates work per operation, while explicit iterations provide fixed work. Measurements include warmup, preconditioning, GPU timing, and dual-mod32 validation, so they describe steady-state warm-memory kernel execution rather than cold-cache behavior. GPU caches, dispatch overhead, other GPU activity, thermals, power state, the driver, and runtime compilation can all affect results.
+
+Schema 2 records `component_identities` (`gpu-bandwidth-components-v1`, `gpu-linear-word-mod32-tg-reduce-v2`, MSL `2.3`, `gpu-dual-mod32-v2`, `gpu-dual-mod32-v1`, `bounded-loop-snapshots-v1`), `software` (`version`, `timestamp`), `build_manifest` (`binary_sha256`), bounded `K=max(1,ceil(count/8))` loop checkpoints + single post-release terminal snapshot (`checkpoint_lifecycle`), `results_complete`, and `run_accepted`. Saved artifacts are independently verifiable in O(1) via `script-examples/verify_gpu_bandwidth_result.py` (`make test-gpu-verifier`).
 
 CPU and GPU GB/s should not be compared as if they were the same workload: their kernels, parallelism, resource models, and clocks differ. See the [GPU Bandwidth Whitepaper](GPU_BANDWIDTH_WHITEPAPER.md) for the full timing, resource, validation, and provenance contracts.
 
@@ -251,7 +253,7 @@ See the [Core-to-Core Whitepaper](CORE_TO_CORE_WHITEPAPER.md) for the assembly p
 ## Parameter Sweeps and JSON Evidence
 
 Built-in sweeps execute supported parameter lists without shell orchestration. `--cpu-bandwidth` can sweep `buffer-size`, `cache-size`, and `threads`; `--cpu-latency` can sweep `buffer-size`, `cache-size`, `latency-tlb-locality-kb`, `latency-stride-bytes`, and `latency-chain-mode` (not `threads`); `--patterns` can sweep `buffer-size` and `threads`; `--analyze-tlb` supports `latency-stride-bytes`, `latency-chain-mode`, and `tlb-density`; `--analyze-core2core` supports `count` and `latency-samples`; and `--llm-memory` supports `context-tokens` (decode), `prompt-tokens` and `attention-query-tile-tokens` (prefill), and `kv-block-tokens` (paged KV).
-Multiple sweep options form a Cartesian product, and combined output requires `--output`. GPU schema 1 does not support sweeps.
+Multiple sweep options form a Cartesian product, and combined output requires `--output`. GPU schema 2 does not support sweeps.
 
 JSON is designed as auditable evidence, not merely a list of numbers. It preserves the resolved configuration, work and seed identity, measurements, statistics, status, and enough completion information to distinguish complete, partial, interrupted, and unavailable results. Missing measurements are nullable rather than represented by numeric zero.
 
@@ -260,8 +262,8 @@ machine-readable output: stdout contains one final JSON document and the post-pa
 stderr. An empty output value disables JSON for a direct command but is missing/invalid for a sweep. Every other
 non-empty value is a file target, including `./-` and flag-shaped names such as `-G`. File output is atomic; CPU
 bandwidth, CPU latency, patterns, TLB, core-to-core, GPU, LLM, and sweep files retain their mode-specific checkpoints, while stdout remains
-final-only. Direct CPU bandwidth, CPU latency, patterns, TLB, core-to-core, and LLM stdout skip intermediate snapshot preparation while preserving
-task-boundary stop observations; GPU stdout retains logical checkpoint transitions without intermediate serialization.
+final-only. Direct CPU bandwidth, CPU latency, patterns, TLB, core-to-core, GPU, and LLM stdout skip intermediate snapshot preparation while preserving
+task-boundary stop observations.
 The current support matrix and process acceptance procedure are in the [Machine-Readable CLI API](API.md).
 
 CPU bandwidth (`-B`), CPU latency (`-L`), and patterns (`-P`) results use schema version `1` (`mode: "cpu_bandwidth"` with
@@ -269,14 +271,19 @@ CPU bandwidth (`-B`), CPU latency (`-L`), and patterns (`-P`) results use schema
 `methodology_version: "cpu-latency-v1-arm64-calibrated-seeded-balanced"`, and `mode: "patterns"` with
 `methodology_version: "patterns-v1-arm64-phase-calibrated-seeded-balanced"`), standalone TLB analysis (`-T`) uses
 top-level schema version `5` (`mode: "analyze_tlb"` with `methodology_version: "tlb-analysis-v5-arm64-paired-seeded-audited"`),
-and standalone core-to-core analysis (`-C`) uses top-level schema version `3` (`mode: "analyze_core2core"` with
-`methodology_version: "core2core-v4-arm64-calibrated-balanced-128b-audited"`),
-all preserving raw `configuration.output_file`, `build_manifest`, `cpu_raw` Mach tick evidence (`calibration_cpu_raw`/`headline_cpu_raw`/`sample_window_delta_ticks[]` for `-C`), `checkpoint_lifecycle`,
-`results_complete`, and `run_accepted`. All five modes are independently verifiable (direct or schema-1 sweep envelopes) with
-`script-examples/verify_cpu_bandwidth_result.py`, `script-examples/verify_cpu_latency_result.py`,
-`script-examples/verify_patterns_result.py`, `script-examples/verify_tlb_result.py`, and
-`script-examples/verify_core_to_core_result.py`
-(`make test-patterns-verifier`, `make test-cpu-verifiers`, `make test-tlb-verifier`, and `make test-core2core-verifier`). Bundled `script-examples/` scripts
+standalone core-to-core analysis (`-C`) uses top-level schema version `3` (`mode: "analyze_core2core"` with
+`methodology_version: "core2core-v4-arm64-calibrated-balanced-128b-audited"`), and standalone GPU bandwidth (`-G`) uses
+top-level schema version `2` (`mode: "gpu_bandwidth"` with
+`methodology_version: "gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited"`),
+all preserving raw `configuration.output_file`, `build_manifest`, timing evidence (`cpu_raw` / `calibration_cpu_raw` /
+`headline_cpu_raw` / `sample_window_delta_ticks[]` / Metal GPU timestamps), `checkpoint_lifecycle`,
+`results_complete`, and `run_accepted`. Alongside `-M` LLM schema 2 (`verify_llm_result.py`, `make test-llm-verifier`),
+all seven modes are independently verifiable via `script-examples/verify_cpu_bandwidth_result.py`,
+`script-examples/verify_cpu_latency_result.py`, `script-examples/verify_patterns_result.py`,
+`script-examples/verify_tlb_result.py`, `script-examples/verify_core_to_core_result.py`, and
+`script-examples/verify_gpu_bandwidth_result.py`
+(`make test-patterns-verifier`, `make test-cpu-verifiers`, `make test-tlb-verifier`, `make test-core2core-verifier`,
+`make test-gpu-verifier`, and `make test-llm-verifier`). Bundled `script-examples/` scripts
 accept compatible producer releases after validating schema 1, mode, methodology identity, `status == "complete"`,
 `results_complete == true`, `run_accepted == true`, and consumed field shapes, retaining `software.version` as provenance
 only without translating legacy standard JSON layouts. (`plot_analyzetlb.py` supports TLB schema 5 with `run_accepted == true`

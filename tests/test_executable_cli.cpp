@@ -557,7 +557,7 @@ TEST(ExecutableCliIntegrationTest, HelpRemainsHumanAcrossModesAndOutputOrderingI
       {{"--cpu-latency"}, "Usage:", "--cpu-latency"},
       {{"--patterns"}, "Usage:", "--patterns"},
       {{"--analyze-tlb"}, "Usage:", "--analyze-tlb"},
-      {{"--gpu-bandwidth"}, "Usage: ./memory_benchmark --gpu-bandwidth [options]", "minimum: 64 MB"},
+      {{"--gpu-bandwidth"}, "Usage: ./memory_benchmark --gpu-bandwidth [options]", "schema 2"},
       {{"--llm-memory"}, "Usage: ./memory_benchmark --llm-memory [options]", "schema 2"},
       {{"--llm-memory", "--llm-memory-backend=metal"},
        "Usage: ./memory_benchmark --llm-memory [options]",
@@ -1036,8 +1036,8 @@ TEST(ExecutableCliIntegrationTest, CoreToCoreSweepFileAndStdoutIntegration) {
   }
 }
 
-TEST(ExecutableCliIntegrationTest, GpuBandwidthFileAndStdoutSchemaV1Integration) {
-  const TemporaryJsonFile file_output("gpu_schema_v1");
+TEST(ExecutableCliIntegrationTest, GpuBandwidthFileAndStdoutSchemaV2Integration) {
+  const TemporaryJsonFile file_output("gpu_schema_v2");
   for (bool is_stdout : {true, false}) {
     SCOPED_TRACE(is_stdout ? "stdout_explicit" : "file_automatic_calibration");
     const std::string target = is_stdout ? "-" : file_output.path();
@@ -1052,9 +1052,28 @@ TEST(ExecutableCliIntegrationTest, GpuBandwidthFileAndStdoutSchemaV1Integration)
     const nlohmann::json json = is_stdout ? expect_stdout_json_transport(result, Messages::msg_running_gpu_bandwidth())
                                           : expect_atomic_file_json(result, file_output.path());
     ASSERT_TRUE(json.is_object());
-    EXPECT_EQ(json["software_version"], SOFTVERSION);
     EXPECT_EQ(json["schema_version"], Constants::GPU_JSON_SCHEMA_VERSION);
     EXPECT_EQ(json["mode"], Constants::GPU_JSON_MODE_NAME);
+    EXPECT_EQ(json["methodology_version"], Constants::GPU_METHODOLOGY_VERSION);
+    ASSERT_TRUE(json["component_identities"].is_object());
+    EXPECT_EQ(json["component_identities"]["version"], Constants::GPU_COMPONENT_IDENTITY_VERSION);
+    EXPECT_EQ(json["component_identities"]["msl_language_version"], Constants::GPU_MSL_LANGUAGE_VERSION);
+    EXPECT_EQ(json["component_identities"]["timed_accumulator_algorithm"], Constants::GPU_TIMED_ACCUMULATOR_ALGORITHM);
+    EXPECT_EQ(json["component_identities"]["final_checksum_algorithm"], Constants::GPU_FINAL_CHECKSUM_ALGORITHM);
+    EXPECT_EQ(json["component_identities"]["run_policy_version"], Constants::GPU_RUN_POLICY_VERSION);
+    EXPECT_FALSE(json["component_identities"]["kernel_revision"].get<std::string>().empty());
+    ASSERT_TRUE(json["software"].is_object());
+    EXPECT_EQ(json["software"]["version"], SOFTVERSION);
+    EXPECT_FALSE(json["software"]["timestamp"].get<std::string>().empty());
+    ASSERT_TRUE(json["build_manifest"].is_object());
+    EXPECT_EQ(json["build_manifest"]["manifest_version"], 1);
+    ASSERT_TRUE(json["checkpoint_lifecycle"].is_object());
+    EXPECT_EQ(json["checkpoint_lifecycle"]["checkpoint_policy"], "bounded-loop-snapshots");
+    EXPECT_EQ(json["checkpoint_lifecycle"]["current_request"], "terminal");
+    EXPECT_FALSE(json["checkpoint_lifecycle"]["checkpoint_failed"].get<bool>());
+    EXPECT_EQ(json["checkpoint_lifecycle"]["prior_file_writer_attempts"], 0u);
+    EXPECT_EQ(json["checkpoint_lifecycle"]["prior_successful_file_writes"], 0u);
+    EXPECT_EQ(json["checkpoint_lifecycle"]["snapshot_interval_loops"], 1u);
     EXPECT_EQ(json["configuration"]["output_file"], target);
     EXPECT_EQ(json["configuration"]["base_seed_uint64_decimal"], "42");
     EXPECT_EQ(json["configuration"]["loop_count"], loop_count);
@@ -1073,7 +1092,7 @@ TEST(ExecutableCliIntegrationTest, GpuBandwidthFileAndStdoutSchemaV1Integration)
     if (status == "complete") {
       EXPECT_EQ(result.exit_code, EXIT_SUCCESS) << result.output;
       EXPECT_TRUE(json["results_complete"].get<bool>());
-      EXPECT_TRUE(json["conclusions_valid"].get<bool>());
+      EXPECT_TRUE(json["run_accepted"].get<bool>());
       EXPECT_EQ(json["counters"]["completed_loops"], loop_count);
       EXPECT_EQ(json["counters"]["validated_measurements"], measurement_count);
       for (const nlohmann::json& measurement : json["measurements"]) {
@@ -1107,7 +1126,7 @@ TEST(ExecutableCliIntegrationTest, GpuBandwidthFileAndStdoutSchemaV1Integration)
     } else if (status == "unsupported") {
       EXPECT_EQ(result.exit_code, EXIT_FAILURE) << result.output;
       EXPECT_FALSE(json["results_complete"].get<bool>());
-      EXPECT_FALSE(json["conclusions_valid"].get<bool>());
+      EXPECT_FALSE(json["run_accepted"].get<bool>());
       ASSERT_FALSE(json["reason_code"].get<std::string>().empty());
       EXPECT_EQ(json["backend"]["initialization_status"], "unsupported");
       EXPECT_EQ(json["backend"]["reason_code"], json["reason_code"]);

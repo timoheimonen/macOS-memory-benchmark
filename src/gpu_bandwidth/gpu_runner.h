@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "core/audit/build_manifest.h"
 #include "core/system/benchmark_qos.h"
 #include "gpu_bandwidth/gpu_backend.h"
 #include "gpu_bandwidth/gpu_bandwidth.h"
@@ -124,9 +125,15 @@ struct GpuRunResult {
   std::string reason_code = "not-started";
   bool interruption_requested = false;
   bool results_complete = false;
-  bool conclusions_valid = false;
+  bool run_accepted = false;
   bool operation_order_balance_complete = false;
   double elapsed_host_seconds = 0.0;
+  nlohmann::ordered_json build_manifest = unavailable_build_manifest_json();
+  bool checkpoint_failed = false;
+  size_t prior_file_writer_attempts = 0;
+  size_t prior_successful_file_writes = 0;
+  std::string snapshot_request = "terminal";
+  size_t snapshot_interval_loops = 1;
   MainThreadQosResult main_thread_qos;
   GpuRunCounters counters;
   GpuBackendInitialization backend_initialization;
@@ -142,10 +149,11 @@ struct GpuRunResult {
   std::vector<std::string> quality_warnings;
 };
 
-/** Narrow deterministic seams for stop and atomic-checkpoint race tests. */
+/** Narrow deterministic seams for stop, build-manifest, and checkpoint race tests. */
 struct GpuRunnerTestHooks {
   std::function<bool()> stop_requested;
   std::function<int(const GpuRunResult&)> checkpoint;
+  std::function<nlohmann::ordered_json()> build_manifest;
 };
 
 GpuMemoryBudget calculate_gpu_memory_budget(size_t buffer_size_bytes,
@@ -186,14 +194,15 @@ int run_gpu_bandwidth_suite(const GpuBandwidthConfig& config,
  * @brief Run the suite with command-owned JSON checkpoint transport.
  *
  * Hook checkpoints take precedence over the output session. Otherwise each
- * logical checkpoint is offered to @p output_session: file sessions persist
- * the existing atomic checkpoint sequence, while stdout sessions perform lazy
- * no-op persistence and retain the terminal result in @p result for the
- * command boundary to serialize exactly once. The session must outlive this
- * call and must not be shared concurrently. This overload does not emit the
- * final stdout document.
+ * bounded loop progress snapshot (`K = max(1, ceil(N / 8))`) and the
+ * post-release terminal checkpoint are offered to @p output_session: file
+ * sessions persist atomic checkpoints (without retrying after a write failure),
+ * while stdout sessions perform lazy no-op persistence and retain the terminal
+ * result in @p result for the command boundary to serialize exactly once. The
+ * session must outlive this call and must not be shared concurrently. This
+ * overload does not emit the final stdout document.
  *
- * @param config Validated GPU command configuration retained in schema v1.
+ * @param config Validated GPU command configuration retained in schema 2.
  * @param backend Backend instance owned by the caller for the call duration.
  * @param result Receives initialized, partial, terminal, or failed state.
  * @param output_session Command-owned checkpoint transport.

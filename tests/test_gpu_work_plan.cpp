@@ -306,6 +306,9 @@ TEST(GpuWorkPlanTest, FrozenPlanIdentityIsCanonicalAndSensitiveToWork) {
   EXPECT_EQ(first.plan_identity, repeated.plan_identity);
 
   EXPECT_EQ(first.plan_identity.rfind("gpu-work-plan-v1|", 0), 0u);
+  const std::string methodology_token =
+      "|methodology_version=" + std::string(Constants::GPU_METHODOLOGY_VERSION) + "|";
+  EXPECT_NE(first.plan_identity.find(methodology_token), std::string::npos);
   for (const char* token : {"|operation=read|", "|requested_buffer_bytes=31|", "|passes=2|", "|exact_payload_bytes=62|",
                             "|base_seed=42|", "|operation_seed=3270265601418443093|", "|threads_per_threadgroup=192|",
                             "|grid_threads=192|", "|data_resource_options=33|", "|status_resource_options=17|",

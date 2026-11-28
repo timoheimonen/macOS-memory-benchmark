@@ -13,7 +13,7 @@ Runtime platform: macOS 26 or later on Apple Silicon (ARM64).
 | `-P` | `--patterns` | — | Run the standalone audited CPU access-pattern benchmark |
 | `-T` | `--analyze-tlb` | — | Run standalone audited TLB analysis (schema 5) |
 | `-C` | `--analyze-core2core` | — | Run standalone audited two-thread acquire/release token-protocol handoff analysis (schema 3) |
-| `-G` | `--gpu-bandwidth` | — | Run standalone Metal GPU memory bandwidth |
+| `-G` | `--gpu-bandwidth` | — | Run standalone audited Metal GPU memory bandwidth (schema 2) |
 | `-M` | `--llm-memory` | — | Run the standalone CPU/Metal synthetic LLM memory profile |
 | — | `--llm-memory-backend` | `cpu\|metal` | LLM execution backend; default `cpu`; CPU and capability-gated Metal support decode/prefill with contiguous or paged KV |
 | — | `--weight-size-mb` | `<MiB>` | Required positive active weight size for LLM-memory mode |
@@ -42,7 +42,7 @@ Runtime platform: macOS 26 or later on Apple Silicon (ARM64).
 | `-t` | `--threads` | `<count>` | Positive requested bandwidth worker count. `--cpu-bandwidth` and `--patterns` accept `1..UINT32_MAX` (`4,294,967,295`; `--cpu-bandwidth` defaults to logical cores for main memory and `1` for caches, explicit applies to all targets; `--patterns` defaults to logical cores, preserves `requested_workers`, and clamps `effective_workers` per pattern); CPU LLM accepts `1..(2^53 - 1)` and preserves requested, detected, and executable effective counts separately, while `--cpu-latency` and Metal LLM reject this option |
 | `-k` | `--cache-size` | `<KB>` | Custom cache target: `16..1048576` KB, or `0` in `--cpu-bandwidth` and `--cpu-latency` to omit cache targets |
 | `-u` | `--non-cacheable` | — | Apply best-effort `madvise(MADV_RANDOM)` cache-discouraging allocation hints; does not create truly uncached memory |
-| `-o` | `--output` | `<target>` | Result target syntax. Exact `-` selects one final stdout document for result-producing modes. An empty direct value disables JSON; every other non-empty value is a file. Direct `--cpu-bandwidth`, `--cpu-latency`, `--patterns`, `--analyze-core2core`, and `--llm-memory` file outputs snapshot every `K=max(1,ceil(count/8))` completed loops and at command terminal; direct `--analyze-tlb` file outputs checkpoint atomically at completed pass boundaries (`base`, non-empty `refinement`/`validation`) and command terminal; sweep files checkpoint after each attempted run without intra-run snapshots |
+| `-o` | `--output` | `<target>` | Result target syntax. Exact `-` selects one final stdout document for result-producing modes. An empty direct value disables JSON; every other non-empty value is a file. Direct `--cpu-bandwidth`, `--cpu-latency`, `--patterns`, `--analyze-core2core`, `--gpu-bandwidth`, and `--llm-memory` file outputs snapshot every `K=max(1,ceil(count/8))` completed loops and at command terminal; direct `--analyze-tlb` file outputs checkpoint atomically at completed pass boundaries (`base`, non-empty `refinement`/`validation`) and command terminal; sweep files checkpoint after each attempted run without intra-run snapshots |
 | `-S` | `--sweep` | `<key=a,b>` | Add a Cartesian sweep parameter; repeat once per distinct key and use with `--output` |
 | `-X` | `--sweep-max-runs` | `<count>` | Positive generated-run limit; default `256`, or `16` with `--analyze-tlb`; effective only with `--sweep`. Upper bound is `2^53 - 1` (`9,007,199,254,740,991`) in `--cpu-bandwidth`, `--cpu-latency`, `--patterns`, `--analyze-tlb`, and active `--llm-memory --sweep`; `INT_MAX` in `--analyze-core2core`; rejected by `--gpu-bandwidth` |
 | `-h` | `--help` | — | Show help across all seven primary modes (including `--analyze-tlb`) after syntactic, whitelist, duplicate, and value-parse validation |
@@ -178,7 +178,7 @@ Core-to-core analysis (`-C` / `--analyze-core2core`) uses an exact **7-option wh
 
 ### Modifiers with `--gpu-bandwidth` (standalone mode)
 
-GPU schema 1 has an exact whitelist. Short and long aliases are equivalent, and duplicate occurrences are rejected.
+GPU schema 2 (`gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited`) has an exact 7-option whitelist. Short and long aliases are equivalent, and duplicate occurrences are rejected.
 
 | Modifier | Compatible | Notes |
 |----------|------------|-------|
@@ -186,19 +186,20 @@ GPU schema 1 has an exact whitelist. Short and long aliases are equivalent, and 
 | `-i, --iterations <n>` | ✅ | Exact full-buffer pass/dispatch count. Omission calibrates each operation toward 150 ms; explicit values must fit 16,384 dispatches and 64 GiB exact payload, with copy 2× defining the strict shared ceiling |
 | `-r, --count <n>` | ✅ | GPU-local default `3`; order rotates read/write/copy and balances only in complete multiples of three |
 | `--seed <uint64>` | ✅ | Exact base seed; generated once when omitted; domain-separated operation seeds are recorded |
-| `-o, --output <target>` | ✅ | Exact `-` emits one final schema 1 document on stdout; an empty value disables direct JSON; `./-`, `-G`, and every other non-empty value are files with the existing atomic terminal-measurement and failure checkpoints |
+| `-o, --output <target>` | ✅ | Exact `-` emits one final schema 2 document on stdout; an empty value disables direct JSON; `./-`, `-G`, and every other non-empty value are files with bounded atomic checkpoints every `K=max(1,ceil(count/8))` completed loops plus a single post-release command-terminal snapshot (`checkpoint_lifecycle`) |
 | `-h, --help` | ✅ | Prints GPU-mode help and exits without Metal work |
-| `--sweep`, `--sweep-max-runs` | ❌ | No GPU sweep support in schema 1 |
+| `--sweep`, `--sweep-max-runs` | ❌ | No GPU sweep support in schema 2 |
 | `--threads`, cache/latency/pattern/TLB/core-to-core modifiers | ❌ | Outside the standalone whitelist |
 | Any other primary mode | ❌ | Primary modes are mutually exclusive |
 
 GPU config validation, including the 64 MB minimum and strict number parsing, happens before Metal initialization and
 does not write result JSON. After valid parsing, initialized backend/capability and compilation/allocation/work-plan
-failures are status-bearing GPU schema 1 results when a non-empty `--output` target enables JSON; a backend-factory
-failure before result initialization leaves stdout empty. For exact `-`, intermediate checkpoints remain logical lazy
-transitions and the terminal payload retains raw `configuration.output_file: "-"`; a real file retains the atomic
-checkpoint cadence.
-Grid geometry is not a CLI parameter: schema 1 uses the frozen 8192-threadgroup maximum and records both that maximum and
+failures are status-bearing GPU schema 2 results (`build_manifest`, `component_identities`, `checkpoint_lifecycle`,
+`run_accepted`) when a non-empty `--output` target enables JSON; a backend-factory failure before result initialization
+leaves stdout empty. For exact `-`, intermediate checkpoints remain lazy no-ops and the terminal payload retains raw
+`configuration.output_file: "-"`; a real file writes atomic `"progress"` snapshots every `K=max(1,ceil(count/8))` completed
+loops plus one post-release `"terminal"` snapshot (with non-retried `checkpoint-write-failed` -> `run_accepted: false`).
+Grid geometry is not a CLI parameter: schema 2 uses the frozen 8192-threadgroup maximum and records both that maximum and
 the resolved grid in each work plan.
 
 ### Modifiers with `--llm-memory` (standalone mode)
@@ -299,7 +300,7 @@ and LLM-memory envelopes use `configuration.sweep_schema_version: 1`; each neste
 | `--patterns` | `buffer-size`, `threads` | `cache-size`, latency keys, `tlb-density`, `count`, `latency-samples`, LLM sweep keys |
 | `--analyze-tlb` | `latency-stride-bytes`, `latency-chain-mode`, `tlb-density` | `buffer-size`, `cache-size`, `threads`, `latency-tlb-locality-kb`, `count`, `latency-samples`, LLM sweep keys |
 | `--analyze-core2core` | `count`, `latency-samples` | `buffer-size`, `cache-size`, `threads`, latency chain/locality/stride keys, `tlb-density`, LLM sweep keys |
-| `--gpu-bandwidth` | none | GPU schema 1 rejects all sweep keys and `--sweep-max-runs` |
+| `--gpu-bandwidth` | none | GPU schema 2 rejects all sweep keys and `--sweep-max-runs` |
 | `--llm-memory` | `context-tokens` (decode), `prompt-tokens` and `attention-query-tile-tokens` (prefill), `kv-block-tokens` (paged KV); applicable keys combine in Cartesian products | All other sweep keys and non-applicable phase/layout keys; combining a direct flag and `--sweep` for the same parameter is rejected |
 
 Additional sweep rules:
@@ -360,7 +361,7 @@ Additional sweep rules:
 | `--patterns` + `--cache-size` / `--latency-samples` / `--latency-stride-bytes` / `--latency-chain-mode` / `--latency-tlb-locality-kb` (or any option outside the 11-option whitelist) | Outside the standalone `--patterns` 11-option whitelist (`Unsupported option ...`) |
 | `--tlb-density` without `--analyze-tlb` | TLB density is parsed only by the standalone TLB mode |
 | `--gpu-bandwidth` + any other primary mode | GPU is a standalone primary mode |
-| `--gpu-bandwidth` + any option outside `buffer-size`, `iterations`, `count`, `seed`, `output`, `help` | GPU schema 1 exact whitelist |
+| `--gpu-bandwidth` + any option outside `buffer-size`, `iterations`, `count`, `seed`, `output`, `help` | GPU schema 2 exact whitelist |
 | `--llm-memory` + any other primary mode | LLM-memory is a standalone primary mode |
 | `--llm-memory` + any option outside `llm-memory-backend`, its model/phase geometry, `kv-element-bytes`, `batch-size`, `kv-layout`, `kv-block-tokens`, `threads`, `iterations`, `count`, `seed`, `output`, `sweep`, `sweep-max-runs`, `help` | LLM exact whitelist |
 | `--llm-memory --kv-layout paged` without `--kv-block-tokens` or `--sweep kv-block-tokens=...` | Paged KV requires an explicit positive power-of-two block size no greater than `UINT32_MAX` |

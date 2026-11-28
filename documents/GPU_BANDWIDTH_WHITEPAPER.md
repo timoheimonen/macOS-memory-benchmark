@@ -1,8 +1,8 @@
 # Metal GPU Memory Bandwidth Whitepaper
 
 - **Software version:** release provenance; not a compatibility selector
-- **JSON schema:** 1
-- **Methodology:** `gpu-bandwidth-v1-private-runtime-single-cmdbuf-calibrated-balanced`
+- **JSON schema:** 2
+- **Methodology:** `gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited`
 - **Platform:** macOS on Apple Silicon
 
 This document defines the current `memory_benchmark --gpu-bandwidth` measurement and consumer contract. It describes
@@ -11,7 +11,7 @@ review. Source code and tests remain authoritative if this document and runtime 
 
 ## 1. Scope
 
-GPU schema 1 measures three Metal compute workloads over unified-memory resources:
+GPU schema 2 measures three Metal compute workloads over unified-memory resources:
 
 | Operation | Logical data flow | Exact effective payload |
 |---|---|---:|
@@ -25,7 +25,7 @@ The unit is decimal GB/s:
 value_gb_s = exact_payload_bytes / gpu_elapsed_seconds / 1e9
 ```
 
-The following are outside schema 1:
+The following are outside schema 2:
 
 - CPU↔GPU transfer or handoff bandwidth
 - Simultaneous CPU/GPU contention
@@ -52,7 +52,7 @@ boundary. It does not prove that every byte reached physical DRAM. GPU caches, c
 reduction used for correctness, other GPU work, thermals, Low Power Mode, power management, the runtime Metal compiler,
 and the driver can affect the value.
 
-Every schema 1 payload therefore records:
+Every schema 2 payload therefore records:
 
 ```json
 "dram_residency": "unverified"
@@ -74,7 +74,7 @@ The primary mode selector is:
 -G, --gpu-bandwidth
 ```
 
-The exact schema 1 whitelist is:
+The exact schema 2 whitelist is:
 
 - `-b, --buffer-size <MB>`
 - `-i, --iterations <count>`
@@ -96,7 +96,7 @@ byte-multiplication overflow checks.
 
 Defaults and limits:
 
-| Setting | Schema 1 behavior |
+| Setting | Schema 2 behavior |
 |---|---|
 | Buffer size | 512 MB per private data buffer |
 | Minimum buffer | 64 MB per private data buffer |
@@ -112,7 +112,7 @@ initialization, Metal capability, compilation, `maxBufferLength`, suite memory b
 fail with an auditable schema result when a non-empty `--output` target enables JSON.
 
 The raw target is classified after the dedicated parser and human help path. Exact `--output -` reserves stdout for one
-terminal schema 1 document and routes the runtime banner, progress, results, warnings, and errors to stderr. Exact
+terminal schema 2 document and routes the runtime banner, progress, results, warnings, and errors to stderr. Exact
 `--output ./-` remains an ordinary file named `-`; `-G` and every other non-empty target are also files. An empty value
 disables JSON for this direct-only mode. Help remains human-facing stdout, while parser/config errors and a
 backend-factory failure before result initialization leave stdout empty.
@@ -332,7 +332,7 @@ not trigger recalibration.
 ## 10. Command-Buffer Timing Boundary
 
 One measured attempt contains exactly one command buffer and one explicitly serial compute encoder. It contains only one
-operation's frozen full-buffer dispatches. Serial encoding orders write/copy side effects, so schema 1 adds no redundant
+operation's frozen full-buffer dispatches. Serial encoding orders write/copy side effects, so schema 2 adds no redundant
 barrier between passes.
 
 After `waitUntilCompleted` returns, the backend records:
@@ -345,7 +345,7 @@ After `waitUntilCompleted` returns, the backend records:
 
 Only GPU elapsed time is the bandwidth denominator. GPU-side command processing within the command-buffer timestamp is
 included. Pipeline creation, initialization/poison, warmup, precondition, final checksum, and test readback are excluded.
-Schema 1 does not sum several timed command buffers.
+Schema 2 does not sum several timed command buffers.
 
 ## 11. Order, Statistics, and Quality
 
@@ -404,14 +404,11 @@ Counter definitions:
 | `completed_measurements` | Attempts with completed timed command and terminal validation, even if later invalid |
 | `validated_measurements` | Measurements whose final status is `measured` |
 
-`results_complete` and `conclusions_valid` are true only when top-level status is complete and every planned measurement
-is validated. Full completed/validated counters can coexist with false completeness if interruption is first observed at
-the final checkpoint boundary. Consumers must use the booleans and status, not infer completeness from counts or process
-exit code alone.
+`results_complete` is true when every planned measurement is validated and `!interruption_requested`; `run_accepted` additionally requires top-level `status == "complete"` and `!checkpoint_lifecycle.checkpoint_failed`. Thus, if the post-release terminal checkpoint write fails after all planned measurements validated, `results_complete` remains `true` while `status` becomes `"failed"`, `reason_code` becomes `"checkpoint-write-failed"`, and `run_accepted` is `false`. Full completed/validated counters can also coexist with false completeness if interruption is first observed at a checkpoint boundary. Consumers must use `status`, `results_complete`, and `run_accepted`, not infer completeness from counts or process exit code alone.
 
 ## 13. Interruption and Atomic Checkpoints
 
-The benchmark cannot reliably cancel a committed Metal command buffer. Schema 1 therefore uses task-level
+The benchmark cannot reliably cancel a committed Metal command buffer. Schema 2 therefore uses task-level
 completion-wins. One logical measured task begins at operation warmup and ends after deterministic precondition, timed
 command, and required validation reach a terminal result.
 
@@ -435,7 +432,7 @@ After terminal current status is resolved, all remaining not-started slots becom
 
 Existing measured/invalid/failed slots are not rewritten. A real command, timer, validation, or checkpoint failure has
 priority over interruption. Graceful interruption returns `EXIT_SUCCESS` for orderly shutdown but serializes
-`status: "interrupted"`, `results_complete: false`, and `conclusions_valid: false`.
+`status: "interrupted"`, `results_complete: false`, and `run_accepted: false`.
 
 Without a pending interruption, a runtime failure finalizes every later not-started planned slot as `failed`/null with
 `reason_code: "not-run-after-runtime-failure"`; the current real failure and top-level status remain failed. If the same
@@ -443,50 +440,39 @@ failure coincides with a pending signal, the current real failure still wins, `i
 the not-started tail uses the interruption finalization above. This distinction preserves both failure precedence and an
 accurate record of why later work did not start.
 
-With a non-empty `--output` target, the runner offers a logical checkpoint after each terminal measurement. It checks
-stop once before and once immediately after that boundary. If the post-checkpoint read first sees the signal, it offers
-at most one additional interruption checkpoint, then stops. Synthetic interruption finalization does not offer one
-checkpoint per slot.
+GPU Schema 2 uses bounded loop snapshots (`run_policy_version: "bounded-loop-snapshots-v1"`, via `src/core/audit/checkpoint_policy.h`). For a non-empty file `--output` target with `N = planned_loops`, `K = max(1, ceil(N / 8))`: an atomic `"progress"` snapshot is written at the end of every `K`-th fully completed loop when `(loop_index + 1) < N` (at most eight progress writes; abrupt-termination loss bound is `3K` completed measurements). On completion, graceful interruption, runtime failure, or exception, the runner releases Metal resources and writes one post-release `"terminal"` snapshot (unless a prior `"progress"` snapshot already failed); auditable post-parse initialized device, capability, compilation, allocation, or work-plan failures also write one `"terminal"` snapshot. Stop is checked before each task and after its terminal result (plus once immediately after any persisted `"progress"` snapshot). Any failed checkpoint sets `checkpoint_failed: true`, `status: "failed"`, `reason_code: "checkpoint-write-failed"`, `run_accepted: false`, and is never retried (a `"progress"` checkpoint failure finalizes remaining unstarted slots as `interrupted` when a stop is pending, else `failed`/`not-run-after-runtime-failure`; disk may still retain the preceding successful atomic snapshot). `checkpoint_lifecycle` records `checkpoint_failed`, `observation_point: "before-current-snapshot-preparation"`, `prior_file_writer_attempts`, `prior_successful_file_writes`, `current_request` (`"progress"` or `"terminal"`), `current_persistence_success: null`, `snapshot_interval_loops` (`K`), `checkpoint_policy: "bounded-loop-snapshots"`, `file_checkpoint_failure_is_terminal_and_not_retried: true`, and `stdout_intermediate_checkpoints_are_lazy: true`.
 
-A real file target atomically persists each logical checkpoint and retains the existing post-release replacement. Valid
-post-parse initialized device/capability/runtime-compile/allocation/work-plan failures write one auditable checkpoint. A
-checkpoint write failure makes the run failed; disk may still contain the previous successful atomic snapshot. The
-command boundary does not add a redundant outer file write.
+For exact `--output -`, every intermediate checkpoint is a lazy successful persistence no-op (`prior_file_writer_attempts: 0`, `prior_successful_file_writes: 0`): its payload builder is not invoked and no intermediate JSON is serialized, while task- and loop-boundary stop observations remain identical to the file path. After resource release and human reporting, the command boundary writes exactly one terminal schema 2 document with two-space indentation and one trailing newline. Initialized `unsupported`, interrupted, partial, or failed state remains in that payload; unsupported and failures retain a non-zero process status, while graceful interruption retains its established successful process status. Parser/config and backend-factory failures before result initialization produce only the stderr diagnostic and process failure. A terminal stdout write/flush failure returns failure without changing the already-computed measurement state.
 
-For exact `--output -`, every checkpoint is a lazy successful persistence no-op: its payload builder is not invoked and
-no intermediate JSON is serialized, but state changes and both stop reads remain identical to the file path. After
-resource release and human reporting, the command boundary writes exactly one terminal document with two-space
-indentation and one trailing newline. Initialized `unsupported`, interrupted, partial, or failed state remains in that
-payload; unsupported and failures retain a non-zero process status, while graceful interruption retains its established
-successful process status. Parser/config and backend-factory failures before result initialization produce only the
-stderr diagnostic and process failure. A terminal stdout write/flush failure returns failure without changing the
-already-computed measurement state.
-
-## 14. GPU JSON Schema 1
+## 14. GPU JSON Schema 2
 
 The top-level discriminator is independent of CPU bandwidth schema 1 (`mode: "cpu_bandwidth"`) and CPU latency schema 1 (`mode: "cpu_latency"`). Historical pre-split standard schemas are unsupported by the bundled CPU verifiers and plotting examples, which require compatible CPU schema-1 producer artifacts:
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "mode": "gpu_bandwidth",
-  "methodology_version": "gpu-bandwidth-v1-private-runtime-single-cmdbuf-calibrated-balanced"
+  "methodology_version": "gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited"
 }
 ```
 
-A standard/TLB plotter must reject this discriminator unless it explicitly implements GPU schema 1.
+Standard and TLB plotters (`script-examples/plot_analyzetlb.py`) reject `mode == "gpu_bandwidth"` across all schema versions unless a plotter explicitly implements the GPU bandwidth schema.
 
 ### 14.1 Top-level identity and semantics
 
-- `software_version` and compatibility `version`
-- UTC `timestamp`
-- `schema_version`, `mode`, `methodology_version`
+Schema 2 serializes 29 top-level keys:
+
+- `schema_version` (`2`), `mode` (`"gpu_bandwidth"`), `methodology_version` (`"gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited"`)
+- `component_identities` (6 keys): `version` (`"gpu-bandwidth-components-v1"`), `kernel_revision` (`"gpu-linear-word-mod32-tg-reduce-v2"`), `msl_language_version` (`"2.3"`), `timed_accumulator_algorithm` (`"gpu-dual-mod32-v2"`), `final_checksum_algorithm` (`"gpu-dual-mod32-v1"`), `run_policy_version` (`"bounded-loop-snapshots-v1"`)
+- `software`: `{version, timestamp}` (replacing `software_version` and top-level `version`/`timestamp`)
+- `build_manifest`: runtime executable `binary_sha256` and build-time Git/compiler/flags/target/SDK/min-OS provenance (`manifest_version: 1`, or `unavailable` fallback)
 - `status`, stable `reason_code`, `interruption_requested`
-- `results_complete`, `conclusions_valid`, `operation_order_balance_complete`
+- `results_complete`, `run_accepted` (replacing `conclusions_valid`), `operation_order_balance_complete`
 - Total host `execution_time_sec`
 - `dram_residency: "unverified"`
 - `payload_semantics: "effective-kernel-payload-divided-by-metal-gpu-time"`
 - `copy_payload_semantics: "aggregate-read-plus-write"`
+- `methodology`, `configuration`, `counters`, `checkpoint_lifecycle`, `environment`, `backend`, `memory_budget`, `work_plans`, `excluded_calibration_attempts`, `measurements`, `loop_records`, `aggregates`, `quality_warnings`
 
 ### 14.2 Configuration and counters
 
@@ -544,7 +530,7 @@ Three levels must not be conflated:
 3. **Performance-validated cohort:** a controlled, retained automatic/fixed-work population satisfies the release gates,
    and a separate counter audit is performed and retained with any tool/device limitations stated explicitly.
 
-M4 is the defined schema 1 reference cohort. The controlled protocol uses nominal thermals, Low Power Mode off,
+M4 is the defined reference cohort for the historical `0.61.0` GPU schema-1 baseline. The controlled protocol uses nominal thermals, Low Power Mode off,
 `caffeinate`, minimized competing GPU activity, exact commands/environment, a geometric 64/128/256/512 MB series (and
 1024 MB when practical), automatic 512 MB/fixed-seed/count-9 runs, and a separate fixed-work 512 MB/
 `--iterations 24`/same-seed/count-9 cohort. Five predeclared acceptance processes follow one excluded preconditioning
@@ -559,8 +545,8 @@ The acceptance gate requires exact correctness/payload/counters/order, valid dur
 and cross-process operation CV at or below 5%, nominal thermal state, Low Power Mode off, and console/JSON agreement.
 There is deliberately no minimum GB/s and no required read/write/copy ranking.
 
-The controlled 0.61.0 M4 campaign was retained and audited locally; its large raw JSON, console, XML, and trace files
-are intentionally excluded from Git. Its frozen pre-remediation identity is kernel revision
+The controlled `0.61.0` M4 schema-1 campaign was retained and audited locally; its large raw JSON, console, XML, and trace files
+are intentionally excluded from Git. Schema 2 preserves the identical MSL 2.3 kernel (`21def2d75d3545dba31aa4897ea57ec2fd0e4481cd86ce21725338ab0f322ac5`), grid geometry, and command-buffer timing boundary while adding `build_manifest`, bounded loop `checkpoint_lifecycle`, `run_accepted`, and independent O(1) verification. The historical `0.61.0` campaign's frozen pre-remediation identity is kernel revision
 `gpu-linear-word-mod32-tg-reduce-v2`, canonical MSL SHA-256
 `b9a242d2b959c9c11f6f130a52afd66f111d6761be2193beec1f051baa094296`. The exact executable SHA-256 remains with
 the local validation record and machine-readable artifacts rather than being duplicated in general documentation.
@@ -636,10 +622,10 @@ captures can deadlock when either pipe fills. Empty stdout plus stderr/process f
 pre-result failure. A non-zero process can still carry initialized unsupported or failed evidence, but it cannot be
 accepted as a complete measurement.
 
-Before using a GPU schema 1 result as a complete measurement, require:
+Before using a GPU schema 2 result as a complete measurement, require:
 
-1. `mode == "gpu_bandwidth"`, `schema_version == 1`, and the exact expected methodology.
-2. `status == "complete"`, `results_complete == true`, and `conclusions_valid == true`.
+1. `mode == "gpu_bandwidth"`, `schema_version == 2`, `methodology_version == "gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited"`, and matching `component_identities`.
+2. `status == "complete"`, `results_complete == true`, and `run_accepted == true`.
 3. Every required measurement is `measured`, finite/positive, and validation-passed.
 4. Exact payload equals buffer × passes × operation multiplier.
 5. Timed command/encoder counts are one and dispatch count equals passes.
@@ -649,22 +635,31 @@ Before using a GPU schema 1 result as a complete measurement, require:
 8. Thermal/Low Power Mode are eligible and stability quality/CV meet the intended use.
 9. Interpret copy as aggregate read+write and DRAM residency as unverified.
 
+For independent O(1) checksum, geometry, timing, statistics, and provenance verification of saved artifacts, run:
+
+```bash
+python3 script-examples/verify_gpu_bandwidth_result.py result.json --binary ./memory_benchmark --require-gpu-timing
+```
+
 For a position-balanced reference cohort, additionally require `operation_order_balance_complete == true` and a complete
 loop count divisible by three.
 
 ## 18. Implementation and Verification Map
 
 - Shared CLI option parser: `src/core/config/cli_parser.h`, `src/core/config/cli_parser.cpp`
+- Shared audit provenance & bounded checkpoints: `src/core/audit/build_manifest.h`, `src/core/audit/build_manifest.cpp`, `src/core/audit/checkpoint_policy.h`
 - CLI/entry: `src/gpu_bandwidth/gpu_bandwidth.cpp`
 - Pure work planning: `src/gpu_bandwidth/gpu_work_plan.cpp`
 - Backend-independent runner: `src/gpu_bandwidth/gpu_runner.cpp`
-- GPU schema 1: `src/gpu_bandwidth/gpu_json.cpp`
+- GPU schema 2: `src/gpu_bandwidth/gpu_json.cpp`
 - Pure backend contract: `src/gpu_bandwidth/gpu_backend.h`
 - Metal backend: `src/gpu_bandwidth/metal_gpu_backend.mm`
 - Canonical MSL: `src/gpu_bandwidth/gpu_kernels_source.h`
-- CLI, runner, JSON schema, checkpoint, stdout, and unsupported-path tests: `tests/test_gpu_bandwidth.cpp`
+- CLI, runner, JSON schema 2, bounded checkpoint, stdout, and unsupported-path tests: `tests/test_gpu_bandwidth.cpp`, `tests/test_json_schema.cpp`
 - Capability/correctness integration: `tests/test_gpu_metal_backend.cpp`
 - Planning/guardrails: `tests/test_gpu_work_plan.cpp`
+- Independent O(1) GPU verifier & mutation suite: `script-examples/verify_gpu_bandwidth_result.py` (with `script-examples/cpu_verify_common.py`), `tests/test_gpu_bandwidth_verifier.py`, golden fixture `tests/fixtures/gpu-bandwidth-schema-v2-complete-current.json`
+- Standalone real-Metal E2E acceptance suite: `tests/test_gpu_e2e_acceptance.py`
 - Shared CLI parser, mode routing, and hash helpers: `tests/test_cli_parser.cpp`, `tests/test_mode_selector.cpp`, `tests/test_hash_utils.cpp`
 
 Recommended checks:
@@ -673,14 +668,19 @@ Recommended checks:
 make
 make test
 make test-integration
+make test-gpu-verifier
 make test-all
+python3 -m unittest -v tests/test_gpu_e2e_acceptance.py
+python3 script-examples/verify_gpu_bandwidth_result.py tests/fixtures/gpu-bandwidth-schema-v2-complete-current.json --binary ./memory_benchmark --require-gpu-timing
 ./memory_benchmark -h
 ./memory_benchmark --gpu-bandwidth --help
 ```
 
-The aggregate `make test-all` gate runs all GTest cases, followed by `make test-script-examples` and
-`make test-llm-verifier`. Both Python test drivers require Python 3; the latter checks the independent LLM artifact
-verifier (both schema-2 artifacts and schema-1 LLM sweep envelopes). `jq` is not required by this gate.
+The aggregate `make test-all` gate runs all GTest cases, followed by all six Python Make targets (`make test-script-examples`,
+`make test-llm-verifier`, `make test-cpu-verifiers`, `make test-tlb-verifier`, `make test-core2core-verifier`, and
+`make test-gpu-verifier`). These Python test drivers require Python 3 (`test-gpu-verifier` exercises
+`verify_gpu_bandwidth_result.py` against schema-2 goldens, brute-force differential checks, bounded lifecycle states, and
+tamper mutations). `jq` is not required by this gate.
 
 Real Metal tests may skip on an unsupported/no-device execution environment. That skip does not replace deterministic
 unsupported-path tests and does not create a performance-validation claim.
