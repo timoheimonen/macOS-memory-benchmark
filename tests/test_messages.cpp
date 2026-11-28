@@ -87,6 +87,8 @@ TEST(MessagesErrorTest, ValidationErrorsHaveExactOutput) {
       {"positive integer reason", Messages::reason_positive_integer(), "must be a positive integer"},
       {"positive int range reason", Messages::reason_positive_int_range(2147483647),
        "must be between 1 and 2147483647"},
+      {"nonnegative int range reason", Messages::reason_nonnegative_int_range(2147483647),
+       "must be between 0 and 2147483647"},
       {"tlb density reason", Messages::reason_tlb_density_invalid(), "must be one of: low, medium, high"},
       {"sweep syntax reason", Messages::reason_sweep_syntax(), "sweep must use key=value1,value2 syntax"},
       {"sweep empty reason", Messages::reason_sweep_empty_value(), "sweep value list cannot contain empty values"},
@@ -315,11 +317,12 @@ TEST(MessagesErrorTest, GpuMessagesHaveExactMethodologyOutput) {
       "  -i, --iterations <count>\n"
       "                        Exact full-buffer pass count. When omitted, each operation\n"
       "                        calibrates toward 150 ms in a 100-250 ms window.\n"
-      "  -r, --count <count>   Number of balanced read/write/copy loops (default: " +
+      "  -r, --count <count>   Number of balanced read/write/copy loops (1-" +
+      std::to_string(Constants::GPU_MAX_LOOP_COUNT) + "; default: " +
       std::to_string(Constants::GPU_DEFAULT_LOOP_COUNT) +
       ").\n"
       "      --seed <uint64>   Reproducible base seed; generated once when omitted.\n"
-      "  -o, --output <target> JSON output target; exact - writes one final schema 1 document\n"
+      "  -o, --output <target> JSON output target; exact - writes one final schema 2 document\n"
       "                        to stdout and routes human output to stderr; exact ./- and\n"
       "                        every other non-empty target are files with atomic checkpoints.\n"
       "                        An empty value disables JSON for this direct command.\n"
@@ -524,7 +527,8 @@ TEST(MessagesFormattingTest, UsageOptions) {
            "--buffer-size",
            "--count",
            "--analyze-tlb",
-           "schema 4",
+           "schema 5",
+           "tlb-analysis-v5-arm64-paired-seeded-audited",
            "exact string seeds",
            "scoped counters",
            "--tlb-density",
@@ -544,10 +548,12 @@ TEST(MessagesFormattingTest, UsageOptions) {
            "--analyze-core2core",
            "acquire/release token-handoff",
            "protocol, coherence, and scheduler effects",
-           "core-to-core schema 2",
+           "core-to-core schema 3",
+           Constants::CORE_TO_CORE_METHODOLOGY_VERSION,
            "target 250 ms",
            "Defaults to 3 loops",
            "--latency-samples",
+           "In --cpu-latency and --analyze-core2core, 0 disables sample windows;",
            "--latency-stride-bytes",
            "--latency-chain-mode",
            "--latency-tlb-locality-kb",
@@ -567,7 +573,7 @@ TEST(MessagesFormattingTest, UsageOptions) {
            "invalid for sweeps",
            "Every other non-empty value is a file",
            "including ./- and names such as -G",
-           "CPU bandwidth, CPU latency, patterns, GPU, and LLM-memory files retain",
+           "CPU bandwidth, CPU latency, patterns, TLB, core-to-core, GPU, and LLM-memory files retain",
            "snapshot every K=max(1,ceil(count/8))",
            "Sweep files checkpoint attempts",
            "Cannot be combined with the matching direct flag. Requires --output <target>.",

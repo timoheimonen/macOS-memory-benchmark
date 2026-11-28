@@ -16,11 +16,8 @@
 #include <vector>
 
 #include "asm/asm_functions.h"
-#include "benchmark/benchmark_tests.h"
 #include "core/config/constants.h"
-#include "core/memory/memory_utils.h"
 #include "core/timing/timer.h"
-#include "test_timer_system_calls.h"
 
 extern "C" uint64_t verify_pattern_callee_saved_registers_asm(
     uintptr_t function_address, uintptr_t arg0, uintptr_t arg1, uintptr_t arg2,
@@ -364,71 +361,14 @@ TEST(StandardKernelIntegrationTest, StandardAndPatternKernelsPreserveCalleeSaved
         verify_pattern_callee_saved_registers_asm(entry.function, args[0], args[1], args[2], args[3], args[4], args[5]),
         1u);
   }
-  ASSERT_EQ(setup_latency_chain(source.data(), 1024, 256, 0, LatencyChainMode::GlobalRandom, 12345), EXIT_SUCCESS);
+  constexpr size_t kChainStride = 256;
+  constexpr size_t kChainNodeCount = 4;
+  for (size_t i = 0; i < kChainNodeCount; ++i) {
+    const size_t next_index = (i + 1) % kChainNodeCount;
+    const uintptr_t next_addr = src + next_index * kChainStride;
+    std::memcpy(source.data() + i * kChainStride, &next_addr, sizeof(next_addr));
+  }
   EXPECT_EQ(verify_pattern_callee_saved_registers_asm(reinterpret_cast<uintptr_t>(memory_latency_chase_asm), src, 16, 0,
                                                       0, 0, 0),
             1u);
-}
-
-namespace {
-
-uint64_t deterministic_executor_timer_tick = 0;
-
-uint64_t deterministic_executor_timer_ticks() {
-  deterministic_executor_timer_tick += 100;
-  return deterministic_executor_timer_tick;
-}
-
-void reset_deterministic_executor_timer_ticks() {
-  deterministic_executor_timer_tick = 0;
-}
-
-using ScopedDeterministicExecutorTimerSystemCalls =
-    test_timer_system_calls::ScopedTimerSystemCalls<
-        deterministic_executor_timer_ticks,
-        reset_deterministic_executor_timer_ticks>;
-
-}  // namespace
-
-TEST(StandardKernelIntegrationTest,
-     LatencySamplingClampsAndContinuesFromPriorTerminalPointer) {
-  const ScopedDeterministicExecutorTimerSystemCalls timer_system_calls;
-  auto timer = HighResTimer::create();
-  ASSERT_TRUE(timer.has_value());
-
-  auto verify_sampling = [&](int requested_samples,
-                             const std::vector<size_t>& expected_access_counts,
-                             const std::vector<double>& expected_samples) {
-    reset_deterministic_executor_timer_ticks();
-    std::array<uintptr_t, 8> nodes{};
-    std::vector<uintptr_t*> observed_starts;
-    std::vector<size_t> observed_access_counts;
-    size_t chase_calls = 0;
-    LatencyMeasurementTestHooks hooks;
-    hooks.chase = [&](uintptr_t* start, size_t access_count) {
-      observed_starts.push_back(start);
-      observed_access_counts.push_back(access_count);
-      ++chase_calls;
-      return &nodes[chase_calls];
-    };
-
-    std::vector<double> samples;
-    const double total_duration_ns = run_latency_test(
-        &nodes[0], 7, *timer, &samples, requested_samples, &hooks);
-
-    std::vector<uintptr_t*> expected_starts;
-    for (size_t index = 0; index < expected_access_counts.size(); ++index) {
-      expected_starts.push_back(&nodes[index]);
-    }
-    EXPECT_DOUBLE_EQ(
-        total_duration_ns,
-        100.0 * static_cast<double>(expected_access_counts.size()));
-    EXPECT_EQ(samples, expected_samples);
-    EXPECT_EQ(observed_starts, expected_starts);
-    EXPECT_EQ(observed_access_counts, expected_access_counts);
-  };
-
-  verify_sampling(3, {3, 2, 2}, {100.0 / 3.0, 50.0, 50.0});
-  verify_sampling(100, {1, 1, 1, 1, 1, 1, 1},
-                  {100.0, 100.0, 100.0, 100.0, 100.0, 100.0, 100.0});
 }

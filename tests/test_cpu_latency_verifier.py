@@ -970,6 +970,76 @@ class CpuLatencyVerifierTests(unittest.TestCase):
             forged_cmp["configuration"]["buffer_size_mb"] = 0
             self.assert_reason(forged_cmp, "configuration-invalid")
 
+    def test_rejected_plan_zero_target_shape_and_half_applied_mutations(self):
+        # A rejected plan schedules no targets wherever planning stopped. The
+        # rows are the document forms the producer writes: the plan identity
+        # and the memory budget record how far planning got.
+        complete = load_fixture()
+        resolved_identity = complete["resolved_plan"]["plan_identity"]
+        for reason, resolved, budget_valid, budget_reason in (
+            # Rejected before the identity and the budget are evaluated.
+            ("measurement-limit-exceeded", False, False, "memory-budget-overflow"),
+            ("work-cap-exceeded", False, False, "memory-budget-overflow"),
+            # Rejected by the budget.
+            ("memory-budget-exceeded", True, False, "memory-budget-exceeded"),
+            # Rejected by the explicit --iterations work cap after the budget was admitted.
+            ("work-cap-exceeded", True, True, "within-memory-budget"),
+        ):
+            with self.subTest(reason=reason, resolved=resolved):
+                doc = self._make_preflight_failed_doc(reason)
+                doc["seeds"]["target_domain_seeds"] = {}
+                if resolved:
+                    doc["resolved_plan"]["plan_identity"] = resolved_identity
+                    doc["memory_budget"] = copy.deepcopy(complete["memory_budget"])
+                    doc["memory_budget"].update(valid=budget_valid, reason_code=budget_reason)
+                self.assertEqual(doc["memory_budget"]["valid"], budget_valid)
+                self.assertEqual(doc["memory_budget"]["reason_code"], budget_reason)
+                verdict = verifier.verify(doc)
+                self.assertTrue(verdict["artifact_consistent"])
+                self.assertFalse(verdict["run_accepted"])
+                self.assertEqual(verdict["reason_code"], "run-not-accepted")
+
+        # A document that keeps any scheduled-target evidence next to a rejected
+        # plan is inconsistent.
+        def keep_measurement_row(doc):
+            doc["measurements"] = complete["measurements"][:1]
+
+        def keep_aggregates(doc):
+            doc["aggregates"]["targets"] = complete["aggregates"]["targets"]
+
+        def keep_targets(doc):
+            doc["resolved_plan"]["targets"] = complete["resolved_plan"]["targets"]
+
+        def keep_resources(doc):
+            doc["resolved_plan"]["resources"] = complete["resolved_plan"]["resources"]
+
+        def keep_calibration(doc):
+            doc["calibration"]["attempts"] = complete["calibration"]["attempts"]
+
+        def keep_planned_order(doc):
+            doc["loop_records"][0]["planned_order"] = complete["loop_records"][0]["planned_order"]
+
+        def keep_planned_count(doc):
+            doc["counters"]["planned_measurements"] = complete["counters"]["planned_measurements"]
+
+        def drop_loop_record(doc):
+            doc["loop_records"].pop()
+
+        for mutate, expected in (
+            (keep_measurement_row, "plan-invalid"),
+            (keep_aggregates, "aggregate-population-mismatch"),
+            (keep_targets, "measurement-count-mismatch"),
+            (keep_resources, "resource-evidence-invalid"),
+            (keep_calibration, "calibration-invalid"),
+            (keep_planned_order, "loop-order-mismatch"),
+            (keep_planned_count, "counter-mismatch"),
+            (drop_loop_record, "loop-count-mismatch"),
+        ):
+            with self.subTest(mutation=mutate.__name__):
+                doc = self._make_preflight_failed_doc("measurement-limit-exceeded")
+                mutate(doc)
+                self.assert_reason(doc, expected)
+
     @staticmethod
     def _make_auto_calibrated_doc(elapsed_by_target=None):
         doc = load_fixture()

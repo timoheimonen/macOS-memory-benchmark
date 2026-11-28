@@ -29,6 +29,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_DIR = REPO_ROOT / "script-examples"
 BANDWIDTH_VERIFIER = SCRIPT_DIR / "verify_cpu_bandwidth_result.py"
 LATENCY_VERIFIER = SCRIPT_DIR / "verify_cpu_latency_result.py"
+CORE_TO_CORE_VERIFIER = SCRIPT_DIR / "verify_core_to_core_result.py"
 LLM_VERIFIER = SCRIPT_DIR / "verify_llm_result.py"
 
 BANDWIDTH_METHODOLOGY = "cpu-bandwidth-v1-arm64-calibrated-seeded-balanced"
@@ -1039,6 +1040,7 @@ class Tier3NegativeAndBudgetTests(E2EAcceptanceTestCase):
             ["-B", "-i", "0"],
             ["-B", "-i", "1000000001"],
             ["-B", "-r", "0"],
+            ["-B", "-r", "100001"],
             ["-B", "-t", "0"],
             ["-B", "--seed", "-1"],
             ["-B", "--seed", "+1"],
@@ -1050,6 +1052,7 @@ class Tier3NegativeAndBudgetTests(E2EAcceptanceTestCase):
             ["-L", "-i", "0"],
             ["-L", "-i", "1000000001"],
             ["-L", "-r", "0"],
+            ["-L", "-r", "100001"],
             ["-L", "--seed", "-1"],
             ["-L", "--seed", "+1"],
             ["-L", "-n", "-1"],
@@ -1144,6 +1147,43 @@ class Tier3NegativeAndBudgetTests(E2EAcceptanceTestCase):
                     self.assertEqual(stdout_doc["status"], "failed")
                     self.assertFalse(stdout_doc["run_accepted"])
                     self.assertFalse(stdout_doc["memory_budget"]["valid"])
+
+    def test_t3_rejected_work_plan_artifact_carries_loop_records_only(self) -> None:
+        # A rejected work plan schedules no targets: its failure artifact keeps one empty record per
+        # requested loop and no measurement rows, so it cannot grow with targets * operations * --count.
+        cases = (
+            # 1 custom target * 3 operations * 33334 loops = 100,002 > 100,000 kCpuBandwidthMaxMeasurements.
+            ("-B", ["-b", "0", "-k", "16", "-t", "1", "-i", "1", "-r", "33334"], self.verify_bandwidth_json),
+            # 2 targets (custom, main_memory) * 50001 loops = 100,002 > 100,000 kCpuLatencyMaxMeasurements.
+            ("-L", ["-b", "1", "-k", "16", "-i", "1", "-n", "0", "-r", "50001"], self.verify_latency_json),
+        )
+        with tempfile.TemporaryDirectory(prefix="e2e_t3_rejected_plan_") as tmp:
+            cwd = Path(tmp)
+            for mode_flag, mode_args, verifier_fn in cases:
+                with self.subTest(mode=mode_flag):
+                    loop_count = int(mode_args[-1])
+                    out_path = cwd / f"rejected_plan_{mode_flag.strip('-')}.json"
+                    proc = self.run_binary([mode_flag, *mode_args, "-o", str(out_path)], cwd=cwd)
+                    self.assert_run_rejected(proc, f"measurement limit {mode_flag}")
+                    self.assertIn("measurement-limit-exceeded", proc.stderr)
+                    doc = self.assert_atomic_json_file(out_path)
+                    self.assertEqual(doc["status"], "failed")
+                    self.assertEqual(doc["reason_code"], "measurement-limit-exceeded")
+                    self.assertFalse(doc["run_accepted"])
+                    self.assertFalse(doc["resolved_plan"]["valid"])
+                    self.assertEqual(doc["resolved_plan"]["targets"], {})
+                    self.assertEqual(doc["measurements"], [])
+                    self.assertEqual(doc["counters"]["planned_loops"], loop_count)
+                    self.assertEqual(doc["counters"]["planned_measurements"], 0)
+                    self.assertEqual(len(doc["loop_records"]), loop_count)
+                    self.assertEqual(doc["loop_records"][0]["planned_order"], [])
+                    verifier_fn(
+                        out_path,
+                        expected_exit=1,
+                        expected_consistent=True,
+                        expected_accepted=False,
+                        require_raw_timing=False,
+                    )
 
 
 # =============================================================================
@@ -1452,7 +1492,10 @@ class Tier4FaultToleranceDeterminismAndRegressionTests(E2EAcceptanceTestCase):
             proc_c = self.run_binary(["-C", "-r", "1", "-n", "1", "-o", str(c_out)], cwd=cwd)
             self.assert_run_succeeded(proc_c, "sibling -C")
             doc_c = self.assert_atomic_json_file(c_out)
-            self.assertEqual(doc_c["configuration"]["mode"], "analyze_core2core")
+            self.assertEqual(doc_c["schema_version"], 3)
+            self.assertEqual(doc_c["mode"], "analyze_core2core")
+            self.assertTrue(doc_c["run_accepted"])
+            self.invoke_verifier(CORE_TO_CORE_VERIFIER, c_out, expected_exit=0)
 
             # -G GPU bandwidth smoke (accept complete or unsupported if Metal unavailable)
             g_out = cwd / "gpu.json"
@@ -1508,7 +1551,9 @@ class Tier4FaultToleranceDeterminismAndRegressionTests(E2EAcceptanceTestCase):
             proc_t = self.run_binary(["-T", "-D", "low", "--seed", "42", "-o", str(t_out)], cwd=cwd, timeout=TLB_SMOKE_TIMEOUT_SEC)
             self.assert_run_succeeded(proc_t, "sibling -T")
             doc_t = self.assert_atomic_json_file(t_out)
-            self.assertEqual(doc_t["configuration"]["mode"], "analyze_tlb")
+            self.assertEqual(doc_t["schema_version"], 5)
+            self.assertEqual(doc_t["mode"], "analyze_tlb")
+            self.assertTrue(doc_t["run_accepted"])
 
     @staticmethod
     def _strip_cpu_raw(node: object) -> None:

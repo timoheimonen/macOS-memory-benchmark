@@ -28,7 +28,7 @@ The current contract is identified by:
 | Timing boundary | Synchronized worker start gate to last-worker `dsb ish` + `HighResTimer::stop()` (`dsb ish; isb` + `mach_absolute_time()`) | `src/pattern_benchmark/patterns_executor.cpp`, `src/core/timing/timer.cpp` |
 | Write/Copy post-validation | Parallel cold 100% touched-byte check + 100% untouched-sentinel check (when `has_untouched_dst_bytes == true`) | `src/pattern_benchmark/patterns_oracle.cpp`, `src/pattern_benchmark/patterns_executor.cpp` |
 | Calibration policy | Excluded auto-calibration toward `0.150 s` (`[0.100 s, 0.250 s]`), max `2` corrections, `8 MiB` min pilot | `src/core/config/constants.h`, `src/pattern_benchmark/patterns_runner.cpp` |
-| Sweep envelope schema | `1` (`mode: "sweep"`, `base_mode: "patterns"`, `sweep_schema_version: 1`) | `src/pattern_benchmark/patterns_sweep_runner.cpp`, `src/benchmark/sweep_runner.cpp` |
+| Sweep envelope schema | `1` (`mode: "sweep"`, `base_mode: "patterns"`, `sweep_schema_version: 1`) | `src/pattern_benchmark/patterns_sweep_runner.cpp`, `src/core/sweep/sweep_runner.cpp` |
 
 A cross-run comparison requires matched `methodology_version`, complete `component_identities`, frozen `plan_identity` and per-pattern worker plans, base seed and explicit-vs-auto work policy, software version, hardware, thermal/power state, and output transport cadence (`comparability_requires`).
 
@@ -60,7 +60,7 @@ The standalone primary mode is `-P` / `--patterns`, mutually exclusive with the 
 -b, --buffer-size <MB>        Buffer size in MB (1-9007199254740991, default: 512)
 -t, --threads <n>             Requested worker thread count (default: logical cores)
 -i, --iterations <n>          Fixed pass count per operation (1-1000000000; default: auto-calibrate)
--r, --count <n>               Number of benchmark loops (default: 3)
+-r, --count <n>               Number of benchmark loops (1-100000; default: 3)
     --seed <uint64>           Explicit 64-bit base seed (0 allowed)
 -u, --non-cacheable           Best-effort madvise(MADV_RANDOM) allocation hint
 -o, --output <target>         Write schema-1 JSON to file, or '-' for stdout JSON
@@ -76,7 +76,7 @@ The standalone primary mode is `-P` / `--patterns`, mutually exclusive with the 
    - `-b, --buffer-size`: `1 .. 9007199254740991` (`1 .. 2^53 - 1`), default `512` MiB. **`0` is explicitly rejected.**
    - `-t, --threads`: `1 .. 4294967295` (`1 .. UINT32_MAX`), default `available_workers` (detected logical CPU cores). Explicit values above detected cores are preserved in `configuration.requested_workers` and clamped per pattern in `resolved_plan.patterns.<kind>.effective_workers` (never globally truncated during CLI validation).
    - `-i, --iterations`: `1 .. 1000000000` (`1 .. 10^9`, `kPatternMaxPasses`), default omitted (automatic calibration).
-   - `-r, --count`: `1 .. 9007199254740991` (`1 .. 2^53 - 1`), default `3`.
+   - `-r, --count`: `1 .. 100000` (`kPatternMaxMeasurements`; every loop owns at least one measurement), default `3`.
    - `--seed`: `0 .. 18446744073709551615` (`0 .. UINT64_MAX`), default omitted (generates one nonzero 64-bit seed once per command via `SeedUtils::generate_seed()`).
    - `-X, --sweep-max-runs`: `1 .. 9007199254740991` (`1 .. 2^53 - 1`), default `256`.
 3. **Primary-mode conflict detection**: `select_primary_benchmark_mode` (`src/core/config/mode_selector.cpp`) pre-scans all seven primary mode flags while skipping one opaque value token for every known space-separated value-taking option (so `-o -G` or `--output -G` does not trigger a false conflict). Combining `-P` / `--patterns` with any sibling primary mode returns `PrimaryBenchmarkMode::Conflict` and exits `1`.
@@ -180,8 +180,8 @@ Every interior cut `boundaries[rank]` (`rank > 0` when `aligned_lo <= aligned_hi
 |---|---|---|
 | `kPatternMaxPasses` | `1,000,000,000` (`10^9`) | CLI `--iterations`, `build_patterns_operation_plan`, verifier |
 | `kPatternMaxExactPayloadBytes` | `68,719,476,736` (`64 GiB`) per operation task | `build_patterns_operation_plan`, calibration cap, verifier |
-| `kPatternMaxMeasurements` | `100,000` (`loop_count * active_patterns.size() * 3`) | `build_patterns_work_plan`, verifier |
-| `LLM_JSON_MAX_SAFE_INTEGER` | `9,007,199,254,740,991` (`2^53 - 1`) | Numeric CLI options, sweep counts |
+| `kPatternMaxMeasurements` | `100,000` (`loop_count * active_patterns.size() * 3`) | CLI `--count` upper bound, `build_patterns_work_plan`, verifier |
+| `LLM_JSON_MAX_SAFE_INTEGER` | `9,007,199,254,740,991` (`2^53 - 1`) | CLI `--buffer-size`, `buffer-size` sweep values, `--sweep-max-runs` |
 | Verifier `operation_plans` cap | `4,096` entries | `verify_patterns_result.py` |
 | Verifier random-index cap | `1,000,000` (`--max-random-indices` default) | `verify_patterns_result.py` |
 | Verifier shared input/DOM/work limits | `64 MiB` UTF-8 JSON, depth `64`, `1,000,000` nodes, `1,000,000` oracle work steps | `cpu_verify_common.py`, `verify_patterns_result.py` |
@@ -489,7 +489,7 @@ quality_warnings
 
 - **Unavailable work-plan normalization (`!work_plan.valid`)**: When `build_patterns_work_plan` fails preflight (e.g., `memory-budget-exceeded`), `resolved_plan_json` normalizes all 7 `resolved_plan.patterns.<kind>` entries to `enabled: false`, `status: "unavailable"`, `reason_code: work_plan.reason_code`, `plan_identity: "patterns-work-plan-v1|invalid"`, and `operation_plans: []` so unavailable entries never masquerade as `active` or `buffer-too-small-for-stride-transition`.
 - **Integer encoding & `build_manifest` v1**: Bounded counts (`loop_count`, `passes`, `plan_ref`, `measurement_id`, `effective_workers`, `timebase_numer`, `timebase_denom`) are JSON integers `<= 2^53 - 1`; 64-bit byte counts, seeds, checksum states, Mach ticks, `planned_passes`, `completed_passes`, and payload totals are canonical unsigned decimal strings. `build_manifest` v1 records `git_commit`, `git_dirty`, `compiler`, `compile_flags`, `link_flags`, `target_arch`, `sdk`, `min_os`, and `binary_sha256` (`status`: `"available"`, `"partial"`, or `"unavailable"`).
-- **Schema-1 Sweep Envelope**: `--sweep` (`buffer-size`, `threads`) emits `configuration.mode == "sweep"`, `configuration.base_mode == "patterns"`, `configuration.sweep_schema_version == 1`, `configuration.sweep_parameters`, `planned_runs`, `attempted_runs`, `completed_runs`, `status`, `status_reason`, `conclusions_valid`, `execution_time_sec`, `timestamp`, `version`, and `runs[]` (each embedding a full schema-1 artifact with `configuration.output_file == ""` or `null` if aborted in preflight/preparation). `classify_pattern_completion()` in `src/benchmark/sweep_runner.cpp` requires `schema_version == 1`, `mode == "patterns"`, `status == "complete"`, `results_complete == true`, `run_accepted == true`, non-empty `measurements[]`, and all measurements `status == "measured"`. The first incomplete nested run stops further sweep runs.
+- **Schema-1 Sweep Envelope**: `--sweep` (`buffer-size`, `threads`) emits `configuration.mode == "sweep"`, `configuration.base_mode == "patterns"`, `configuration.sweep_schema_version == 1`, `configuration.sweep_parameters`, `planned_runs`, `attempted_runs`, `completed_runs`, `status`, `status_reason`, `conclusions_valid`, `execution_time_sec`, `timestamp`, `version`, and `runs[]` (each embedding a full schema-1 artifact with `configuration.output_file == ""` or `null` if aborted in preflight/preparation). `classify_pattern_completion()` in `src/core/sweep/sweep_runner.cpp` requires `schema_version == 1`, `mode == "patterns"`, `status == "complete"`, `results_complete == true`, `run_accepted == true`, non-empty `measurements[]`, and all measurements `status == "measured"`. The first incomplete nested run stops further sweep runs.
 
 ## 11. Independent Python artifact verifier and mutation testing
 

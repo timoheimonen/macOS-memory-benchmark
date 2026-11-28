@@ -23,13 +23,13 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cstdint>
 #include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "core/config/cli_parser.h"
-#include "core/config/config.h"
 #include "output/console/messages/messages_api.h"
 
 namespace {
@@ -391,4 +391,65 @@ TEST(CliParserTest, StrictDecimalErrorReasonsMatchCentralizedMessages) {
                Messages::reason_unsigned_integer_invalid().c_str());
   EXPECT_STREQ(strict_unsigned_decimal_error_reason(StrictIntegerParseStatus::OutOfRange),
                Messages::reason_unsigned_integer_out_of_range().c_str());
+}
+
+TEST(CliParserTest, ParsesStrictSignedDecimalAcrossBoundariesAndRejectsMalformedTokens) {
+  long long out_value = 99;
+
+  EXPECT_EQ(parse_strict_signed_decimal("0", out_value), StrictIntegerParseStatus::Success);
+  EXPECT_EQ(out_value, 0LL);
+
+  out_value = 99;
+  EXPECT_EQ(parse_strict_signed_decimal("-0", out_value), StrictIntegerParseStatus::Success);
+  EXPECT_EQ(out_value, 0LL);
+
+  EXPECT_EQ(parse_strict_signed_decimal("42", out_value), StrictIntegerParseStatus::Success);
+  EXPECT_EQ(out_value, 42LL);
+
+  EXPECT_EQ(parse_strict_signed_decimal("-42", out_value), StrictIntegerParseStatus::Success);
+  EXPECT_EQ(out_value, -42LL);
+
+  EXPECT_EQ(parse_strict_signed_decimal("9223372036854775807", out_value),
+            StrictIntegerParseStatus::Success);
+  EXPECT_EQ(out_value, std::numeric_limits<long long>::max());
+
+  EXPECT_EQ(parse_strict_signed_decimal("-9223372036854775808", out_value),
+            StrictIntegerParseStatus::Success);
+  EXPECT_EQ(out_value, std::numeric_limits<long long>::min());
+
+  EXPECT_EQ(parse_strict_signed_decimal("9223372036854775808", out_value),
+            StrictIntegerParseStatus::OutOfRange);
+  EXPECT_EQ(parse_strict_signed_decimal("-9223372036854775809", out_value),
+            StrictIntegerParseStatus::OutOfRange);
+
+  for (const std::string& invalid : {"", "-", "+", "+1", " 1", "1 ", "1x", "-1x", "abc"}) {
+    SCOPED_TRACE(invalid);
+    EXPECT_EQ(parse_strict_signed_decimal(invalid, out_value), StrictIntegerParseStatus::Invalid);
+  }
+}
+
+TEST(CliParserTest, ParsesStrictUnsignedDecimalAcrossBoundariesAndRejectsMalformedTokens) {
+  uint64_t out_value = 99;
+
+  EXPECT_EQ(parse_strict_unsigned_decimal("0", out_value), StrictIntegerParseStatus::Success);
+  EXPECT_EQ(out_value, 0ULL);
+
+  EXPECT_EQ(parse_strict_unsigned_decimal("42", out_value), StrictIntegerParseStatus::Success);
+  EXPECT_EQ(out_value, 42ULL);
+
+  EXPECT_EQ(parse_strict_unsigned_decimal("9223372036854775807", out_value),
+            StrictIntegerParseStatus::Success);
+  EXPECT_EQ(out_value, static_cast<uint64_t>(std::numeric_limits<long long>::max()));
+
+  EXPECT_EQ(parse_strict_unsigned_decimal("18446744073709551615", out_value),
+            StrictIntegerParseStatus::Success);
+  EXPECT_EQ(out_value, std::numeric_limits<uint64_t>::max());
+
+  EXPECT_EQ(parse_strict_unsigned_decimal("18446744073709551616", out_value),
+            StrictIntegerParseStatus::OutOfRange);
+
+  for (const std::string& invalid : {"", "-", "-0", "-1", "+", "+1", " 1", "1 ", "1x", "abc"}) {
+    SCOPED_TRACE(invalid);
+    EXPECT_EQ(parse_strict_unsigned_decimal(invalid, out_value), StrictIntegerParseStatus::Invalid);
+  }
 }

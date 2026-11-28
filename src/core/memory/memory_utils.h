@@ -16,19 +16,13 @@
 
 /**
  * @file memory_utils.h
- * @brief Memory utility functions for latency pointer-chain construction
- *
- * This file provides utility functions for pointer-chasing latency chains:
- * - LatencyChainMode conversion, parsing, and resolution helpers
- * - Deterministic test hooks for latency-chain generation unit tests
- * - Pointer-chasing latency chain setup (unseeded and seeded overloads)
+ * @brief Memory utility helpers for LatencyChainMode conversion, parsing, and resolution
  */
 
 #ifndef MEMORY_UTILS_H
 #define MEMORY_UTILS_H
 
 #include <cstddef>  // size_t
-#include <cstdint>  // uint64_t
 #include <string>
 
 /**
@@ -63,37 +57,5 @@ LatencyChainMode resolve_latency_chain_mode(LatencyChainMode mode, size_t tlb_lo
  * @brief Whether a chain mode requires a non-zero locality window.
  */
 bool latency_chain_mode_uses_locality(LatencyChainMode mode);
-
-/** Deterministic random input used only by memory utility unit tests. */
-struct MemoryUtilsTestHooks {
-  uint64_t generated_seed = 0;
-};
-
-void set_memory_utils_test_hooks(const MemoryUtilsTestHooks* hooks);
-
-// --- Memory Utility Functions ---
-/**
- * @brief Prepare buffer for latency test by setting up pointer-chasing chain
- * @param buffer Pointer to the buffer to initialize
- * @param buffer_size Size of the buffer in bytes
- * @param stride Stride size in bytes between linked pointers
- * @param tlb_locality_bytes Optional TLB-locality window in bytes (0 = global random chain)
- * @param mode Pointer-chain construction policy
- * @return EXIT_SUCCESS on success, EXIT_FAILURE on error
- *
- * Creates a linked list structure in memory where each pointer points to the
- * next location, enabling pointer-chasing latency measurements.
- */
-int setup_latency_chain(void* buffer, size_t buffer_size, size_t stride,
-                        size_t tlb_locality_bytes = 0,
-                        LatencyChainMode mode = LatencyChainMode::Auto);
-
-/**
- * @brief Seeded overload of setup_latency_chain for reproducible analysis runs.
- */
-int setup_latency_chain(void* buffer, size_t buffer_size, size_t stride,
-                        size_t tlb_locality_bytes,
-                        LatencyChainMode mode,
-                        uint64_t deterministic_seed);
 
 #endif // MEMORY_UTILS_H

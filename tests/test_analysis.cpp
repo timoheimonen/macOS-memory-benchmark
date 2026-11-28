@@ -20,14 +20,16 @@
 #include <cmath>
 #include <cstdlib>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
-#include "benchmark/tlb_analysis.h"
-#include "core/config/config.h"
 #include "core/config/constants.h"
 #include "core/config/version.h"
+#include "core/timing/timer.h"
 #include "output/console/messages/messages_api.h"
+#include "tlb_analysis/tlb_analysis.h"
+#include "tlb_analysis/tlb_executor.h"
 
 namespace {
 
@@ -95,7 +97,7 @@ TlbScheduleExecutionResult make_pass_result(TlbMeasurementPass pass, const std::
 }
 
 int run_tlb_analysis_collect_silently(
-    const BenchmarkConfig& config,
+    const TlbAnalysisConfig& config,
     const TlbStopRequested& stop_requested,
     const TlbAnalysisExecutionSeam& seam,
     nlohmann::ordered_json& result_json) {
@@ -137,15 +139,15 @@ TEST(AnalysisTest, CoordinatorCollectReportsStopCompletePartialInterruptedAndErr
        TlbAnalysisCoordinatorStatus::Partial, "partial", 1, false, 1},
       {"interrupted", false, TlbScheduleExecutionStatus::Interrupted, 4, 0, EXIT_SUCCESS,
        TlbAnalysisCoordinatorStatus::Interrupted, "interrupted", 0, false, 1},
-      {"error", false, TlbScheduleExecutionStatus::Error, 5, 1, EXIT_FAILURE, TlbAnalysisCoordinatorStatus::Error,
-       "error", 0, false, 1},
+      {"error", false, TlbScheduleExecutionStatus::Error, 5, 1, EXIT_FAILURE, TlbAnalysisCoordinatorStatus::Failed,
+       "failed", 0, false, 1},
       {"complete", false, TlbScheduleExecutionStatus::Complete, 15, 7, EXIT_SUCCESS,
        TlbAnalysisCoordinatorStatus::Complete, "complete", 1, true, 1},
   };
 
   for (const CoordinatorCase& test_case : cases) {
     SCOPED_TRACE(test_case.name);
-    BenchmarkConfig config;
+    TlbAnalysisConfig config;
     config.tlb_sweep_density = TlbSweepDensity::Low;
     TlbAnalysisExecutionSeam seam = make_tlb_execution_seam();
     bool observed = false;
@@ -195,9 +197,14 @@ TEST(AnalysisTest, CoordinatorCollectReportsStopCompletePartialInterruptedAndErr
       EXPECT_TRUE(summary.pass_summaries[0].complete);
     }
     ASSERT_FALSE(result_json.empty());
-    EXPECT_EQ(result_json["tlb_analysis"]["status"], test_case.expected_status_text);
-    EXPECT_EQ(result_json["tlb_analysis"]["conclusions_valid"], test_case.expected_conclusions_valid);
-    EXPECT_FALSE(result_json["tlb_analysis"].contains("status_reason"));
+    EXPECT_EQ(result_json["schema_version"], 5);
+    EXPECT_EQ(result_json["mode"], Constants::TLB_ANALYSIS_JSON_MODE_NAME);
+    EXPECT_EQ(result_json["methodology_version"], kTlbMethodologyVersion);
+    EXPECT_EQ(result_json["status"], test_case.expected_status_text);
+    EXPECT_EQ(result_json["run_accepted"], test_case.expected_conclusions_valid);
+    EXPECT_EQ(result_json["conclusions_valid"], test_case.expected_conclusions_valid);
+    EXPECT_FALSE(result_json.contains("status_reason"));
+    EXPECT_FALSE(result_json.contains("tlb_analysis"));
   }
 }
 
@@ -533,4 +540,126 @@ TEST(AnalysisTest, DetectBoundaryIqrDistinguishesNoisyAndClearSteps) {
   ASSERT_TRUE(clear_boundary.detected);
   EXPECT_EQ(clear_boundary.boundary_index, 7u);
   EXPECT_TRUE(clear_boundary.persistent_jump);
+}
+
+TEST(AnalysisTest, CollectPreservesBufferLockAfterReleaseAndOrdersFailedRecordChronologically) {
+  struct ScopedHooksAndTimer {
+    explicit ScopedHooksAndTimer(const TlbTestHooks& hooks) : ticks(1000ULL) {
+      active_ticks() = &ticks;
+      TimerSystemCalls calls;
+      calls.absolute_time = []() -> uint64_t {
+        uint64_t& t = *active_ticks();
+        const uint64_t cur = t;
+        t += 50000ULL;
+        return cur;
+      };
+      calls.timebase_info = [](mach_timebase_info_t info) -> kern_return_t {
+        if (info == nullptr) {
+          return KERN_INVALID_ARGUMENT;
+        }
+        info->numer = 1;
+        info->denom = 1;
+        return KERN_SUCCESS;
+      };
+      set_timer_system_calls_for_testing(calls);
+      set_tlb_test_hooks(&hooks);
+    }
+    ~ScopedHooksAndTimer() {
+      set_tlb_test_hooks(nullptr);
+      reset_timer_system_calls_for_testing();
+      active_ticks() = nullptr;
+    }
+    static uint64_t*& active_ticks() {
+      static uint64_t* ptr = nullptr;
+      return ptr;
+    }
+    uint64_t ticks;
+  };
+
+  auto follow_chain = [](uintptr_t* head, size_t count) {
+    uintptr_t* cur = head;
+    for (size_t i = 0; i < count; ++i) {
+      cur = reinterpret_cast<uintptr_t*>(*cur);
+    }
+    return cur;
+  };
+
+  auto run_with_mlock_mode = [&](bool force_mlock_fail) {
+    size_t chase_calls = 0;
+    TlbExecutorTestControl exec_ctrl;
+    exec_ctrl.force_mlock_fail = force_mlock_fail;
+    exec_ctrl.mlock_override = [](void*, size_t) { return true; };
+    exec_ctrl.mprotect_override = [](void*, size_t, int) { return true; };
+    exec_ctrl.chase_override = [&](uintptr_t* head, size_t count) -> uintptr_t* {
+      ++chase_calls;
+      // Task 0 needs 4 chases (Spread pilot+main, Packed pilot+main). Fail Task 1 pilot (call 5).
+      if (chase_calls <= 4) {
+        return follow_chain(head, count);
+      }
+      return head + 1;
+    };
+
+    TlbTestHooks hooks;
+    hooks.use_system_info = true;
+    hooks.cpu_name = "Apple M4";
+    hooks.macos_version = "15.4";
+    hooks.performance_cores = 4;
+    hooks.efficiency_cores = 6;
+    hooks.total_logical_cores = 10;
+    hooks.l1_cache_size = 131072;
+    hooks.l2_cache_size = 4ULL * 1024ULL * 1024ULL;
+    hooks.page_size_bytes = 16384;
+    hooks.available_memory_mb = 2048;
+    hooks.use_memory_override = true;
+    hooks.executor_test_control = &exec_ctrl;
+
+    ScopedHooksAndTimer scope(hooks);
+    TlbAnalysisConfig config;
+    config.tlb_sweep_density = TlbSweepDensity::Low;
+    config.tlb_seed = 42ULL;
+    config.user_specified_tlb_seed = true;
+    config.perf_cores = 4;
+    config.eff_cores = 6;
+    config.logical_cores = 10;
+    config.macos_version = "15.4";
+
+    nlohmann::ordered_json result_json;
+    std::string failure_reason;
+    testing::internal::CaptureStdout();
+    testing::internal::CaptureStderr();
+    const int rc = run_tlb_analysis_collect(config, result_json, &failure_reason);
+    (void)testing::internal::GetCapturedStdout();
+    (void)testing::internal::GetCapturedStderr();
+    return std::make_tuple(rc, result_json, failure_reason);
+  };
+
+  {
+    const auto [rc, result_json, failure_reason] = run_with_mlock_mode(false);
+    EXPECT_EQ(rc, EXIT_FAILURE);
+    EXPECT_EQ(failure_reason, "pilot-end-pointer-mismatch");
+    EXPECT_EQ(result_json["status"], "failed");
+    EXPECT_EQ(result_json["reason_code"], "pilot-end-pointer-mismatch");
+    EXPECT_FALSE(result_json["run_accepted"]);
+    EXPECT_TRUE(result_json["buffer_lock"]["locked"]);
+    EXPECT_EQ(result_json["buffer_lock"]["errno"], 0);
+    EXPECT_EQ(result_json["buffer_lock"]["error"], "");
+    EXPECT_TRUE(result_json["quality_warnings"].empty());
+    ASSERT_EQ(result_json["measurement_records"].size(), 2u);
+    EXPECT_EQ(result_json["measurement_records"][0]["status"], "measured");
+    EXPECT_EQ(result_json["measurement_records"][0]["order_index"], 0);
+    EXPECT_EQ(result_json["measurement_records"][1]["status"], "invalid");
+    EXPECT_EQ(result_json["measurement_records"][1]["order_index"], 1);
+    EXPECT_EQ(result_json["measurement_records"][1]["reason_code"], "pilot-end-pointer-mismatch");
+  }
+
+  {
+    const auto [rc, result_json, failure_reason] = run_with_mlock_mode(true);
+    EXPECT_EQ(rc, EXIT_FAILURE);
+    EXPECT_EQ(failure_reason, "pilot-end-pointer-mismatch");
+    EXPECT_FALSE(result_json["buffer_lock"]["locked"]);
+    EXPECT_NE(result_json["buffer_lock"]["errno"], 0);
+    EXPECT_FALSE(result_json["buffer_lock"]["error"].get<std::string>().empty());
+    ASSERT_EQ(result_json["quality_warnings"].size(), 1u);
+    EXPECT_EQ(result_json["quality_warnings"][0], "mlock-failed");
+  }
 }

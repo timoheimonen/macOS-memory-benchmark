@@ -67,6 +67,7 @@ const std::string& reason_unsigned_integer_invalid();
 const std::string& reason_unsigned_integer_out_of_range();
 const std::string& reason_positive_integer();
 std::string reason_positive_int_range(long long max_val);
+std::string reason_nonnegative_int_range(long long max_val);
 const std::string& reason_tlb_density_invalid();
 const std::string& reason_sweep_syntax();
 const std::string& reason_sweep_empty_value();
@@ -119,12 +120,7 @@ std::string error_command_execution_exception(const std::string& command_name,
 std::string error_file_permission_denied(const std::string& file_path);
 std::string error_file_directory_creation_failed(const std::string& dir_path, const std::string& error_details);
 std::string error_buffer_size_zero(const std::string& buffer_name);
-const std::string& error_buffer_pointer_null_latency_chain();
-const std::string& error_stride_zero_latency_chain();
 std::string error_buffer_stride_invalid_latency_chain(size_t num_pointers, size_t buffer_size, size_t stride);
-const std::string& error_buffer_too_small_for_pointers();
-std::string error_offset_exceeds_bounds(size_t offset, size_t max_offset);
-std::string error_next_pointer_offset_exceeds_bounds(size_t offset, size_t max_offset);
 std::string error_mutually_exclusive_modes(const std::string& mode1, const std::string& mode2);
 const std::string& error_gpu_bandwidth_must_be_used_alone();
 std::string error_gpu_buffer_size_below_minimum(unsigned long requested_mb,
@@ -134,7 +130,6 @@ std::string error_gpu_iterations_exceed_limit(size_t requested,
 std::string error_gpu_run_failed(const std::string& reason_code);
 const std::string& gpu_reason_positive_integer();
 const std::string& gpu_reason_nonnegative_unsigned_long();
-const std::string& gpu_reason_loop_count_out_of_range();
 const std::string& error_llm_memory_must_be_used_alone();
 std::string error_llm_memory_missing_required_option(
     const std::string& option);

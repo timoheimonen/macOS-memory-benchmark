@@ -171,7 +171,7 @@ OrderedJson resolved_plan_json(const CpuBandwidthWorkPlan& work_plan,
 
   OrderedJson targets_json = OrderedJson::object();
   OrderedJson resources_json = OrderedJson::object();
-  for (CpuBandwidthTarget target : work_plan.active_targets) {
+  for (CpuBandwidthTarget target : work_plan.scheduled_targets()) {
     const size_t t_idx = cpu_bandwidth_target_index(target);
     const CpuBandwidthTargetPlan& tplan = work_plan.targets[t_idx];
     OrderedJson spans_json = OrderedJson::array();
@@ -226,7 +226,7 @@ OrderedJson resolved_plan_json(const CpuBandwidthWorkPlan& work_plan,
   }
 
   OrderedJson frozen_refs = OrderedJson::object();
-  for (CpuBandwidthTarget target : work_plan.active_targets) {
+  for (CpuBandwidthTarget target : work_plan.scheduled_targets()) {
     const size_t t_idx = cpu_bandwidth_target_index(target);
     OrderedJson t_refs = OrderedJson::object();
     for (size_t op_i = 0; op_i < kCpuBandwidthOperationCount; ++op_i) {
@@ -296,7 +296,7 @@ OrderedJson compact_checksum_json(CpuBandwidthOperation op,
 OrderedJson calibration_json(const CpuBandwidthWorkPlan& work_plan,
                              const CpuBandwidthResult& result) {
   OrderedJson attempts_by_target = OrderedJson::object();
-  for (CpuBandwidthTarget target : work_plan.active_targets) {
+  for (CpuBandwidthTarget target : work_plan.scheduled_targets()) {
     const size_t t_idx = cpu_bandwidth_target_index(target);
     OrderedJson per_op = OrderedJson::object();
     for (size_t op_i = 0; op_i < kCpuBandwidthOperationCount; ++op_i) {
@@ -475,7 +475,7 @@ OrderedJson statistics_json(const DescriptiveStatistics& stats, bool available) 
 OrderedJson aggregates_json(const CpuBandwidthWorkPlan& work_plan,
                             const CpuBandwidthResult& result) {
   OrderedJson targets_json = OrderedJson::object();
-  for (CpuBandwidthTarget target : work_plan.active_targets) {
+  for (CpuBandwidthTarget target : work_plan.scheduled_targets()) {
     const size_t t_idx = cpu_bandwidth_target_index(target);
     OrderedJson per_op = OrderedJson::object();
     for (size_t op_i = 0; op_i < kCpuBandwidthOperationCount; ++op_i) {
@@ -523,7 +523,7 @@ OrderedJson interpretation_json(const CpuBandwidthConfig& config) {
 OrderedJson seeds_json(const CpuBandwidthConfig& config,
                        const CpuBandwidthWorkPlan& work_plan) {
   OrderedJson domain_seeds = OrderedJson::object();
-  for (CpuBandwidthTarget target : work_plan.active_targets) {
+  for (CpuBandwidthTarget target : work_plan.scheduled_targets()) {
     const size_t t_idx = cpu_bandwidth_target_index(target);
     domain_seeds[cpu_bandwidth_target_to_string(target)] =
         decimal_string(work_plan.targets[t_idx].src_seed);
@@ -673,7 +673,7 @@ std::vector<std::string> collect_cpu_bandwidth_quality_warning_tokens(
     append_unique_warning(warnings, "worker-qos-not-applied");
   }
   if (config.non_cacheable) {
-    for (CpuBandwidthTarget target : work_plan.active_targets) {
+    for (CpuBandwidthTarget target : work_plan.scheduled_targets()) {
       const auto& tbuf = resources.targets[cpu_bandwidth_target_index(target)];
       if (tbuf.active && (!tbuf.src.madvise_applied || !tbuf.dst.madvise_applied)) {
         append_unique_warning(warnings, "madvise-random-not-applied");
@@ -693,7 +693,7 @@ std::vector<std::string> collect_cpu_bandwidth_quality_warning_tokens(
       }
     }
   }
-  for (CpuBandwidthTarget target : work_plan.active_targets) {
+  for (CpuBandwidthTarget target : work_plan.scheduled_targets()) {
     const size_t t_idx = cpu_bandwidth_target_index(target);
     for (size_t op_i = 0; op_i < kCpuBandwidthOperationCount; ++op_i) {
       const auto& agg = result.aggregates[t_idx][op_i];

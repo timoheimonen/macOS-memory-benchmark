@@ -62,7 +62,8 @@ void print_cpu_latency_help(const char* prog_name, std::ostream& os) {
      << Constants::MIN_CACHE_SIZE_KB << "-" << Constants::MAX_CACHE_SIZE_KB
      << ", 0 to omit caches)\n"
      << "  -i, --iterations <n>                Fixed complete chain cycles (1-1000000000; default: auto-calibrate)\n"
-     << "  -r, --count <n>                     Number of benchmark loops (default: 3)\n"
+     << "  -r, --count <n>                     Number of benchmark loops (1-"
+     << kCpuLatencyMaxMeasurements << "; default: 3)\n"
      << "  -n, --latency-samples <n>           Sample windows per measurement (default: "
      << Constants::DEFAULT_LATENCY_SAMPLE_COUNT << ", 0 to disable)\n"
      << "  -s, --latency-stride-bytes <B>      Pointer stride in bytes, 8-byte aligned (default: "

@@ -41,6 +41,7 @@ This manual focuses on practical usage and interpretation. For implementation de
 - [CPU_BANDWIDTH_WHITEPAPER.md](CPU_BANDWIDTH_WHITEPAPER.md)
 - [LATENCY_WHITEPAPER.md](LATENCY_WHITEPAPER.md)
 - [PATTERNS_WHITEPAPER.md](PATTERNS_WHITEPAPER.md)
+- [TLB_ANALYSIS_WHITEPAPER.md](TLB_ANALYSIS_WHITEPAPER.md)
 - [CORE_TO_CORE_WHITEPAPER.md](CORE_TO_CORE_WHITEPAPER.md)
 - [GPU_BANDWIDTH_WHITEPAPER.md](GPU_BANDWIDTH_WHITEPAPER.md)
 - [LLM_MEMORY_PROFILE_WHITEPAPER.md](LLM_MEMORY_PROFILE_WHITEPAPER.md)
@@ -92,9 +93,12 @@ make test                  # deterministic unit suite
 make test-script-examples  # current script-example JSON entry paths
 make test-patterns-verifier # independent patterns artifact & mutation tests
 make test-cpu-verifiers    # independent CPU bandwidth, CPU latency & patterns verifier tests
+make test-tlb-verifier     # independent TLB schema-5 artifact & mutation tests
+make test-core2core-verifier # independent core-to-core schema-3 artifact & mutation tests
+make test-gpu-verifier     # independent GPU schema-2 artifact & mutation tests
 make test-llm-verifier     # independent LLM artifact contract and mutation tests
 make test-integration      # real Apple Silicon/CLI workflows
-make test-all              # all GTest cases, then script-example, LLM verifier, and CPU verifier tests
+make test-all              # all GTest cases, then script-example, LLM verifier, CPU verifier, TLB verifier, core-to-core verifier, and GPU verifier tests
 make coverage-unit        # isolated LLVM report under /tmp
 make coverage-all
 ```
@@ -104,7 +108,7 @@ production C++ and Objective-C++ only and excludes tests, GoogleTest, the bundle
 assembly. The macOS 26.0 build links the system Metal and Foundation frameworks. GPU kernels are embedded MSL 2.3
 source compiled at runtime; the optional offline Metal Toolchain is not required.
 
-`make test-all` requires Python 3 for its script-example, LLM verifier, and CPU verifier tests. It does not require `jq`.
+`make test-all` requires Python 3 for its script-example, LLM verifier, CPU verifier, TLB verifier, core-to-core verifier, and GPU verifier tests. It does not require `jq`.
 
 ### First run
 
@@ -530,9 +534,16 @@ leading, middle, and trailing items.
   (balancing both when `count % num_targets == 0` and `count % 3 == 0`). In `--patterns`, 2-axis cyclic Latin-square
   scheduling rotates active patterns (`loop % active_patterns.size()`) and operations (`loop % 3`). In `--cpu-latency`,
   cyclic scheduling rotates active targets (`target_order_balance_complete` when `count % num_targets == 0`)
-- Positive integer: up to `2^53 - 1` (`9,007,199,254,740,991`) in `--cpu-bandwidth`, `--cpu-latency`, and `--patterns`,
-  `INT_MAX` (`2,147,483,647`) for core-to-core and GPU modes, and `floor((2^53 - 1) / 3)` (`3,002,399,751,580,330`)
-  for `--llm-memory`
+- Positive integer: up to `100000` in `--cpu-bandwidth`, `--cpu-latency`, and `--patterns` (the per-run measurement
+  limit; every loop owns at least one measurement, so a larger loop count could never be planned), up to `33333` in
+  `--gpu-bandwidth` (three measurements per loop under the 100,000-measurement guardrail), `INT_MAX`
+  (`2,147,483,647`) for core-to-core mode, and `floor((2^53 - 1) / 3)` (`3,002,399,751,580,330`) for `--llm-memory`.
+  Outside `--llm-memory`, a larger value is rejected by the parser with
+  `Invalid value for <option>: <value> (must be between 1 and <max>)` before any planning, allocation, or JSON output;
+  `<option>` is `--count`, except that `--gpu-bandwidth` names the spelling that was typed (`-r` or `--count`).
+  `--llm-memory` reports `reason_code=json-integer-out-of-range` instead
+- In `--cpu-bandwidth`, `--cpu-latency`, and `--patterns` the work plan additionally rejects a run whose
+  `count * active targets (or patterns) * operations` exceeds `100000` with `measurement-limit-exceeded`
 - Use `5` to `10` for stable statistics
 
 #### `--threads <count>`
@@ -597,9 +608,9 @@ leading, middle, and trailing items.
 - Runs the standalone audited CPU access-pattern benchmark (`-P`/`--patterns`, schema 1, `mode: "patterns"`,
   methodology `patterns-v1-arm64-phase-calibrated-seeded-balanced`)
 - Exact 11-option whitelist: `-P/--patterns`, `-b/--buffer-size` (`1..2^53 - 1`, `0` rejected), `-t/--threads`
-  (`1..UINT32_MAX`), `-i/--iterations` (`1..1,000,000,000`), `-r/--count` (default `3`), `--seed` (long-only),
-  `-u/--non-cacheable`, `-o/--output`, `-S/--sweep` (`buffer-size`, `threads`), `-X/--sweep-max-runs` (default `256`),
-  and `-h/--help`
+  (`1..UINT32_MAX`), `-i/--iterations` (`1..1,000,000,000`), `-r/--count` (`1..100000`, default `3`), `--seed`
+  (long-only), `-u/--non-cacheable`, `-o/--output`, `-S/--sweep` (`buffer-size`, `threads`), `-X/--sweep-max-runs`
+  (default `256`), and `-h/--help`
 - Evaluates `sequential_forward`, `sequential_reverse`, `strided_64`, `strided_4096`, `strided_16384`, `strided_2mb`,
   and `random` (`strided_2mb` is `status: "skipped"` with `buffer-too-small-for-stride-transition` when
   `buffer_bytes < 2 MiB + 32 B`)
@@ -617,11 +628,13 @@ leading, middle, and trailing items.
 
 #### `--gpu-bandwidth`
 
-- Runs only the standalone Metal GPU read/write/copy suite; it does not enter `BenchmarkConfig`, the CPU benchmark, or
+- Runs only the standalone Metal GPU read/write/copy suite; it is standalone and isolated from all other modes and
   the sweep runner
 - May be combined only with `-b`/`--buffer-size`, `-i`/`--iterations`, `-r`/`--count`, `--seed`,
   `-o`/`--output`, and `-h`/`--help`; every other option and every other mode flag is rejected
 - Defaults to 512 MB per private buffer, three loops, generated seed, and automatic per-operation calibration
+- `--count` accepts `1..33333`: every loop times one read, one write, and one copy measurement, and one run is limited
+  to 100,000 measurements. A larger value is rejected during parsing, before Metal work and without result JSON
 - Requires at least 64 MB per buffer, unified memory, and `MTLGPUFamilyApple7` capability. Capability admission is not a
   throughput promise
 - Allocates two `private + tracked` data buffers for the full suite and one `shared + tracked` status buffer. On Apple
@@ -640,12 +653,13 @@ leading, middle, and trailing items.
   CV above 5% produces a warning without filtering samples
 - Has warm-memory/cache-inclusive semantics and always reports DRAM residency as unverified. Copy GB/s counts aggregate
   read + write payload and is not CPU↔GPU transfer bandwidth
-- A direct command accepts exact `--output -` for one terminal GPU schema 1 document on stdout and routes its runtime
+- Records `component_identities`, `software`, `build_manifest` (runtime `binary_sha256`), bounded `K=max(1,ceil(count/8))` completed-loop atomic file snapshots + single post-release terminal snapshot (`checkpoint_lifecycle`), `results_complete`, and `run_accepted`, and supports independent O(1) verification via `script-examples/verify_gpu_bandwidth_result.py` (`make test-gpu-verifier`)
+- A direct command accepts exact `--output -` for one terminal GPU schema 2 document on stdout and routes its runtime
   transcript to stderr. Initialized unsupported or failed state remains in that payload with a non-zero process status;
   a parser/config error or backend-factory failure before result initialization leaves stdout empty
 - `--gpu-bandwidth --output - --help` and the reversed help/output order remain human-facing help commands: they emit
   help to stdout, perform no Metal work, and create no `-`/`-.tmp` artifact
-- Detailed methodology and GPU schema 1 contract: [GPU_BANDWIDTH_WHITEPAPER.md](GPU_BANDWIDTH_WHITEPAPER.md)
+- Detailed methodology and GPU schema 2 contract: [GPU_BANDWIDTH_WHITEPAPER.md](GPU_BANDWIDTH_WHITEPAPER.md)
 
 #### `--llm-memory`
 
@@ -653,8 +667,8 @@ leading, middle, and trailing items.
   `llm-memory-v2-cpu-decode-contiguous`, `llm-memory-v2-cpu-decode-paged`,
   `llm-memory-v2-cpu-prefill-contiguous`, `llm-memory-v2-cpu-prefill-paged`,
   `llm-memory-v2-metal-decode-contiguous`, `llm-memory-v2-metal-decode-paged`,
-  `llm-memory-v2-metal-prefill-contiguous`, and `llm-memory-v2-metal-prefill-paged`. It never enters the general
-  `BenchmarkConfig` parser or CPU sweep runner
+  `llm-memory-v2-metal-prefill-contiguous`, and `llm-memory-v2-metal-prefill-paged`. It uses its own standalone CLI
+  parser and never shares state with other modes or the CPU sweep runner
 - The four active Metal methodologies are governed by runtime capability checks
 - Requires each common model option `--weight-size-mb <MiB>`, `--layers <count>`, `--query-heads <count>`,
   `--kv-heads <count>`, and `--head-dim <count>` exactly once. Decode requires `--context-tokens <count>` (unless
@@ -795,9 +809,20 @@ leading, middle, and trailing items.
 - Builds a round-by-point matrix from same-round `spread - packed` deltas. Acceptance requires a paired median effect of at least `0.5ns`, a deterministic percentile-bootstrap 95% CI above the measured noise floor, persistence at both following points, and the same evidence in an independent validation pass
 - Retains rejected boundary candidates, their confidence intervals, persistence counts, and rejection reasons in JSON
 - Plans one 512 MiB paired comparison when the analysis buffer is at least `512 MiB` and the main sweep plus any required validation completed successfully. Its spread P50, packed P50, median same-round `spread - packed` delta, spread/packed virtual-page counts, and active cache-line footprint are available only after the separate large-locality pass completes successfully with a valid summary; otherwise the object is unavailable. These are cache-hot translation-stress timings, not direct DRAM latency or an isolated page-table-walk cost
-- Emits explicit `complete`, `interrupted`, `partial`, or `error` status. Boundary conclusions are suppressed unless the planned sweep completed
-- A direct command accepts exact `--output -` for one schema-4 JSON document on stdout while routing its runtime report
-  to stderr. A real file target receives the same payload through one atomic terminal write
+- Emits explicit `complete`, `partial`, `interrupted`, `failed`, `unsupported`, or `not_started` status. Boundary conclusions are suppressed unless the planned sweep completed
+- A direct command accepts exact `--output -` for one unified top-level schema-5 JSON document (`mode: "analyze_tlb"`,
+  `methodology_version: "tlb-analysis-v5-arm64-paired-seeded-audited"`) on stdout while routing its runtime report to
+  stderr. A real file target receives bounded pass-boundary atomic checkpoints (`base`, plus non-empty `refinement` and
+  `validation` passes) and one terminal atomic write (`checkpoint_lifecycle`, `snapshot_interval_loops: 1`); stdout and
+  nested sweeps skip intermediate file writes (`prior_file_writer_attempts: 0`)
+- All schedule shuffles, task/layout seeds, page-native chains (`splitmix64-fisher-yates-rejection-v1`), convergence
+  bootstraps, and changepoint/validation bootstraps use `SplitMix64` + descending rejection Fisher–Yates
+  (`src/core/audit/deterministic_rng.h`). Before each leg, `tlb_executor` restores `PROT_READ | PROT_WRITE`, builds and
+  independently validates the chain (`chain_permutation_sha256` over little-endian `uint64_t` physical offsets), prefaults
+  pages single-threaded (`prefault_tlb_pages`), protects the buffer read-only via `mprotect(PROT_READ)`
+  (`chain_protected_read_only`), and executes `memory_latency_chase_asm` for pilot and calibrated passes with
+  `MachTimingSnapshot` ticks (`pilot_cpu_raw`, `cpu_raw`) and terminal end-pointer verification
+  (`pilot_end_pointer_verified`, `end_pointer_verified`), alongside `build_manifest` and `host_environment`
 - Tries `1024/512/256 MiB` buffers in descending order, selecting the largest candidate whose predicted
   buffer-plus-scratch peak fits the available-memory budget and whose allocation succeeds. If allocation fails, it tries
   the next smaller budget-safe candidate. The compact settings block reports the run identity, buffer-lock/QoS outcome,
@@ -807,11 +832,14 @@ leading, middle, and trailing items.
 - Attempts `mlock()` as a best-effort noise reduction. Failure reports errno and its message, records the failure in JSON, and continues with the allocated buffer unlocked
 - Requests `user-interactive` QoS for the main benchmark thread as a best-effort hint. Console and JSON report whether the request was applied and its return code; failure emits a warning and continues
 - Rebuilds every standalone TLB pair from recorded task and layout seeds; pointer values are written in buffer-offset order and every chain is verified to visit all nodes and return to its head. The recorded page and cache-line diagnostics are virtual-page and buffer-relative quantities; the tool does not translate virtual addresses to physical addresses. Latency-chain behavior outside standalone TLB analysis remains unchanged
-- A user interrupt remains a successful graceful-shutdown return when partial JSON can be written; consumers must use `status` and `conclusions_valid` rather than the process code to accept conclusions
+- A user interrupt remains a successful graceful-shutdown return when partial JSON can be written; consumers must require
+  `status == "complete" && results_complete == true && run_accepted == true && conclusions_valid == true` rather than
+  relying on the process exit code alone
 - Parse, preflight, and early TLB setup/allocation failures can occur before a schema-valid analysis payload exists; with
-  `--output -` these paths leave stdout empty. A measurement error after result initialization emits the available
-  `tlb_analysis.status: "error"` payload and returns failure
-- Detailed methodology and JSON contract: `TLB_ANALYSIS_WHITEPAPER.md`
+  `--output -` these paths leave stdout empty. A measurement or checkpoint failure after result initialization emits the
+  available `status: "failed"` (`reason_code`, `results_complete: false`, `run_accepted: false`, `conclusions_valid: false`)
+  payload and returns failure
+- Detailed methodology and schema-5 contract: [TLB_ANALYSIS_WHITEPAPER.md](TLB_ANALYSIS_WHITEPAPER.md)
 
 #### `--tlb-density <level>`
 
@@ -856,7 +884,7 @@ leading, middle, and trailing items.
 - Places the timed token and startup/control state in distinct 128-byte-aligned storage blocks. This is a conservative
   interference-isolation boundary for current Apple Silicon targets, not evidence of a particular physical handoff path
 - Defaults to three measured loops per scenario, so bare `--analyze-core2core` reports a median headline and CV/MAD instead of only a single-loop value
-- Can be combined only with optional `--output <target>`, `--count <count>`, `--latency-samples <count>`, `--sweep count=...`, `--sweep latency-samples=...`, `--sweep-max-runs <count>`, and `--help`
+- Can be combined only with optional `--output <target>`, `--count <count>`, `--latency-samples <count>` (`0` disables sample windows), `--sweep count=...`, `--sweep latency-samples=...`, `--sweep-max-runs <count>`, and `--help`
 - Executes three scheduler-hint scenarios: `no_affinity_hint`, `same_affinity_tag`, and `different_affinity_tags`
 - Calibrates each scenario independently with an excluded 100,000-round-trip pilot after a 1,000,000-round-trip warmup
   intended to reduce pilot startup transients; that scenario's resolved plan is reused across its measured `--count`
@@ -871,25 +899,32 @@ leading, middle, and trailing items.
   sample stddev, CV, MAD, min, and max; headline CV above the project's 7.5% diagnostic threshold emits a warning
   without filtering or invalidating measured values
 - With the default 1,000 windows targeting about 1 ms, sampling alone targets roughly 9 seconds across three scenarios and three loops; add continuous headlines, warmups, calibration, thread setup, and scheduler overhead when estimating the bare command's runtime
-- Includes per-loop order, status, elapsed-duration quality, measured pooled-sample boundaries, and per-thread QoS/affinity
-  API outcomes in JSON schema 2. Invalid loops contribute no pooled samples and serialize a zero-length sample range
+- Includes per-loop order, status, Mach `cpu_raw` (`timing.mach_timebase`, `calibration_cpu_raw`, `headline_cpu_raw`,
+  `sample_window_delta_ticks[]`), elapsed-duration quality, measured pooled-sample boundaries, per-thread QoS/affinity
+  API outcomes, `build_manifest`, start/end `environment`, `checkpoint_lifecycle`, `results_complete`, and
+  `run_accepted` in unified top-level JSON schema 3 (`mode: "analyze_core2core"`,
+  `methodology_version: "core2core-v4-arm64-calibrated-balanced-128b-audited"`). Invalid loops contribute no pooled
+  samples and serialize a zero-length sample range and empty `sample_window_delta_ticks`
 - Missing, interrupted, invalid, or failed measurements are unavailable/`null`, never numeric zero. Command/scenario completion metadata states whether all planned measurements completed
-- A direct command accepts exact `--output -` for one schema-2 JSON document on stdout while routing its runtime report
-  to stderr. A real file target receives the same payload through one atomic terminal write. Once the result state is
-  initialized, interruption or measurement failure retains and emits the available audit payload
+- A direct command accepts exact `--output -` for one schema-3 JSON document on stdout while routing its runtime report
+  to stderr (skipping intermediate snapshot serialization). A real file target receives bounded completed-loop atomic
+  checkpoints (`K = max(1, ceil(count / 8))`) plus one terminal write (with failed checkpoint persistence terminal and
+  not retried, setting `run_accepted: false`). Once the result state is initialized, interruption or measurement failure
+  retains and emits the available audit payload
 - Notes explicitly that macOS user-space cannot hard-pin exact core IDs
-- Sets `affinity_hint_comparison_interpretable` only when the command completed and both workers' affinity API calls
-  returned success in every measured affinity-tag loop. The field excludes QoS and calibration-pilot outcomes and does
-  not prove physical placement; otherwise affinity-scenario deltas must not be treated as an affinity-policy comparison
+- Sets `interpretation.affinity_hint_comparison_interpretable` only when `run_accepted == true` and both workers' affinity
+  API calls returned success in every measured affinity-tag loop. The field excludes QoS and calibration-pilot outcomes
+  and does not prove physical placement; otherwise affinity-scenario deltas must not be treated as an affinity-policy
+  comparison
 - Detailed methodology and JSON contract: [CORE_TO_CORE_WHITEPAPER.md](CORE_TO_CORE_WHITEPAPER.md)
 
 ### Latency-specific controls
 
 #### `--latency-samples <count>`
 
-- Sample count per latency test (`0..INT_MAX` in `--cpu-latency`, `1..INT_MAX` in `--analyze-core2core`)
+- Sample count per latency test (`0..INT_MAX` in `--cpu-latency` and `--analyze-core2core`)
 - Default: `1000`
-- In `--cpu-latency`, `0` disables sample windows; positive values run a separate pass whose windows continue from the
+- `0` disables sample windows in both `--cpu-latency` and `--analyze-core2core`; in `--cpu-latency`, positive values run a separate pass whose windows continue from the
   preceding window's terminal pointer and verify each window's end pointer (`sample-window-end-pointers`)
 - In `--cpu-latency`, the effective sample count is capped to that measurement's access count (`min(requested, access_count)`)
   so every sample window contains at least one access
@@ -961,25 +996,25 @@ leading, middle, and trailing items.
 - For every result-producing direct mode and supported sweep, an exact raw value of `-` selects
   machine-readable stdout. The sentinel is classified before path normalization
 - A supported stdout-target command emits exactly one two-space-indented UTF-8 JSON document followed by one newline
-  after orchestration reaches its terminal state. Intermediate sweep and GPU checkpoint requests are
-  lazy no-ops; CPU bandwidth, CPU latency, and LLM skip intermediate snapshot preparation. None emits intermediate
+  after orchestration reaches its terminal state. Intermediate sweep checkpoint requests are
+  lazy no-ops; CPU bandwidth, CPU latency, patterns, core-to-core, GPU, and LLM skip intermediate snapshot preparation. None emits intermediate
   documents
 - Post-parse human output is routed to stderr while the stdout target is active. Parse, preflight, and other pre-result
   failures leave stdout empty; `--help` remains a human-facing stdout command across all seven primary modes (including
   `--analyze-tlb --help`, `--output - --help`, and `--output=- --help`)
 - For result-producing modes, every other non-empty value is a file target, including `./-` and flag-shaped names such
   as `-G`. Thus `--output ./-` writes an ordinary file named `-`. Relative paths write under the current working
-  directory, and parent directories are created automatically. CPU bandwidth, CPU latency, patterns, GPU, and LLM-memory retain
+  directory, and parent directories are created automatically. CPU bandwidth, CPU latency, patterns, TLB, core-to-core, GPU, and LLM-memory retain
   the raw target spelling in `configuration.output_file`
-- Sweep file targets retain atomic per-attempt checkpoints (without intra-run loop snapshots). TLB and
-  core-to-core direct file targets each receive one final atomic write. GPU file output retains its
-  terminal-measurement/failure checkpoints and post-release replacement. Direct CPU bandwidth, CPU latency, patterns, and LLM files
-  snapshot every `K=max(1,ceil(count/8))` completed loops plus command terminal (`checkpoint_lifecycle`, max 8 progress
+- Sweep file targets retain atomic per-attempt checkpoints (without intra-run loop snapshots). Direct `--analyze-tlb`
+  file targets checkpoint atomically at completed pass boundaries (`base`, plus non-empty `refinement`/`validation`)
+  and command terminal (`checkpoint_lifecycle`, `snapshot_interval_loops: 1`). Direct CPU bandwidth, CPU latency, patterns, core-to-core, GPU, and LLM files
+  snapshot every `K=max(1,ceil(count/8))` completed loops plus command terminal (after resource release in GPU and LLM; `checkpoint_lifecycle`, max 8 progress
   writes, abrupt loss bound `3K`—or `K * active_patterns.size() * 3` for `-P`—completed attempts). No file is promised before the first successful snapshot, and
   failed persistence is terminal without retry
 - With GPU `--output -`, every logical checkpoint transition and post-checkpoint stop observation still runs, but its
-  lazy payload builder is not invoked and no intermediate document is serialized. The command boundary writes one
-  terminal GPU schema 1 document. CPU bandwidth, CPU latency, patterns, and LLM retain task stop observations and emit one
+  lazy payload builder is not invoked and no intermediate document is serialized (`prior_file_writer_attempts: 0`). The command boundary writes one
+  terminal GPU schema 2 document. CPU bandwidth, CPU latency, patterns, core-to-core, and LLM retain task stop observations and emit one
   terminal document with no intermediate DOM. `configuration.output_file` remains `"-"`, and captured `argv` is not
   rewritten
 - GPU syntax/config errors, including a buffer below 64 MB, fail before result JSON is created. A backend-factory failure
@@ -1017,14 +1052,14 @@ leading, middle, and trailing items.
 - Combining a direct option and `--sweep` for the same parameter is rejected uniformly across all sweep-capable modes
   (`--cpu-bandwidth`, `--cpu-latency`, `--patterns`, `--analyze-tlb`, `--analyze-core2core`, and `--llm-memory`) via
   `Cannot specify both --<opt> and --sweep <key>`
-- `--gpu-bandwidth` does not support `--sweep` or `--sweep-max-runs` (GPU schema 1)
+- `--gpu-bandwidth` does not support `--sweep` or `--sweep-max-runs` (GPU schema 2)
 
 #### `--sweep-max-runs <count>`
 
 - Maximum number of generated sweep combinations
 - Default: `256` (`16` with `--analyze-tlb`)
-- Mode-specific upper bounds: `1..(2^53 - 1)` for `--cpu-bandwidth`, `--cpu-latency`, `--patterns`, and active `--llm-memory --sweep`
-  (`json-integer-out-of-range` for LLM); `1..LLONG_MAX` for `--analyze-tlb`; `1..INT_MAX` for
+- Mode-specific upper bounds: `1..(2^53 - 1)` for `--cpu-bandwidth`, `--cpu-latency`, `--patterns`, `--analyze-tlb`, and active `--llm-memory --sweep`
+  (`json-integer-out-of-range` for LLM); `1..INT_MAX` for
   `--analyze-core2core`. Accepted without `--sweep` (with no effect, and without enforcing the `2^53 - 1` bound in direct
   `--llm-memory`); rejected by `--gpu-bandwidth`
 - An explicit `--sweep-max-runs` value overrides the mode-specific default
@@ -1047,13 +1082,15 @@ leading, middle, and trailing items.
   - Pattern requires nested `mode: "patterns"`, `schema_version: 1`, `status: "complete"`, `results_complete: true`,
     `run_accepted: true`, `configuration.output_file: ""`, and a non-empty `measurements[]` array in which every scheduled
     entry has `status: "measured"`
-  - TLB requires nested `tlb_analysis.status: "complete"` with `tlb_analysis.conclusions_valid: true`
-  - Core-to-core requires nested `core_to_core_latency.status: "complete"` with `measurements_complete: true`
+  - TLB requires nested `mode: "analyze_tlb"`, `schema_version: 5`, `status: "complete"`, `results_complete: true`,
+    and `run_accepted: true`
+  - Core-to-core requires nested `mode: "analyze_core2core"`, `schema_version: 3`, `status: "complete"`,
+    `results_complete: true`, and `run_accepted: true`
   - LLM-memory requires nested `mode: "llm_memory"`, `schema_version: 2`, `status: "complete"`, `results_complete: true`,
     `run_accepted: true`, and every planned `measurements[]` entry having `status: "measured"`
   Partial, interrupted, unsupported, and failed nested results never increment `completed_runs`.
-  TLB's native `tlb_analysis.status: "error"`, CPU's native `status: "unsupported"`, and LLM-memory's native
-  `status: "unsupported"` map to failed sweep attempts while retaining the nested payload; pre-initialization failures
+  TLB's native `status: "failed"` or `"unsupported"`, CPU's native `status: "unsupported"`, and LLM-memory's native
+  `status: "unsupported"` map to failed sweep attempts while retaining the nested payload (propagating `reason_code`); pre-initialization failures
   record `result: null` with the specific stable `status_reason`, and an interruption during pre-runner or backend
   resource preparation records `result: null` and `status: "interrupted"` with `status_reason: "preparation-interrupted"`
   and exit status `0`
@@ -1145,7 +1182,7 @@ memory_benchmark --analyze-core2core --sweep latency-samples=500,1000 --output -
 # Standalone GPU bandwidth, automatic calibrated work
 memory_benchmark --gpu-bandwidth --output gpu_bandwidth.json
 
-# Standalone GPU automation: one final schema 1 document on stdout
+# Standalone GPU automation: one final schema 2 document on stdout
 memory_benchmark --gpu-bandwidth --buffer-size 512 --count 3 --seed 42 --output - >gpu_bandwidth_stdout.json 2>gpu_bandwidth.log
 
 # Standalone GPU bandwidth, reproducible fixed work
@@ -1272,7 +1309,7 @@ memory_benchmark --analyze-core2core --sweep threads=1,2 --output core2core_swee
 # invalid: GPU mode accepts only its standalone whitelist
 memory_benchmark --gpu-bandwidth --threads 4
 
-# invalid: GPU mode has no schema-v1 sweep support
+# invalid: GPU mode has no sweep support (schema 2)
 memory_benchmark --gpu-bandwidth --sweep buffer-size=64,128 --output gpu_sweep.json
 
 # invalid: LLM mode accepts only its standalone whitelist
@@ -1494,11 +1531,11 @@ memory_benchmark --analyze-tlb --output tlb_analysis.json
 
 Quick first checks in the output file:
 
-- `tlb_analysis.l1_tlb_detection.boundary_locality_kb`
-- `tlb_analysis.l2_tlb_detection.boundary_locality_kb`
-- `tlb_analysis.status` and `tlb_analysis.conclusions_valid`
-- `tlb_analysis.large_locality_paired_comparison.translation_delta_p50_ns`
-- `tlb_analysis.large_locality_paired_comparison.active_cache_line_footprint_bytes`
+- `l1_tlb_detection.boundary_locality_kb`
+- `l2_tlb_detection.boundary_locality_kb`
+- `status`, `results_complete`, `run_accepted`, and `conclusions_valid`
+- `large_locality_paired_comparison.translation_delta_p50_ns`
+- `large_locality_paired_comparison.active_cache_line_footprint_bytes`
 
 ### Custom cache target
 
@@ -1698,10 +1735,11 @@ traffic classification uses version `llm-exact-weight-vs-kv-read-payload-v1`; `n
 between weight and KV-read payload. It is not a tolerance band or a measured bottleneck diagnosis.
 
 **Note:** CPU latency schema-1 `resolved_plan.chain_identities.<target>` records `node_count`, `stride_bytes`,
-`chain_mode`, `tlb_locality_kb`, `chain_seed_uint64_decimal`, and `chain_permutation_sha256`. Standalone TLB schema 4
+`chain_mode`, `tlb_locality_kb`, `chain_seed_uint64_decimal`, and `chain_permutation_sha256`. Standalone TLB schema 5
 records buffer-relative chain diagnostics such as requested/effective/actual virtual-page counts, `pointer_nodes`,
-`unique_cache_lines`, `spread_chain`, and `packed_chain`. These fields do not describe physical-page identities or
-prove physical placement. They are retained in JSON, not the compact console report.
+`unique_cache_lines`, `spread_chain`, `packed_chain`, `chain_permutation_sha256`, and `chain_protected_read_only`. These
+fields do not describe physical-page identities or prove physical placement. They are retained in JSON, not the compact
+console report.
 
 ---
 
@@ -1710,7 +1748,7 @@ prove physical placement. They are retained in JSON, not the compact console rep
 Every result-producing direct mode and supported sweep can serialize their payload either to a real file
 or, with the exact raw target `--output -`, once to stdout. The stdout transport does not wrap the result or change its
 measurement schema; sweep stdout is one final envelope rather than a checkpoint stream. Direct CPU bandwidth, CPU latency, patterns,
-and LLM files snapshot bounded completed-loop progress (`K=max(1,ceil(count/8))`) plus command terminal; sweep files
+core-to-core, GPU, and LLM files snapshot bounded completed-loop progress (`K=max(1,ceil(count/8))`) plus command terminal; sweep files
 checkpoint the envelope after each attempted run without intra-run loop snapshots, and stdout emits one final document
 or sweep envelope. See [API.md](API.md) for stream handling, process-status checks, current schema acceptance, and the
 transport support matrix.
@@ -1850,6 +1888,18 @@ tick boundaries, nullable unavailable metrics (`null`, never `0`), bounded `K=ma
 raw `configuration.output_file` (`"-"` on stdout, `""` inside nested sweeps), and separate `results_complete` and
 `run_accepted` predicates. Consumers must require `schema_version == 1`, the expected `mode` and `methodology_version`,
 `status == "complete"`, `results_complete == true`, and `run_accepted == true`.
+
+If the work plan is rejected (`resolved_plan.valid == false`, for example `measurement-limit-exceeded`,
+`work-cap-exceeded`, or `memory-budget-exceeded`), a direct run still writes one `status: "failed"` artifact whose
+top-level `reason_code` equals `resolved_plan.reason_code`. It schedules no targets, so `resolved_plan.targets`,
+`resolved_plan.resources`, `resolved_plan.frozen_plan_refs`, `calibration.attempts`, and `aggregates.targets` are `{}`,
+`measurements` is `[]`, `counters.planned_measurements` is `0`, and `loop_records` holds `loop_count` entries with empty
+orders. The requested geometry stays in `configuration`. `memory_budget` reflects how far planning got: a plan rejected
+before budget evaluation (for example `measurement-limit-exceeded`) keeps the unevaluated default (`valid: false`,
+`reason_code: "memory-budget-overflow"`, zero byte fields), a memory-budget rejection carries the failing verdict, and
+a plan rejected after admission (the explicit `--iterations` `work-cap-exceeded` check) keeps the admitted verdict
+(`valid: true`, `reason_code: "within-memory-budget"`). Always read the rejection reason from
+`resolved_plan.reason_code`. `--patterns` instead keeps all seven pattern entries with `status: "unavailable"`.
 
 The bundled `script-examples/` scripts accept compatible producer releases. Before reading CPU bandwidth or CPU latency
 metrics, they check `schema_version == 1`, `mode`, `methodology_version`, non-empty `software.version` (retained as
@@ -1995,27 +2045,38 @@ This is a structure illustration, not a recorded hardware measurement. All 26 to
 
 Both file and stdout transports emit this same schema-1 payload (`configuration.output_file` preserves `"-"` on stdout and `""` in nested sweeps). Command acceptance requires `schema_version == 1`, `mode == "patterns"`, `methodology_version == "patterns-v1-arm64-phase-calibrated-seeded-balanced"`, `status == "complete"`, `results_complete == true`, and `run_accepted == true`, while consuming one aggregate metric additionally requires `aggregates.patterns.<kind>.<op>.status == "measured"` and a non-null `value`.
 
-### GPU bandwidth JSON shape
+### GPU bandwidth JSON shape (schema 2)
 
-GPU file and stdout output use the same separate top-level schema. It must not be sent to a standard-schema parser merely
+GPU file and stdout output use the same separate top-level schema 2. It must not be sent to a standard-schema parser merely
 because it contains read/write/copy values. The following valid JSON object is an abbreviated field-selection fragment
 representing a complete automatic stdout run; it deliberately omits, rather than empties, the populated nested evidence
 arrays:
 
 ```json
 {
-  "software_version": "<software-version>",
-  "version": "<software-version>",
-  "timestamp": "...",
-  "schema_version": 1,
+  "schema_version": 2,
   "mode": "gpu_bandwidth",
-  "methodology_version": "gpu-bandwidth-v1-private-runtime-single-cmdbuf-calibrated-balanced",
+  "methodology_version": "gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited",
+  "component_identities": {
+    "version": "gpu-bandwidth-components-v1",
+    "kernel_revision": "gpu-linear-word-mod32-tg-reduce-v2",
+    "msl_language_version": "2.3",
+    "timed_accumulator_algorithm": "gpu-dual-mod32-v2",
+    "final_checksum_algorithm": "gpu-dual-mod32-v1",
+    "run_policy_version": "bounded-loop-snapshots-v1"
+  },
+  "software": {
+    "version": "<software-version>",
+    "timestamp": "YYYY-MM-DDTHH:MM:SSZ"
+  },
+  "build_manifest": { "...": "provenance + binary_sha256" },
   "status": "complete",
   "reason_code": "complete",
   "interruption_requested": false,
   "results_complete": true,
-  "conclusions_valid": true,
+  "run_accepted": true,
   "operation_order_balance_complete": true,
+  "execution_time_sec": 2.0659895,
   "dram_residency": "unverified",
   "payload_semantics": "effective-kernel-payload-divided-by-metal-gpu-time",
   "copy_payload_semantics": "aggregate-read-plus-write",
@@ -2039,6 +2100,18 @@ arrays:
     "terminal_measurements": 9,
     "completed_measurements": 9,
     "validated_measurements": 9
+  },
+  "checkpoint_lifecycle": {
+    "checkpoint_failed": false,
+    "observation_point": "before-current-snapshot-preparation",
+    "prior_file_writer_attempts": 0,
+    "prior_successful_file_writes": 0,
+    "current_request": "terminal",
+    "current_persistence_success": null,
+    "snapshot_interval_loops": 1,
+    "checkpoint_policy": "bounded-loop-snapshots",
+    "file_checkpoint_failure_is_terminal_and_not_retried": true,
+    "stdout_intermediate_checkpoints_are_lazy": true
   }
 }
 ```
@@ -2050,15 +2123,16 @@ empty. The authoritative rules are:
 
 - Top-level run status vocabulary is `not-started`, `complete`, `partial`, `interrupted`, `failed`, `unsupported`.
   Consumers accepting a full result require `status: "complete"`, `results_complete: true`, and
-  `conclusions_valid: true`.
+  `run_accepted: true`.
 - Measurement status vocabulary is `not-run`, `measured`, `interrupted`, `invalid`, `failed`. Only `measured` has a
   finite positive `value_gb_s`; every other status serializes it as `null` with a stable `reason_code`.
 - `planned_loops` equals requested count. A loop is attempted when its first operation starts and completed only when all
-  three operations are measured. `planned_measurements = planned_loops × 3`; attempted starts at operation warmup;
+  three operations are measured. `planned_measurements = planned_loops × 3` when the schedule is published
+  (`backend.allocation.status` is `success`) and `0` otherwise; attempted starts at operation warmup;
   terminal counts every non-`not-run` slot; completed requires a completed timed command and terminal validation;
   validated counts only measured values.
-- `operation_order_balance_complete` requires all planned measurements to be validated and the completed-loop count to
-  be divisible by three; it is computed independently of top-level `status`. A one- or two-loop run can have valid
+- `operation_order_balance_complete` requires at least one planned measurement, all planned measurements to be
+  validated, and the completed-loop count to be divisible by three; it is computed independently of top-level `status`. A one- or two-loop run can have valid
   values while correctly reporting incomplete order balance. A stop first observed at the final checkpoint can leave
   order balance true even when top-level completeness is false.
 - Each work plan records exact requested/effective bytes, passes, payload multiplier, bytes per pass, exact payload,
@@ -2082,20 +2156,29 @@ empty. The authoritative rules are:
   exact source SHA-256, compiler identifier, SDK, deployment target, and any compiler diagnostic. A non-null runtime
   library succeeds even if a warning diagnostic exists; a nil library fails.
 
-GPU file checkpoints use the shared atomic writer after every terminal measurement and once for auditable post-parse
-pre-run failures; resource-held execution paths also retain the existing post-release replacement. Exact `--output -`
-executes those logical checkpoint transitions lazily without building or serializing intermediate payloads, including
-the same immediate post-checkpoint stop read, then emits one terminal schema 1 document at the command boundary. On
-interruption, a started logical task is allowed to finish warmup/precondition/timing/required validation; a valid current
-result remains measured. All not-started slots become `interrupted` with
-`value_gb_s: null` and `reason_code: "interruption-before-task"`. A real command, timer, validation, or checkpoint error
-wins over interruption. Graceful interruption returns success at the process boundary but has top-level
-`status: "interrupted"` and false completeness/conclusions. A stop first observed after a terminal checkpoint may cause
-at most one additional interruption checkpoint. Completion of the current task wins; completeness never does.
+GPU file checkpoints use bounded completed-loop snapshots (`K=max(1,ceil(count/8))`) with the shared atomic writer: an
+atomic `"progress"` snapshot is written after every `K`-th fully completed loop when `(loop_index + 1) < count` (at most
+eight progress writes; abrupt-loss bound `3K` completed measurements), followed by a single post-release `"terminal"`
+snapshot (and one `"terminal"` snapshot for auditable post-parse pre-run failures, which carries no schedule when the
+run ended without allocated suite resources). A checkpoint failure sets
+`checkpoint_failed: true`, `status: "failed"`, `reason_code: "checkpoint-write-failed"`, `run_accepted: false`, and is
+never retried (leaving `results_complete: true` if all measurements validated before a terminal write failure). Exact
+`--output -` skips intermediate snapshot preparation lazily (`prior_file_writer_attempts: 0`), preserving task- and
+loop-boundary stop observations, then emits one terminal schema 2 document at the command boundary. On interruption, a
+started logical task is allowed to finish warmup/precondition/timing/required validation; a valid current result remains
+measured. All not-started slots become `interrupted` with `value_gb_s: null` and `reason_code: "interruption-before-task"`.
+A real command, timer, validation, or checkpoint error wins over interruption. Graceful interruption returns success at
+the process boundary but has top-level `status: "interrupted"` and false `results_complete`/`run_accepted`. A stop first
+observed after a persisted `"progress"` checkpoint triggers the post-release terminal snapshot without starting another
+loop. Completion of the current task wins; completeness never does.
 
 GPU retains the raw output token in `configuration.output_file` and captures exact `argv`; therefore a stdout payload
 records `"-"` while `--output ./-` remains an ordinary file. Initialized `unsupported` or failed results are serialized
-and retain their non-zero process status. A parser/config failure or backend-factory failure before result initialization
+and retain their non-zero process status. The loop schedule is published only when `backend.allocation.status` is
+`success`: a result for a run that ended earlier (`unsupported`, or `failed` with for example
+`max-buffer-length-exceeded` or `memory-budget-exceeded`) has `measurements: []`, `loop_records: []`,
+`counters.planned_measurements: 0`, and three `unavailable` aggregates, while `counters.planned_loops` keeps the
+requested count. See [API.md](API.md#result-schemas-and-completion). A parser/config failure or backend-factory failure before result initialization
 leaves stdout empty. An observable terminal stdout write or flush failure returns failure without rewriting the already
 computed measurement status.
 
@@ -2321,91 +2404,194 @@ retry. One later command exception after successful terminal persistence may wri
 A previous file cannot attest to a later failure: retain process outcome and terminal context. Stdout builds one final
 DOM; omitted/empty output disables JSON and builds none. Automatic calibration does not invent a default filename.
 
-### Core-to-core JSON shape
+### Core-to-core JSON shape (schema 3)
 
-Core-to-core file and stdout output use the same schema 2 payload and methodology
-`core2core-v3-calibrated-balanced-auditable-128b-isolation`. This abbreviated structural excerpt shows one of three scenarios and only
-its first loop record, while omitting detailed statistics/hint fields. Its counters describe the unabridged payload, and
-the displayed continuous and sample arrays are complete for the illustrated three-loop scenario:
+Core-to-core file and stdout output use the same unified top-level schema 3 payload (`mode: "analyze_core2core"`,
+`methodology_version: "core2core-v4-arm64-calibrated-balanced-128b-audited"`). This abbreviated structural excerpt shows
+one of three scenarios and only its first loop record, while omitting detailed build/environment/statistics fields:
 
 ```json
 {
+  "schema_version": 3,
+  "mode": "analyze_core2core",
+  "methodology_version": "core2core-v4-arm64-calibrated-balanced-128b-audited",
+  "component_identities": {
+    "version": "core2core-components-v1",
+    "asm_protocol_version": "core2core-arm64-ldar-stlr-128b-v1",
+    "schedule_policy": "cyclic-latin-square-across-count-loops",
+    "run_policy_version": "bounded-loop-snapshots-v1"
+  },
+  "software": {
+    "version": "<software-version>",
+    "timestamp": "YYYY-MM-DDTHH:MM:SSZ"
+  },
+  "build_manifest": { "...": "provenance + binary_sha256" },
   "configuration": {
-    "mode": "analyze_core2core",
-    "schema_version": 2,
-    "methodology_version": "core2core-v3-calibrated-balanced-auditable-128b-isolation",
-    "calibration_round_trips": 100000,
+    "loop_count": 3,
+    "latency_samples": 2,
+    "minimum_warmup_round_trips": 20000,
+    "minimum_headline_round_trips": 1000000,
+    "minimum_sample_window_round_trips": 2000,
+    "maximum_round_trips_per_phase": 100000000,
     "calibration_warmup_round_trips": 1000000,
+    "calibration_round_trips": 100000,
     "warmup_target_seconds": 0.025,
     "headline_target_seconds": 0.25,
     "headline_duration_window_seconds": {"minimum": 0.1, "maximum": 0.3},
     "sample_window_target_seconds": 0.001,
     "scenario_schedule": "cyclic-latin-square-across-count-loops",
     "headline_aggregate": "median-p50",
-    "repeatability_cv_warning_pct": 7.5
+    "repeatability_cv_warning_pct": 7.5,
+    "output_file": "core2core.json",
+    "argv": ["./memory_benchmark", "-C", "--count", "3", "--latency-samples", "2", "-o", "core2core.json"],
+    "resolved_sources": {"count": "explicit", "latency_samples": "explicit"}
   },
-  "core_to_core_latency": {
-    "status": "complete",
+  "timing": {
+    "mach_timebase": {"numer": 125, "denom": 3}
+  },
+  "scenarios": [
+    {
+      "name": "no_affinity_hint",
+      "status": "measured",
+      "status_reason": null,
+      "planned_loops": 3,
+      "completed_loops": 3,
+      "work_plan": {
+        "calibrated": true,
+        "calibration_warmup_round_trips": 1000000,
+        "calibration_round_trips": 100000,
+        "calibration_elapsed_seconds": 0.01,
+        "calibration_round_trip_ns": 100.0,
+        "warmup_round_trips": 250000,
+        "headline_round_trips": 2500000,
+        "sample_window_round_trips": 10000
+      },
+      "calibration_cpu_raw": {
+        "start_ticks": "100000",
+        "stop_ticks": "102400",
+        "delta_ticks": "2400",
+        "timebase_numer": 125,
+        "timebase_denom": 3
+      },
+      "round_trip_ns": {
+        "values": [99.0, 100.0, 101.0],
+        "statistics": {
+          "sample_count": 3,
+          "median": 100.0,
+          "coefficient_of_variation_pct": 1.0,
+          "median_absolute_deviation": 1.0
+        }
+      },
+      "headline_round_trip_ns": 100.0,
+      "headline_statistic": "median-p50",
+      "one_way_estimate_ns": {
+        "values": [49.5, 50.0, 50.5],
+        "statistics": {"sample_count": 3, "median": 50.0}
+      },
+      "samples_ns": {
+        "values": [100.2, 99.8, 100.1, 99.9, 100.3, 99.7],
+        "statistics": {"sample_count": 6, "median": 100.0}
+      },
+      "thread_hints": {
+        "qos_requested": true,
+        "affinity_requested": false,
+        "initiator_affinity_tag": 0,
+        "responder_affinity_tag": 0,
+        "all_measured_initiator_qos_applied": true,
+        "all_measured_responder_qos_applied": true,
+        "all_measured_initiator_affinity_applied": false,
+        "all_measured_responder_affinity_applied": false
+      },
+      "loop_records": [
+        {
+          "loop_index": 0,
+          "order_position": 0,
+          "status": "measured",
+          "status_reason": null,
+          "headline_elapsed_seconds": 0.2475,
+          "headline_cpu_raw": {
+            "start_ticks": "200000",
+            "stop_ticks": "6140000",
+            "delta_ticks": "5940000",
+            "timebase_numer": 125,
+            "timebase_denom": 3
+          },
+          "round_trip_ns": 99.0,
+          "one_way_estimate_ns": 49.5,
+          "duration_quality": "within-target-window",
+          "sample_window_range": {"start_index": 0, "count": 2},
+          "sample_window_delta_ticks": ["24048", "23952"],
+          "thread_hints": {
+            "initiator": {"qos_applied": true, "affinity_requested": false},
+            "responder": {"qos_applied": true, "affinity_requested": false}
+          }
+        }
+      ]
+    }
+  ],
+  "status": "complete",
+  "reason_code": "complete",
+  "results_complete": true,
+  "run_accepted": true,
+  "counters": {
+    "planned_scenarios": 3,
+    "completed_scenarios": 3,
+    "planned_loops": 3,
+    "attempted_loops": 3,
+    "completed_loops": 3,
     "planned_measurements": 9,
-    "completed_measurements": 9,
-    "measurements_complete": true,
-    "scenarios": [
-      {
-        "name": "no_affinity_hint",
-        "status": "measured",
-        "planned_loops": 3,
-        "completed_loops": 3,
-        "work_plan": {
-          "automatic_calibration": true,
-          "calibration_excluded_from_results": true,
-          "warmup_round_trips": 250000,
-          "headline_round_trips": 2500000,
-          "sample_window_round_trips": 10000
-        },
-        "headline_round_trip_ns": 100.0,
-        "headline_statistic": "median-p50-across-completed-continuous-loops",
-        "round_trip_ns": {
-          "values": [99.0, 100.0, 101.0],
-          "statistics": {
-            "median": 100.0,
-            "coefficient_of_variation_pct": 1.0,
-            "median_absolute_deviation": 1.0
-          }
-        },
-        "samples_ns": {
-          "values": [100.2, 99.8, 100.1, 99.9, 100.3, 99.7],
-          "statistics": {"median": 100.0}
-        },
-        "loop_records": [
-          {
-            "loop_index": 0,
-            "order_position": 0,
-            "status": "measured",
-            "round_trip_ns": 99.0,
-            "headline_elapsed_seconds": 0.2475,
-            "duration_quality": "within-target-window",
-            "sample_window_range": {"start_index": 0, "count": 2},
-            "thread_hints": {"initiator": {}, "responder": {}}
-          }
-        ]
-      }
-    ],
+    "attempted_measurements": 9,
+    "terminal_measurements": 9,
+    "measured_measurements": 9,
+    "planned_round_trips": "34500000",
+    "completed_round_trips": "34500000"
+  },
+  "interruption_requested": false,
+  "scenario_order_balance_complete": true,
+  "diagnostic": null,
+  "interpretation": {
     "hard_pinning_supported": false,
     "affinity_tags_are_hints": true,
-    "affinity_hint_comparison_interpretable": false
-  }
+    "affinity_hint_comparison_interpretable": false,
+    "shared_state_isolation_bytes": 128,
+    "sample_windows_run_as_separate_pass_after_headline": true,
+    "comparability_requires": [
+      "same-methodology-version",
+      "same-asm-protocol-version",
+      "same-work-plan",
+      "same-software-version",
+      "sufficiently-similar-hardware",
+      "sufficiently-similar-thermal-and-power-state"
+    ]
+  },
+  "checkpoint_lifecycle": {
+    "checkpoint_failed": false,
+    "observation_point": "before-current-snapshot-preparation",
+    "prior_file_writer_attempts": 2,
+    "prior_successful_file_writes": 2,
+    "current_request": "terminal",
+    "current_persistence_success": null,
+    "snapshot_interval_loops": 1,
+    "checkpoint_policy": "bounded-loop-snapshots",
+    "file_checkpoint_failure_is_terminal_and_not_retried": true,
+    "stdout_intermediate_checkpoints_are_lazy": true
+  },
+  "environment": { "...": "start/end host environment snapshots" },
+  "quality_warnings": [],
+  "execution_time_sec": 4.2
 }
 ```
 
 The numeric work-plan values above are illustrative calibrated outcomes; the actual values are scenario-specific and
 bounded by the documented minimums. `round_trip_ns.values` contains only measured continuous headlines, while
-`samples_ns` is a separate pooled sample-window-mean population. A measured loop's range covers exactly the values it
-appended to that pool; a non-measured loop has a zero-length range and contributes neither headline nor sample values. A
-loop that does not produce a valid measurement carries status/reason and `null` values instead of numeric zeros.
-Consumers should require `core_to_core_latency.status: "complete"` and `measurements_complete: true` for a complete
-comparison. Before interpreting affinity-tag
-differences, additionally require `affinity_hint_comparison_interpretable: true`; that field covers measured affinity API
-returns only, excludes QoS and pilot outcomes, and does not prove physical placement.
+`samples_ns` is a separate pooled sample-window-mean population (empty with `statistics: null` when `--latency-samples 0`).
+A measured loop's range covers exactly the values it appended to that pool; a non-measured loop has a zero-length range,
+empty `sample_window_delta_ticks`, and contributes neither headline nor sample values. A loop that does not produce a
+valid measurement carries status/reason and `null` values instead of numeric zeros. Consumers should require
+`schema_version == 3`, `mode == "analyze_core2core"`, `status == "complete"`, `results_complete == true`, and
+`run_accepted == true` for a complete comparison. Before interpreting affinity-tag differences, additionally require
+`interpretation.affinity_hint_comparison_interpretable == true`; that field covers measured affinity API returns only,
+excludes QoS and pilot outcomes, and does not prove physical placement.
 
 ### Sweep JSON shape
 
@@ -2481,20 +2667,82 @@ not be interpreted as an isolated page walk.
 
 ### TLB analysis JSON (analyze mode)
 
-When run directly with `--analyze-tlb --output <target>`, the payload includes a dedicated `tlb_analysis` block. A file
-target and exact stdout target `-` serialize the same object.
-The following is a structure-focused schema-version-4 illustration. It is not presented as a hardware result; the current
-serializer contract and concrete deterministic values are exercised by
-`JsonSchemaTest.TlbAnalysisExporterIncludesModeAndCoreCounts`. New hardware baselines remain outside this release series by
-project decision, so historical 0.53.x measurements are not relabeled as current-release results:
+When run directly with `-T` / `--analyze-tlb --output <target>`, the command emits a unified top-level schema-5 JSON
+document (`schema_version: 5`, `mode: "analyze_tlb"`, `methodology_version: "tlb-analysis-v5-arm64-paired-seeded-audited"`).
+A file target and exact stdout target `-` serialize the same object (direct files also receive pass-boundary atomic
+checkpoints before the terminal snapshot). The following is a structure-focused schema-version-5 illustration; the
+current serializer contract and concrete deterministic values are exercised by
+`JsonSchemaTest.TlbAnalysisExporterIncludesModeAndCoreCounts` and captured in `tests/fixtures/tlb-schema-v5-complete-current.json`:
 
 ```json
 {
+  "schema_version": 5,
+  "mode": "analyze_tlb",
+  "methodology_version": "tlb-analysis-v5-arm64-paired-seeded-audited",
+  "component_identities": {
+    "version": "tlb-analysis-components-v5",
+    "work_plan_version": "tlb-analysis-work-plan-v5",
+    "chain_generator_version": "splitmix64-fisher-yates-rejection-v1",
+    "chain_version": "tlb-chain-v5",
+    "run_policy_version": "bounded-pass-snapshots-v1"
+  },
+  "software": {
+    "version": "0.66.0",
+    "timestamp": "2026-11-27T21:49:21Z"
+  },
+  "build_manifest": {
+    "manifest_version": 1,
+    "status": "available",
+    "reason_code": "valid",
+    "binary_sha256": "<64-hex-sha256>"
+  },
+  "environment": {
+    "processor_name": "Apple M4",
+    "macos_version": "27.2.1",
+    "performance_core_count": 4,
+    "efficiency_core_count": 6,
+    "logical_core_count": 10,
+    "page_size_bytes": "16384",
+    "l1_data_cache_bytes": "131072",
+    "l2_data_cache_bytes": "16777216",
+    "available_memory_bytes": "12400459776",
+    "available_memory_source": "mach-free-plus-inactive-rounded-mib",
+    "main_thread_qos": {"requested": true, "applied": true, "code": 0}
+  },
   "configuration": {
-    "mode": "analyze_tlb",
-    "schema_version": 4,
-    "methodology_version": "page-native-paired-adaptive-validated-v4",
+    "latency_stride_bytes": 256,
+    "latency_chain_mode_requested": "auto",
+    "latency_chain_mode": "random-box",
+    "chain_mode_comparability": "compare only results with identical effective chain mode; increasing-page modes are order/prefetch-sensitive",
+    "tlb_density": "medium",
     "runtime_profile": "standard",
+    "base_seed_uint64_decimal": "123456789",
+    "seed_source": "user",
+    "seed_encoding": "uint64-decimal-string",
+    "seed_derivation": {
+      "measurement_task": "splitmix64(splitmix64(splitmix64(base_seed xor pass) xor round_index) xor point_index)",
+      "chain_layout": "splitmix64(task_seed xor layout-domain-constant)"
+    },
+    "buffer_size_mb": 1024,
+    "output_file": "tlb_analysis.json",
+    "argv": ["./memory_benchmark", "-T", "--seed", "123456789", "-o", "tlb_analysis.json"],
+    "non_cacheable": false,
+    "resolved_sources": {
+      "tlb_density": "default",
+      "latency_stride_bytes": "default",
+      "latency_chain_mode": "default",
+      "seed": "explicit"
+    },
+    "schedule_policy": "seeded-cyclic-latin",
+    "chain_model": "one-node-per-spread-page-with-packed-control",
+    "translation_delta_definition": "same-round spread_latency_ns - packed_latency_ns",
+    "boundary_signal": "translation_delta_ns",
+    "changepoint_method": "paired-point-median-bootstrap",
+    "confidence_interval": "deterministic-percentile-bootstrap-95",
+    "bootstrap_resamples": 2000,
+    "minimum_effect_ns": 0.5,
+    "persistence_points_required": 2,
+    "independent_validation_required": true,
     "adaptive_rounds": {
       "minimum": 10,
       "maximum": 20,
@@ -2504,182 +2752,203 @@ project decision, so historical 0.53.x measurements are not relabeled as current
     "access_calibration": {
       "target_duration_ns": 10000000,
       "minimum_chain_cycles": 16,
-      "profile_access_cap": 2000000
+      "profile_access_cap": 2000000,
+      "policy": "pilot-timed whole-chain cycles; minimum cycles may exceed profile access cap"
     },
-    "memory_budget": {
-      "available_memory_mb": 4096,
-      "budget_mb": 1228,
-      "estimated_peak_memory_bytes": 1091567616
-    },
-    "buffer_lock": {
-      "locked": false,
-      "errno": 12,
-      "error": "Cannot allocate memory",
-      "policy": "best-effort; continue unlocked on failure"
-    },
-    "seed": "123456789",
-    "seed_encoding": "uint64-decimal-string",
-    "seed_source": "user",
-    "seed_derivation": {
-      "measurement_task": "splitmix64(splitmix64(splitmix64(base_seed xor pass) xor round_index) xor point_index)",
-      "chain_layout": "splitmix64(task_seed xor layout-domain-constant)"
-    },
-    "main_thread_qos": {
-      "requested": true,
-      "requested_class": "user-interactive",
-      "applied": true,
-      "code": 0,
-      "policy": "best-effort; continue on failure"
-    },
-    "schedule_policy": "seeded-cyclic-latin",
-    "chain_model": "one-node-per-spread-page-with-packed-control",
-    "latency_interpretation": "cache-hot pointer-chain timings; virtual locality is not the active data footprint; values are not direct DRAM latency",
-    "translation_delta_definition": "same-round spread_latency_ns - packed_latency_ns",
-    "boundary_signal": "translation_delta_ns",
-    "changepoint_method": "paired-point-median-bootstrap",
-    "confidence_interval": "deterministic-percentile-bootstrap-95",
-    "minimum_effect_ns": 0.5,
-    "persistence_points_required": 2,
-    "independent_validation_required": true,
-    "latency_stride_bytes": 64,
-    "buffer_size_mb": 1024
+    "tlb_guard_bytes": 1048576,
+    "fine_sweep_added_points": 0
   },
-  "tlb_analysis": {
-    "status": "complete",
-    "planned_points": 29,
-    "measured_points": 29,
+  "memory_budget": {
+    "available_memory_bytes": "12400459776",
+    "allowed_memory_bytes": "9920367820",
+    "admitted_budget_bytes": "3719299072",
+    "requested_data_bytes": "1073741824",
+    "committed_data_bytes": "1073741824",
+    "used_fallback": false,
+    "valid": true,
+    "reason_code": "valid",
+    "policy": "largest 1024/512/256 MB candidate whose predicted peak fits the available-memory budget"
+  },
+  "buffer_lock": {
+    "locked": true,
+    "errno": 0,
+    "error": "",
+    "policy": "best-effort; continue unlocked on failure"
+  },
+  "resolved_plan": {
+    "valid": true,
+    "reason_code": "valid",
+    "plan_identity": "tlb-analysis-work-plan-v5|standard",
+    "selected_buffer_mb": 1024
+  },
+  "counters": {
+    "planned_points": 15,
+    "measured_points": 15,
     "validation_planned_points": 8,
     "validation_measured_points": 8,
     "validation_required": true,
     "validation_status": "complete",
     "validation_complete": true,
-    "conclusions_valid": true,
-    "planned_base_validation_pairs": 740,
-    "completed_base_validation_pairs": 740,
+    "minimum_planned_base_validation_pairs": 230,
+    "maximum_planned_base_validation_pairs": 460,
+    "planned_base_validation_pairs": 460,
+    "completed_base_validation_pairs": 460,
     "completed_large_locality_pairs": 20,
-    "total_completed_measurement_pairs": 760,
-    "total_completed_raw_measurements": 1520,
-    "sweep": [
-      {
-        "locality_bytes": 16384,
-        "locality_kb": 16,
-        "requested_pages": 1,
-        "effective_pages": 1,
-        "actual_pages": 1,
-        "packed_actual_pages": 1,
-        "pointer_nodes": 1,
-        "spread_pointers_per_page_max": 1,
-        "packed_pointers_per_page_max": 1,
-        "actual_unique_cache_lines": 1,
-        "active_cache_line_footprint_bytes": 64,
-        "short_cycle_diagnostic": true,
-        "refinement_source": "base",
-        "spread_loop_latencies_ns": [25.957278, 25.965990, 25.916902],
-        "packed_loop_latencies_ns": [20.812301, 20.901100, 20.844002],
-        "translation_deltas_ns": [5.144977, 5.064890, 5.072900],
-        "spread_p50_latency_ns": 25.957278,
-        "packed_p50_latency_ns": 20.844002,
-        "translation_delta_p50_ns": 5.072900,
-        "measurements": [
-          {
-            "pass": "base",
-            "round_index": 0,
-            "order_index": 4,
-            "seed": "987654321",
-            "paired_control": {
-              "available": true,
-              "pair_order": "spread-first",
-              "spread": {"seed": "101", "latency_ns": 25.957278, "chain": {"actual_pages": 1, "pointer_nodes": 1, "unique_cache_lines": 1, "integrity_verified": true}},
-              "packed": {"seed": "102", "latency_ns": 20.812301, "chain": {"actual_pages": 1, "pointer_nodes": 1, "unique_cache_lines": 1, "integrity_verified": true}},
-              "translation_delta_ns": 5.144977
-            }
-          }
-        ]
+    "total_completed_measurement_pairs": 480,
+    "total_completed_raw_measurements": 960
+  },
+  "pass_summaries": [
+    {"pass": "base", "point_count": 15, "rounds_completed": 20, "converged": false, "status": "complete", "completion_reason": "maximum-rounds-reached"}
+  ],
+  "measurement_records": [
+    {
+      "pass": "base",
+      "point_index": 0,
+      "locality_bytes": 16384,
+      "round_index": 0,
+      "order_index": 4,
+      "seed": "987654321",
+      "status": "measured",
+      "reason_code": "measured",
+      "paired_control": {
+        "available": true,
+        "pair_order": "spread-first",
+        "spread": {
+          "seed": "101",
+          "status": "measured",
+          "reason_code": "measured",
+          "latency_ns": 25.957278,
+          "pilot_access_count": 4096,
+          "pilot_cpu_raw": {"start_ticks": "23259005282724", "stop_ticks": "23259005342948", "delta_ticks": "60224", "timebase_numer": 125, "timebase_denom": 3},
+          "pilot_end_pointer_verified": true,
+          "access_count": 1000000,
+          "cpu_raw": {"start_ticks": "23259005342952", "stop_ticks": "23259005392208", "delta_ticks": "49256", "timebase_numer": 125, "timebase_denom": 3},
+          "end_pointer_verified": true,
+          "chain_protected_read_only": true,
+          "chain_permutation_sha256": "<64-hex-sha256>",
+          "chain": {"actual_pages": 1, "pointer_nodes": 1, "unique_cache_lines": 1, "integrity_verified": true}
+        },
+        "packed": {
+          "seed": "102",
+          "status": "measured",
+          "reason_code": "measured",
+          "latency_ns": 20.812301,
+          "pilot_end_pointer_verified": true,
+          "end_pointer_verified": true,
+          "chain_protected_read_only": true,
+          "chain_permutation_sha256": "<64-hex-sha256>",
+          "chain": {"actual_pages": 1, "pointer_nodes": 1, "unique_cache_lines": 1, "integrity_verified": true}
+        },
+        "translation_delta_ns": 5.144977
       }
-    ],
-    "l1_tlb_detection": {
-      "detected": true,
-      "segment_start_index": 0,
-      "boundary_index": 7,
-      "boundary_locality_bytes": 4194304,
-      "boundary_locality_kb": 4096,
-      "bracket_lower_bytes": 3145728,
-      "bracket_upper_bytes": 4194304,
-      "step_ns": 2.0137,
-      "persistent_jump": true,
-      "overlaps_private_cache_knee": false,
-      "confidence": "High",
-      "discovery": {"available": true, "passed": true, "effect_ns": 2.0137, "minimum_effect_ns": 0.5, "noise_floor_ns": 0.1, "effect_ci_95_ns": {"lower": 1.82, "upper": 2.21, "paired_sample_count": 30, "bootstrap_resamples": 2000}, "persistence_points_passed": 2, "persistence_points_required": 2, "rejection_reason": ""},
-      "validation": {"available": true, "passed": true, "effect_ns": 1.97, "minimum_effect_ns": 0.5, "noise_floor_ns": 0.1, "effect_ci_95_ns": {"lower": 1.76, "upper": 2.16, "paired_sample_count": 30, "bootstrap_resamples": 2000}, "persistence_points_passed": 2, "persistence_points_required": 2, "rejection_reason": ""},
-      "candidates": [{"accepted": true, "boundary_index": 7, "bracket_lower_bytes": 3145728, "bracket_upper_bytes": 4194304}],
-      "inferred_entries": 224,
-      "inferred_entries_method": "validated-bracket-range-midpoint-estimate",
-      "inferred_entries_min": 192,
-      "inferred_entries_max": 256
-    },
-    "l2_tlb_detection": {
-      "detected": true,
-      "segment_start_index": 7,
-      "boundary_index": 8,
-      "boundary_locality_bytes": 8388608,
-      "boundary_locality_kb": 8192,
-      "baseline_ns": 21.85142833333333,
-      "boundary_latency_ns": 35.431156666666666,
-      "step_ns": 13.579728333333335,
-      "step_percent": 0.6214572395992117,
-      "persistent_jump": true,
-      "overlaps_private_cache_knee": false,
-      "confidence": "High",
-      "discovery": {"available": true, "passed": true, "effect_ns": 6.58, "effect_ci_95_ns": {"lower": 6.11, "upper": 7.02, "paired_sample_count": 30, "bootstrap_resamples": 2000}, "persistence_points_passed": 2, "persistence_points_required": 2},
-      "validation": {"available": true, "passed": true, "effect_ns": 6.42, "effect_ci_95_ns": {"lower": 5.98, "upper": 6.88, "paired_sample_count": 30, "bootstrap_resamples": 2000}, "persistence_points_passed": 2, "persistence_points_required": 2},
-      "inferred_entries": 448,
-      "inferred_entries_method": "validated-bracket-range-midpoint-estimate",
-      "inferred_entries_min": 384,
-      "inferred_entries_max": 512
-    },
-    "large_locality_paired_comparison": {
-      "available": true,
-      "comparison_locality_mb": 512,
-      "spread_p50_ns": 100.0,
-      "packed_p50_ns": 94.0,
-      "translation_delta_p50_ns": 1.0,
-      "translation_delta_definition": "median of same-round (spread_latency_ns - packed_latency_ns)",
-      "spread_actual_pages": 32768,
-      "packed_actual_pages": 128,
-      "unique_cache_lines": 32768,
-      "active_cache_line_footprint_bytes": 2097152,
-      "pointer_nodes": 32768,
-      "interpretation": "cache-hot paired translation stress; not DRAM latency and not an isolated page-table-walk cost"
     }
-  }
+  ],
+  "sweep": [
+    {
+      "locality_bytes": 16384,
+      "locality_kb": 16,
+      "requested_pages": 1,
+      "effective_pages": 1,
+      "actual_pages": 1,
+      "packed_actual_pages": 1,
+      "pointer_nodes": 1,
+      "spread_pointers_per_page_max": 1,
+      "packed_pointers_per_page_max": 1,
+      "actual_unique_cache_lines": 1,
+      "active_cache_line_footprint_bytes": 64,
+      "short_cycle_diagnostic": true,
+      "refinement_source": "base",
+      "spread_p50_latency_ns": 25.957278,
+      "packed_p50_latency_ns": 20.844002,
+      "translation_delta_p50_ns": 5.072900
+    }
+  ],
+  "l1_tlb_detection": {
+    "detected": true,
+    "boundary_locality_kb": 4096,
+    "bracket_lower_bytes": 3145728,
+    "bracket_upper_bytes": 4194304,
+    "confidence": "High",
+    "inferred_entries": 224,
+    "inferred_entries_method": "validated-bracket-range-midpoint-estimate",
+    "inferred_entries_min": 192,
+    "inferred_entries_max": 256,
+    "primary_result": "inferred_entries_min..inferred_entries_max"
+  },
+  "l2_tlb_detection": {
+    "detected": true,
+    "boundary_locality_kb": 8192,
+    "confidence": "High",
+    "inferred_entries": 448,
+    "inferred_entries_min": 384,
+    "inferred_entries_max": 512,
+    "primary_result": "inferred_entries_min..inferred_entries_max"
+  },
+  "private_cache_knee": {"detected": true, "boundary_locality_kb": 1024},
+  "large_locality_paired_comparison": {
+    "available": true,
+    "comparison_locality_mb": 512,
+    "spread_p50_ns": 100.0,
+    "packed_p50_ns": 94.0,
+    "translation_delta_p50_ns": 1.0,
+    "spread_actual_pages": 32768,
+    "packed_actual_pages": 128,
+    "unique_cache_lines": 32768,
+    "active_cache_line_footprint_bytes": 2097152,
+    "pointer_nodes": 32768
+  },
+  "status": "complete",
+  "reason_code": "complete",
+  "results_complete": true,
+  "run_accepted": true,
+  "conclusions_valid": true,
+  "interruption_requested": false,
+  "diagnostic": null,
+  "interpretation": {"dram_residency": "unverified", "cache_residency": "unverified", "non_cacheable_requested": false},
+  "checkpoint_lifecycle": {
+    "checkpoint_failed": false,
+    "observation_point": "before-current-snapshot-preparation",
+    "prior_file_writer_attempts": 2,
+    "prior_successful_file_writes": 2,
+    "current_request": "terminal",
+    "current_persistence_success": null,
+    "snapshot_interval_loops": 1,
+    "checkpoint_policy": "bounded-loop-snapshots",
+    "file_checkpoint_failure_is_terminal_and_not_retried": true,
+    "stdout_intermediate_checkpoints_are_lazy": true
+  },
+  "quality_warnings": [],
+  "execution_time_sec": 4.410158791
 }
 ```
 
-The example abbreviates the adaptive rounds and most chain-diagnostic fields. Actual output includes
-`tlb_analysis.measurement_records` in execution order and per-point `measurements`; every complete record carries both raw
-pair members, pilot duration/access count, calibrated access count, verified virtual-page and buffer-relative cache-line
-diagnostics, pair order, and same-round delta. These diagnostics do not identify physical pages.
-`minimum_planned_base_validation_pairs` and `maximum_planned_base_validation_pairs` bound the adaptive base/validation
-scheduler tasks. `completed_base_validation_pairs`, `completed_large_locality_pairs`, and
+The example abbreviates the adaptive rounds and most chain-diagnostic fields. Actual output includes top-level
+`measurement_records[]` in execution order and per-point `sweep[].measurements[]`; every complete record carries both raw
+pair members, pilot duration/access count, Mach `pilot_cpu_raw` and `cpu_raw` ticks, `pilot_end_pointer_verified` /
+`end_pointer_verified`, `chain_protected_read_only`, `chain_permutation_sha256`, calibrated access count, verified
+virtual-page and buffer-relative cache-line diagnostics, pair order, and same-round delta. These diagnostics do not
+identify physical pages.
+Under `counters`, `minimum_planned_base_validation_pairs` and `maximum_planned_base_validation_pairs` bound the adaptive
+base/validation scheduler tasks. `completed_base_validation_pairs`, `completed_large_locality_pairs`, and
 `total_completed_measurement_pairs` state their pass scope explicitly; corresponding raw-measurement counters count the
 spread and packed members. `pass_summaries` records rounds, convergence, and completion reason for each executed pass.
 All configuration, task, and layout `seed` values are exact uint64 decimal strings. `active_cache_line_footprint_bytes` is
-`unique_cache_lines * 64`, so a
-512 MiB virtual locality on 16 KiB pages has 32,768 lines and a 2 MiB active footprint. Boundary inference uses the
-round-matched translation-delta matrix. Accepted and rejected candidates retain separate discovery/validation evidence and rejection reasons.
+`unique_cache_lines * 64`, so a 512 MiB virtual locality on 16 KiB pages has 32,768 lines and a 2 MiB active footprint.
+Boundary inference uses the round-matched translation-delta matrix. Accepted and rejected candidates retain separate
+discovery/validation evidence and rejection reasons.
 
 If the 512 MiB comparison cannot run, `large_locality_paired_comparison.available` is `false` and paired values are omitted.
-Schema 4 contains only the current fields. The bundled plotter independently reads historical schema 1-3 files but does not
-accept their field names in a schema 4 document. Each measurement
-contains calibrated `paired_control.spread.access_count` and `paired_control.packed.access_count` values. When analysis is
-interrupted, `conclusions_valid` is `false`, boundary objects contain a suppression reason, and no delta is published.
-Machine consumers accept conclusions only when `tlb_analysis.status` is `complete` and
-`tlb_analysis.conclusions_valid` is `true`.
-`validation_status: "not-run"` and `validation_complete: false` distinguish an unexecuted validation pass from
-`validation_status: "not-required"` after a complete run with no validation candidates. `validation_required` is true only
-after candidate-specific validation points have been planned; an interruption during the base pass can therefore report
-`validation_required: false`, `validation_status: "not-run"`, and zero planned validation points even though the methodology
-requires independent validation before accepting a boundary.
+Schema 5 contains only the current top-level fields. The bundled `plot_analyzetlb.py` plotter enforces `run_accepted == true`
+and `conclusions_valid == true` on Schema 5 while preserving independent historical support for Schemas 1–4. Each
+measurement contains calibrated `paired_control.spread.access_count` and `paired_control.packed.access_count` values. When
+analysis is interrupted, `run_accepted` and `conclusions_valid` are `false`, boundary objects contain a suppression reason,
+and no delta is published. Machine consumers accept conclusions only when `schema_version == 5`, `mode == "analyze_tlb"`,
+`status == "complete"`, `results_complete == true`, `run_accepted == true`, and `conclusions_valid == true`.
+`counters.validation_status: "not-run"` and `counters.validation_complete: false` distinguish an unexecuted validation pass
+from `counters.validation_status: "not-required"` after a complete run with no validation candidates.
+`counters.validation_required` is true only after candidate-specific validation points have been planned; an interruption
+during the base pass can therefore report `validation_required: false`, `validation_status: "not-run"`, and zero planned
+validation points even though the methodology requires independent validation before accepting a boundary.
 
 ### Pattern keys (schema 1)
 
@@ -2758,20 +3027,24 @@ jq '{pattern: .resolved_plan.patterns.strided_2mb,
      plans: [.resolved_plan.operation_plans[] | select(.pattern == "strided_2mb")]}' patterns.json
 
 # TLB L1 boundary locality (KB)
-jq '.tlb_analysis.l1_tlb_detection.boundary_locality_kb' tlb_analysis.json
+jq '.l1_tlb_detection.boundary_locality_kb' tlb_analysis.json
 
 # Standalone TLB large-locality paired translation delta P50 (ns)
-jq '.tlb_analysis.large_locality_paired_comparison.translation_delta_p50_ns' tlb_analysis.json
+jq '.large_locality_paired_comparison.translation_delta_p50_ns' tlb_analysis.json
 
-# Reject incomplete standalone TLB output
-jq -e 'select(.configuration.schema_version == 4 and
-              .tlb_analysis.status == "complete" and
-              .tlb_analysis.conclusions_valid == true)' tlb_analysis.json
+# Reject incomplete or unaccepted standalone TLB output
+jq -e 'select(.schema_version == 5 and .mode == "analyze_tlb" and
+              .methodology_version == "tlb-analysis-v5-arm64-paired-seeded-audited" and
+              (.configuration.output_file | type) == "string" and
+              .status == "complete" and .results_complete == true and
+              .run_accepted == true and .conclusions_valid == true)' tlb_analysis.json
 
-# Reject incomplete core-to-core output
-jq -e 'select(.configuration.schema_version == 2 and
-              .core_to_core_latency.status == "complete" and
-              .core_to_core_latency.measurements_complete == true)' core2core.json
+# Reject incomplete or unaccepted core-to-core output
+jq -e 'select(.schema_version == 3 and .mode == "analyze_core2core" and
+              .methodology_version == "core2core-v4-arm64-calibrated-balanced-128b-audited" and
+              (.configuration.output_file | type) == "string" and
+              .status == "complete" and .results_complete == true and
+              .run_accepted == true)' core2core.json
 
 # Reject incomplete sweep envelope
 jq -e 'select(.configuration.sweep_schema_version == 1 and
@@ -2780,10 +3053,12 @@ jq -e 'select(.configuration.sweep_schema_version == 1 and
 # Optional producer-consistency check; not part of the sweep acceptance predicate
 jq -e 'select(.completed_runs == .planned_runs)' sweep.json
 
-# Reject incomplete GPU schema 1 output and inspect validated headlines
-jq -e 'select(.mode == "gpu_bandwidth" and .schema_version == 1 and
+# Reject incomplete GPU schema 2 output and inspect validated headlines
+jq -e 'select(.mode == "gpu_bandwidth" and .schema_version == 2 and
+              .methodology_version == "gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited" and
+              (.configuration.output_file | type) == "string" and
               .status == "complete" and .results_complete == true and
-              .conclusions_valid == true) |
+              .run_accepted == true) |
        .aggregates |
        with_entries(.value = {headline_gb_s: .value.headline_gb_s,
                               sample_count: .value.sample_count,
@@ -2847,28 +3122,43 @@ each requires a non-empty `software.version` string as provenance, `schema_versi
 `cpu-latency-v1-arm64-calibrated-seeded-balanced`), `status == "complete"`, `results_complete == true`, `run_accepted == true`,
 a string `configuration.output_file`, and the expected types for the fields it consumes. Exact software-version equality
 is not a compatibility condition. These scripts do not translate legacy standard schema-3/2, unversioned historical JSON,
-other modes, or other methodology identities. The separately governed `plot_analyzetlb.py` retains its own TLB-history
-policy. CPU plotters do not accept GPU schema 1.
+other modes, or other methodology identities. The separately governed `plot_analyzetlb.py` requires `status == "complete"`,
+`results_complete == true`, `run_accepted == true`, and `conclusions_valid == true` on current TLB schema 5 while retaining
+independent historical support for TLB schemas 1–4. CPU plotters do not accept GPU payloads (and `plot_analyzetlb.py`
+explicitly rejects `mode == "gpu_bandwidth"` across all schema versions).
 
-### Independent CPU artifact verifiers (`verify_cpu_*_result.py`, `verify_patterns_result.py`)
+### Independent CPU, TLB, Core-to-Core, and GPU artifact verifiers (`verify_cpu_*_result.py`, `verify_patterns_result.py`, `verify_tlb_result.py`, `verify_core_to_core_result.py`, `verify_gpu_bandwidth_result.py`)
 
-Verify saved `-B` (`cpu_bandwidth`), `-L` (`cpu_latency`), or `-P` (`patterns`) schema-1 direct artifacts or schema-1 sweep envelopes
-independently without executing the benchmark:
+Verify saved `-B` (`cpu_bandwidth`), `-L` (`cpu_latency`), `-P` (`patterns`), `-T` (`analyze_tlb` schema 5), `-C`
+(`analyze_core2core` schema 3), or `-G` (`gpu_bandwidth` schema 2) direct artifacts (or schema-1 sweep envelopes for
+CPU/TLB/core-to-core) independently without executing the benchmark:
 
 ```bash
 python3 script-examples/verify_cpu_bandwidth_result.py cpu_bw.json --binary ./memory_benchmark --require-raw-timing
 python3 script-examples/verify_cpu_latency_result.py cpu_lat.json --binary ./memory_benchmark --require-raw-timing
 python3 script-examples/verify_patterns_result.py patterns.json --binary ./memory_benchmark --require-raw-timing
+python3 script-examples/verify_tlb_result.py tlb_analysis.json --binary ./memory_benchmark --require-raw-timing
+python3 script-examples/verify_core_to_core_result.py core2core.json --binary ./memory_benchmark --require-raw-timing
+python3 script-examples/verify_gpu_bandwidth_result.py gpu_bandwidth.json --binary ./memory_benchmark --require-gpu-timing
 make test-patterns-verifier
 make test-cpu-verifiers
+make test-tlb-verifier
+make test-core2core-verifier
+make test-gpu-verifier
 ```
 
 `--binary PATH` hashes the binary against `build_manifest.binary_sha256` without running it; `--require-raw-timing`
-rejects missing `cpu_raw` Mach ticks; `verify_cpu_latency_result.py` also accepts `--max-chain-nodes N` (default
-`8,388,608`); and `verify_patterns_result.py` also accepts `--max-random-indices N` (default `1,000,000`). Exit `0`
-means consistent and accepted (`run_accepted: true`), exit `1` means inconsistent or consistently unaccepted, and exit `2`
-means unsupported schema/methodology or bounded resource/evidence limit. See
-[API.md](API.md#independent-cpu-artifact-verifiers) for full details.
+rejects missing `cpu_raw` (plus `pilot_cpu_raw` for TLB, and `calibration_cpu_raw` / `headline_cpu_raw` for core-to-core)
+Mach ticks; `--require-gpu-timing` (on `verify_gpu_bandwidth_result.py`) rejects missing `"gpu-timestamps"` across
+completed calibrations and measurements; `verify_cpu_latency_result.py` also accepts `--max-chain-nodes N` (default `8,388,608`);
+`verify_patterns_result.py` accepts `--max-random-indices N` (default `1,000,000`); `verify_tlb_result.py` accepts
+`--max-work N` (default `20,000,000`, `0` to skip chain-oracle reconstruction); and `verify_core_to_core_result.py` and
+`verify_gpu_bandwidth_result.py` accept `--max-work N` (default `1,000,000`). Exit `0` means consistent and accepted (`run_accepted: true`), exit `1`
+means inconsistent or consistently unaccepted, and exit `2` means unsupported schema/methodology or bounded
+resource/evidence limit. See [API.md](API.md#independent-cpu-artifact-verifiers),
+[API.md](API.md#independent-tlb-artifact-verifier), [API.md](API.md#independent-core-to-core-artifact-verifier), and
+[API.md](API.md#independent-gpu-artifact-verifier) for
+full details.
 
 ### `script-examples/latency_test_script.sh`
 
@@ -3016,7 +3306,7 @@ versions are not a stability baseline for current patterns schema 1 and should n
 - **Inferring prefetch, cache-thrash, or TLB diagnoses from pattern ratios alone**: use controlled follow-up experiments;
   use `--analyze-tlb` for the supported TLB analysis.
 - **Calling GPU private storage VRAM or GPU GB/s verified DRAM bandwidth**: Apple Silicon private resources live in
-  unified system memory, and schema 1 deliberately says `dram_residency: "unverified"`.
+  unified system memory, and schema 2 deliberately says `dram_residency: "unverified"`.
 - **Treating GPU copy as one-way or CPU↔GPU bandwidth**: its exact numerator counts both the buffer read and write.
 - **Comparing CPU and GPU GB/s directly**: the shared unit and 2× copy convention do not align timing, kernels, cache,
   resource mode, dispatch, or validation semantics.
@@ -3056,17 +3346,35 @@ If using a box mode (`random-box`, `same-random-in-box`, `diff-random-in-box`), 
 ### Buffer size warnings/capping
 
 `--cpu-bandwidth`, `--cpu-latency`, `--patterns`, and `--gpu-bandwidth` enforce strict `memory_budget` preflight checks
-and reject oversized requests (`memory-budget-exceeded`) without silently truncating the working set. Only legacy
-`BenchmarkConfig`-based paths (`--analyze-tlb` candidate admission) apply `BenchmarkConfig` capping rules.
+and reject oversized requests (`memory-budget-exceeded`) without silently truncating the working set. `--analyze-tlb`
+automatically selects the largest `1024/512/256 MiB` candidate whose predicted peak fits the conservative TLB memory
+budget (`min(30% available, available - 1024 MiB)` or `384 MiB` fallback) via `tlb_runtime_policy` rather than accepting
+`--buffer-size`.
+
+### `--count` rejected or `measurement-limit-exceeded`
+
+`--cpu-bandwidth`, `--cpu-latency`, and `--patterns` accept `--count 1..100000`, and `--gpu-bandwidth` accepts
+`1..33333`. A larger value fails during parsing (`Invalid value for <option>: <value> (must be between 1 and <max>)`)
+with empty stdout and no JSON. An in-range count can still exceed the 100,000-measurement limit of one run once it is
+multiplied by the measurements per loop (`active targets * 3` in `--cpu-bandwidth`, `active targets` in `--cpu-latency`,
+`active patterns * 3` in `--patterns`). That work plan is rejected with `reason_code: "measurement-limit-exceeded"`, a
+non-zero exit status, and a `failed` document when JSON output is enabled. Lower `--count`, or reduce the active targets
+with `--buffer-size 0` or `--cache-size 0` where supported.
 
 ### GPU mode reports unsupported
 
-GPU schema 1 requires `MTLCreateSystemDefaultDevice`, `hasUnifiedMemory`, and Apple7-family capability. With a real
+GPU schema 2 requires `MTLCreateSystemDefaultDevice`, `hasUnifiedMemory`, and Apple7-family capability. With a real
 `--output` file, a valid command writes an `unsupported` audit checkpoint even when no measurement starts; with exact
 `--output -`, it emits that initialized payload once at the command boundary. Both return a non-zero process status. This
 is different from a CLI validation or backend-factory error before result initialization, which does not create result
 JSON and leaves stdout empty. Passing the capability check means the kernel contract is admitted; it does not make an
 unvalidated device a performance baseline.
+
+The `unsupported` document carries no measurement schedule: `measurements` and `loop_records` are empty arrays and
+`counters.planned_measurements` is `0`, while `counters.planned_loops` keeps the requested `--count`. The same shape
+applies to any `failed` result that ended without allocated suite resources (`max-buffer-length-exceeded`,
+`memory-budget-exceeded`, or a failed allocation), so read the top-level `status` and `reason_code` together with
+`backend` and `memory_budget` instead of looking for per-measurement rows.
 
 ### GPU result is incomplete or interrupted
 
@@ -3159,7 +3467,7 @@ Make sure you are passing `script-examples/final_output.txt` generated by the la
 - [TLB_ANALYSIS_WHITEPAPER.md](TLB_ANALYSIS_WHITEPAPER.md) - TLB analysis methodology and JSON schema
 - [CORE_TO_CORE_WHITEPAPER.md](CORE_TO_CORE_WHITEPAPER.md) - Core-to-Core Cache-Line Handoff Latency Benchmark: methodology, assembly protocol, scheduler-hint scenarios, and JSON contract
 - [GPU_BANDWIDTH_WHITEPAPER.md](GPU_BANDWIDTH_WHITEPAPER.md) - Metal GPU memory-bandwidth methodology, validation,
-  schema 1, capability boundaries, and maintenance policy
+  schema 2, capability boundaries, and maintenance policy
 - [LLM_MEMORY_PROFILE_WHITEPAPER.md](LLM_MEMORY_PROFILE_WHITEPAPER.md) - synthetic CPU and Metal
   decode/prefill methodology for both layouts, execution, schema 2, validation, and interpretation limits
 - [TECHNICAL_SPECIFICATION.md](TECHNICAL_SPECIFICATION.md) - architecture and implementation details

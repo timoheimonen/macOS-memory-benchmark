@@ -224,14 +224,22 @@ const char* cpu_bandwidth_run_status_to_string(
 std::string classify_cpu_bandwidth_duration_quality(
     double elapsed_seconds, bool timing_valid) noexcept;
 
-/** Initialize empty failed/interrupted result for preflight/setup failure serialization. */
+/**
+ * Initialize a failed result for preflight/setup failure serialization.
+ *
+ * A rejected plan (`!work_plan.valid`) schedules no targets, so the result
+ * holds `config.loop_count` empty loop records and no measurement rows. A valid
+ * plan keeps every scheduled row and marks it terminal. `config.loop_count` is
+ * expected to be the parser-validated value: one loop record is allocated per
+ * loop.
+ */
 void initialize_cpu_bandwidth_setup_failure_result(
     const CpuBandwidthConfig& config,
     const CpuBandwidthWorkPlan& work_plan,
     std::string_view reason_code,
     CpuBandwidthResult& result);
 
-/** Initialize empty failed/interrupted result with explicit run status & interruption flag. */
+/** Same as above with an explicit run status and interruption flag. */
 void initialize_cpu_bandwidth_setup_failure_result(
     const CpuBandwidthConfig& config,
     const CpuBandwidthWorkPlan& work_plan,

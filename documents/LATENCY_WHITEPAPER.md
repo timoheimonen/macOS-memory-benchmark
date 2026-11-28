@@ -50,7 +50,7 @@ The standalone primary mode is `-L` / `--cpu-latency`, mutually exclusive with t
 -b, --buffer-size <MB>              Main memory buffer size in MB (default: 512, 0 to omit)
 -k, --cache-size <KB>               Custom cache buffer size in KB (16-1048576, 0 to omit caches)
 -i, --iterations <n>                Fixed complete chain cycles (1-1000000000; default: auto-calibrate)
--r, --count <n>                     Number of benchmark loops (default: 3)
+-r, --count <n>                     Number of benchmark loops (1-100000; default: 3)
 -n, --latency-samples <n>           Sample windows per measurement (default: 1000, 0 to disable)
 -s, --latency-stride-bytes <B>      Pointer stride in bytes, 8-byte aligned (default: 256)
 -m, --latency-chain-mode <mode>     Chain mode: auto, global-random, random-box, same-random-in-box, diff-random-in-box
@@ -71,7 +71,7 @@ The standalone primary mode is `-L` / `--cpu-latency`, mutually exclusive with t
    - `--buffer-size`: `0 .. 2^53 - 1` (`9007199254740991`), default `512` MiB (`0` omits `main_memory`).
    - `--cache-size`: `0` or `16 .. 1048576` KiB (`0` omits caches; omitted auto-detects `l1` and `l2`).
    - `--iterations`: `1 .. 1000000000` (`10^9`) complete chain cycles (each target must also satisfy `complete_chain_cycles * node_count <= 4,000,000,000`).
-   - `--count`: `1 .. 2^53 - 1`, default `3`.
+   - `--count`: `1 .. 100000` (`kCpuLatencyMaxMeasurements`; every loop owns at least one measurement), default `3`.
    - `--latency-samples`: `0 .. 2147483647` (`INT_MAX`), default `1000`; `0` disables the separate sample-window pass.
    - `--latency-stride-bytes`: `8 .. 4294967295` (`UINT32_MAX`), must be a multiple of `8` (`sizeof(uintptr_t)`), default `256`.
    - `--latency-chain-mode`: `auto` (default), `global-random`, `random-box`, `same-random-in-box`, `diff-random-in-box` (canonicalized case-insensitively across `-`/`_`/space aliases).
@@ -117,7 +117,7 @@ box_count      = ceil(node_count / locality_nodes)
 | `kCpuLatencyMaxAccesses` | `4,000,000,000` (`4 * 10^9` dereferences per task) | `build_cpu_latency_target_execution_plan`, calibration cap, verifier |
 | `kCpuLatencyMinCompleteCycles` | `16` (floored at `min(16, max_cycles)`) | Auto-calibration cycle floor |
 | `kMinPilotAccesses` | `16,384` | Initial auto-calibration pilot floor |
-| `kCpuLatencyMaxMeasurements` | `100,000` (`loop_count * active_targets.size()`) | `build_cpu_latency_work_plan`, verifier |
+| `kCpuLatencyMaxMeasurements` | `100,000` (`loop_count * active_targets.size()`) | CLI `--count` upper bound, `build_cpu_latency_work_plan`, verifier |
 | `kCpuLatencyMaxTargetPlans` | `4,096` | Plan table cap / verifier |
 | `kCpuLatencyCvWarningPct` | `7.5%` (`CV > 7.5` with `n >= 3`) | `aggregates` quality warning |
 
@@ -327,6 +327,7 @@ target_order_balance_complete, seeds, counters, checkpoint_lifecycle,
 loop_records, environment, quality_warnings
 ```
 
+- **Rejected work plan (`!work_plan.valid`)**: When `build_cpu_latency_work_plan` rejects the request (for example `measurement-limit-exceeded`, `work-cap-exceeded`, or `memory-budget-exceeded`), a direct run writes one terminal `status: "failed"` document whose top-level `reason_code` equals `resolved_plan.reason_code`. The plan keeps its target geometry internally but schedules no targets (`scheduled_targets()` is empty): `resolved_plan.targets`, `resolved_plan.resources`, `resolved_plan.chain_identities`, `resolved_plan.frozen_plan_refs`, `calibration.attempts`, and `aggregates.targets` are `{}`, `resolved_plan.target_plans` and `measurements` are `[]`, `counters.planned_measurements` is `0`, `seeds.target_domain_seeds` is `{}` (no per-target chain seed and no `--compare-locality` seed), and `loop_records` keeps `loop_count` entries with empty `planned_order`, `realized_order`, and `measurement_indexes`. With `--compare-locality`, `locality_comparison` stays an object with empty `rounds` and `aggregates.locality_comparison` stays an object with `null` values. `resolved_plan.plan_identity` is `cpu-latency-work-plan-v1|invalid` when the rejection precedes identity construction and the resolved identity otherwise. The failure document therefore grows with `loop_count` only, and `--count` is bounded by the parser.
 - **Encoding rules**: `completed_accesses` and `completed_chain_cycles` in `measurements[]` (and `locality_comparison.rounds[]`) are JSON integers `<= 2^53 - 1`, whereas `counters.planned_accesses`, `counters.completed_accesses`, `resolved_plan.targets.<t>.bytes`, `chain_seed_uint64_decimal`, Mach ticks, and `sample_delta_ticks[]` are canonical unsigned decimal strings (`0` or `[1-9][0-9]*`).
 - **Sweep envelope**: `--sweep` writes schema-1 sweep JSON (`configuration.mode: "sweep"`, `base_mode: "cpu_latency"`, `sweep_schema_version: 1`) across `buffer-size`, `cache-size`, `latency-tlb-locality-kb`, `latency-stride-bytes`, and `latency-chain-mode`, embedding nested schema-1 documents with `configuration.output_file: ""`.
 

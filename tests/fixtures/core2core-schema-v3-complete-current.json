@@ -1,0 +1,901 @@
+{
+  "schema_version": 3,
+  "mode": "analyze_core2core",
+  "methodology_version": "core2core-v4-arm64-calibrated-balanced-128b-audited",
+  "component_identities": {
+    "version": "core2core-components-v1",
+    "asm_protocol_version": "core2core-arm64-ldar-stlr-128b-v1",
+    "schedule_policy": "cyclic-latin-square-across-count-loops",
+    "run_policy_version": "bounded-loop-snapshots-v1"
+  },
+  "software": {
+    "version": "0.66.0",
+    "timestamp": "2026-11-28T06:56:40Z"
+  },
+  "build_manifest": {
+    "binary_sha256": "2e1f2f879238c44328cec26ab194e62d01fa27bf5e1f644b24e82c1141c30e03",
+    "compile_flags": {
+      "asflags": "-arch arm64",
+      "cxxflags": "-Wall -O3 -std=c++17 -arch arm64 -pthread -Isrc",
+      "test_cxxflags": "-Wall -g -std=c++17 -arch arm64 -pthread -Isrc -I/opt/homebrew/opt/googletest/include"
+    },
+    "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)\nTarget: arm64-apple-darwin27.2.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+    "git_commit": "8902d1a6cf1b1a398860b7392bf8edb1c30cf704",
+    "git_dirty": true,
+    "link_flags": "-pthread -framework Metal -framework Foundation",
+    "manifest_version": 1,
+    "min_os": "26.0",
+    "reason_code": "valid",
+    "sdk": "27.2",
+    "status": "available",
+    "target_arch": "arm64-apple-darwin27.2.0"
+  },
+  "configuration": {
+    "loop_count": 3,
+    "latency_samples": 5,
+    "minimum_warmup_round_trips": 20000,
+    "minimum_headline_round_trips": 1000000,
+    "minimum_sample_window_round_trips": 2000,
+    "maximum_round_trips_per_phase": 100000000,
+    "calibration_warmup_round_trips": 1000000,
+    "calibration_round_trips": 100000,
+    "warmup_target_seconds": 0.025,
+    "headline_target_seconds": 0.25,
+    "headline_duration_window_seconds": {
+      "minimum": 0.1,
+      "maximum": 0.3
+    },
+    "sample_window_target_seconds": 0.001,
+    "scenario_schedule": "cyclic-latin-square-across-count-loops",
+    "headline_aggregate": "median-p50",
+    "repeatability_cv_warning_pct": 7.5,
+    "output_file": "tests/fixtures/core2core-schema-v3-complete-current.json",
+    "argv": [
+      "./memory_benchmark",
+      "-C",
+      "--count",
+      "3",
+      "--latency-samples",
+      "5",
+      "-o",
+      "tests/fixtures/core2core-schema-v3-complete-current.json"
+    ],
+    "resolved_sources": {
+      "count": "explicit",
+      "latency_samples": "explicit"
+    }
+  },
+  "timing": {
+    "mach_timebase": {
+      "numer": 125,
+      "denom": 3
+    }
+  },
+  "scenarios": [
+    {
+      "name": "no_affinity_hint",
+      "status": "measured",
+      "status_reason": null,
+      "planned_loops": 3,
+      "completed_loops": 3,
+      "work_plan": {
+        "calibrated": true,
+        "calibration_warmup_round_trips": 1000000,
+        "calibration_round_trips": 100000,
+        "calibration_elapsed_seconds": 0.007273583333333333,
+        "calibration_round_trip_ns": 72.73583333333333,
+        "warmup_round_trips": 343710,
+        "headline_round_trips": 3437096,
+        "sample_window_round_trips": 13749
+      },
+      "calibration_cpu_raw": {
+        "start_ticks": "24047150716457",
+        "stop_ticks": "24047150891023",
+        "delta_ticks": "174566",
+        "timebase_numer": 125,
+        "timebase_denom": 3
+      },
+      "round_trip_ns": {
+        "values": [
+          67.87431647724318,
+          68.17947961496178,
+          81.31866019065708
+        ],
+        "statistics": {
+          "sample_count": 3,
+          "average": 72.45748542762068,
+          "min": 67.87431647724318,
+          "max": 81.31866019065708,
+          "median": 68.17947961496178,
+          "p90": 78.69082407551802,
+          "p95": 80.00474213308756,
+          "p99": 81.05587657914317,
+          "stddev": 7.6755191857593905,
+          "coefficient_of_variation_pct": 10.593134912785,
+          "median_absolute_deviation": 0.30516313771859416
+        }
+      },
+      "headline_round_trip_ns": 68.17947961496178,
+      "headline_statistic": "median-p50",
+      "one_way_estimate_ns": {
+        "values": [
+          33.93715823862159,
+          34.08973980748089,
+          40.65933009532854
+        ],
+        "statistics": {
+          "sample_count": 3,
+          "average": 36.22874271381034,
+          "min": 33.93715823862159,
+          "max": 40.65933009532854,
+          "median": 34.08973980748089,
+          "p90": 39.34541203775901,
+          "p95": 40.00237106654378,
+          "p99": 40.52793828957159,
+          "stddev": 3.8377595928796953,
+          "coefficient_of_variation_pct": 10.593134912785,
+          "median_absolute_deviation": 0.15258156885929708
+        }
+      },
+      "samples_ns": {
+        "values": [
+          66.78970591800615,
+          67.42914636215967,
+          82.14233762455451,
+          72.2991975173952,
+          69.58687904574879,
+          65.15019274129027,
+          65.27747472543457,
+          66.19572332533275,
+          65.98964773195627,
+          78.06325308507286,
+          88.80342812810628,
+          71.62642131548961,
+          69.42929182728442,
+          66.36846316095716,
+          66.36543263752516
+        ],
+        "statistics": {
+          "sample_count": 15,
+          "average": 70.76777300975424,
+          "min": 65.15019274129027,
+          "max": 88.80342812810628,
+          "median": 67.42914636215967,
+          "p90": 80.51070380876185,
+          "p95": 84.14066477562004,
+          "p99": 87.87087545760903,
+          "stddev": 6.996421850831629,
+          "coefficient_of_variation_pct": 9.886451916280143,
+          "median_absolute_deviation": 2.151671636725098
+        }
+      },
+      "thread_hints": {
+        "qos_requested": true,
+        "affinity_requested": false,
+        "initiator_affinity_tag": 0,
+        "responder_affinity_tag": 0,
+        "all_measured_initiator_qos_applied": true,
+        "all_measured_responder_qos_applied": true,
+        "all_measured_initiator_affinity_applied": false,
+        "all_measured_responder_affinity_applied": false
+      },
+      "loop_records": [
+        {
+          "loop_index": 0,
+          "order_position": 0,
+          "status": "measured",
+          "status_reason": null,
+          "headline_elapsed_seconds": 0.23329054166666666,
+          "headline_cpu_raw": {
+            "start_ticks": "24047155285231",
+            "stop_ticks": "24047160884204",
+            "delta_ticks": "5598973",
+            "timebase_numer": 125,
+            "timebase_denom": 3
+          },
+          "round_trip_ns": 67.87431647724318,
+          "one_way_estimate_ns": 33.93715823862159,
+          "duration_quality": "within-target-window",
+          "sample_window_range": {
+            "start_index": 0,
+            "count": 5
+          },
+          "sample_window_delta_ticks": [
+            "22039",
+            "22250",
+            "27105",
+            "23857",
+            "22962"
+          ],
+          "thread_hints": {
+            "initiator": {
+              "qos_applied": true,
+              "qos_code": 0,
+              "affinity_requested": false,
+              "affinity_applied": false,
+              "affinity_code": 0,
+              "affinity_tag": 0
+            },
+            "responder": {
+              "qos_applied": true,
+              "qos_code": 0,
+              "affinity_requested": false,
+              "affinity_applied": false,
+              "affinity_code": 0,
+              "affinity_tag": 0
+            }
+          }
+        },
+        {
+          "loop_index": 1,
+          "order_position": 2,
+          "status": "measured",
+          "status_reason": null,
+          "headline_elapsed_seconds": 0.23433941666666666,
+          "headline_cpu_raw": {
+            "start_ticks": "24047187613074",
+            "stop_ticks": "24047193237220",
+            "delta_ticks": "5624146",
+            "timebase_numer": 125,
+            "timebase_denom": 3
+          },
+          "round_trip_ns": 68.17947961496178,
+          "one_way_estimate_ns": 34.08973980748089,
+          "duration_quality": "within-target-window",
+          "sample_window_range": {
+            "start_index": 5,
+            "count": 5
+          },
+          "sample_window_delta_ticks": [
+            "21498",
+            "21540",
+            "21843",
+            "21775",
+            "25759"
+          ],
+          "thread_hints": {
+            "initiator": {
+              "qos_applied": true,
+              "qos_code": 0,
+              "affinity_requested": false,
+              "affinity_applied": false,
+              "affinity_code": 0,
+              "affinity_tag": 0
+            },
+            "responder": {
+              "qos_applied": true,
+              "qos_code": 0,
+              "affinity_requested": false,
+              "affinity_applied": false,
+              "affinity_code": 0,
+              "affinity_tag": 0
+            }
+          }
+        },
+        {
+          "loop_index": 2,
+          "order_position": 1,
+          "status": "measured",
+          "status_reason": null,
+          "headline_elapsed_seconds": 0.2795000416666667,
+          "headline_cpu_raw": {
+            "start_ticks": "24047200831151",
+            "stop_ticks": "24047207539152",
+            "delta_ticks": "6708001",
+            "timebase_numer": 125,
+            "timebase_denom": 3
+          },
+          "round_trip_ns": 81.31866019065708,
+          "one_way_estimate_ns": 40.65933009532854,
+          "duration_quality": "within-target-window",
+          "sample_window_range": {
+            "start_index": 10,
+            "count": 5
+          },
+          "sample_window_delta_ticks": [
+            "29303",
+            "23635",
+            "22910",
+            "21900",
+            "21899"
+          ],
+          "thread_hints": {
+            "initiator": {
+              "qos_applied": true,
+              "qos_code": 0,
+              "affinity_requested": false,
+              "affinity_applied": false,
+              "affinity_code": 0,
+              "affinity_tag": 0
+            },
+            "responder": {
+              "qos_applied": true,
+              "qos_code": 0,
+              "affinity_requested": false,
+              "affinity_applied": false,
+              "affinity_code": 0,
+              "affinity_tag": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "same_affinity_tag",
+      "status": "measured",
+      "status_reason": null,
+      "planned_loops": 3,
+      "completed_loops": 3,
+      "work_plan": {
+        "calibrated": true,
+        "calibration_warmup_round_trips": 1000000,
+        "calibration_round_trips": 100000,
+        "calibration_elapsed_seconds": 0.007271166666666667,
+        "calibration_round_trip_ns": 72.71166666666667,
+        "warmup_round_trips": 343824,
+        "headline_round_trips": 3438238,
+        "sample_window_round_trips": 13753
+      },
+      "calibration_cpu_raw": {
+        "start_ticks": "24047152666587",
+        "stop_ticks": "24047152841095",
+        "delta_ticks": "174508",
+        "timebase_numer": 125,
+        "timebase_denom": 3
+      },
+      "round_trip_ns": {
+        "values": [
+          69.28216817257366,
+          69.26628067438419,
+          70.56112995474233
+        ],
+        "statistics": {
+          "sample_count": 3,
+          "average": 69.70319293390007,
+          "min": 69.26628067438419,
+          "max": 70.56112995474233,
+          "median": 69.28216817257366,
+          "p90": 70.3053375983086,
+          "p95": 70.43323377652547,
+          "p99": 70.53555071909896,
+          "stddev": 0.74303771906173,
+          "coefficient_of_variation_pct": 1.0660024136431696,
+          "median_absolute_deviation": 0.015887498189471216
+        }
+      },
+      "headline_round_trip_ns": 69.28216817257366,
+      "headline_statistic": "median-p50",
+      "one_way_estimate_ns": {
+        "values": [
+          34.64108408628683,
+          34.633140337192096,
+          35.280564977371164
+        ],
+        "statistics": {
+          "sample_count": 3,
+          "average": 34.851596466950035,
+          "min": 34.633140337192096,
+          "max": 35.280564977371164,
+          "median": 34.64108408628683,
+          "p90": 35.1526687991543,
+          "p95": 35.216616888262735,
+          "p99": 35.26777535954948,
+          "stddev": 0.371518859530865,
+          "coefficient_of_variation_pct": 1.0660024136431696,
+          "median_absolute_deviation": 0.007943749094735608
+        }
+      },
+      "samples_ns": {
+        "values": [
+          67.28531956664001,
+          79.42812477277685,
+          61.204828037519086,
+          61.10484985094161,
+          59.65668096657699,
+          74.14745873627572,
+          73.14767687050099,
+          73.75966455803582,
+          75.0078770692455,
+          73.97173949926076,
+          66.60970939673768,
+          68.64562883249715,
+          68.12756004750479,
+          95.07016650912529,
+          78.55255822971957
+        ],
+        "statistics": {
+          "sample_count": 15,
+          "average": 71.71465619622386,
+          "min": 59.65668096657699,
+          "max": 95.07016650912529,
+          "median": 73.14767687050099,
+          "p90": 79.07789815555394,
+          "p95": 84.12073729368137,
+          "p99": 92.8802806660365,
+          "stddev": 8.929138359791143,
+          "coefficient_of_variation_pct": 12.450925422216983,
+          "median_absolute_deviation": 5.404881359218578
+        }
+      },
+      "thread_hints": {
+        "qos_requested": true,
+        "affinity_requested": true,
+        "initiator_affinity_tag": 1,
+        "responder_affinity_tag": 1,
+        "all_measured_initiator_qos_applied": true,
+        "all_measured_responder_qos_applied": true,
+        "all_measured_initiator_affinity_applied": false,
+        "all_measured_responder_affinity_applied": false
+      },
+      "loop_records": [
+        {
+          "loop_index": 0,
+          "order_position": 1,
+          "status": "measured",
+          "status_reason": null,
+          "headline_elapsed_seconds": 0.23820858333333333,
+          "headline_cpu_raw": {
+            "start_ticks": "24047161603026",
+            "stop_ticks": "24047167320032",
+            "delta_ticks": "5717006",
+            "timebase_numer": 125,
+            "timebase_denom": 3
+          },
+          "round_trip_ns": 69.28216817257366,
+          "one_way_estimate_ns": 34.64108408628683,
+          "duration_quality": "within-target-window",
+          "sample_window_range": {
+            "start_index": 0,
+            "count": 5
+          },
+          "sample_window_delta_ticks": [
+            "22209",
+            "26217",
+            "20202",
+            "20169",
+            "19691"
+          ],
+          "thread_hints": {
+            "initiator": {
+              "qos_applied": true,
+              "qos_code": 0,
+              "affinity_requested": true,
+              "affinity_applied": false,
+              "affinity_code": 46,
+              "affinity_tag": 1
+            },
+            "responder": {
+              "qos_applied": true,
+              "qos_code": 0,
+              "affinity_requested": true,
+              "affinity_applied": false,
+              "affinity_code": 46,
+              "affinity_tag": 1
+            }
+          }
+        },
+        {
+          "loop_index": 1,
+          "order_position": 0,
+          "status": "measured",
+          "status_reason": null,
+          "headline_elapsed_seconds": 0.23815395833333333,
+          "headline_cpu_raw": {
+            "start_ticks": "24047174696798",
+            "stop_ticks": "24047180412493",
+            "delta_ticks": "5715695",
+            "timebase_numer": 125,
+            "timebase_denom": 3
+          },
+          "round_trip_ns": 69.26628067438419,
+          "one_way_estimate_ns": 34.633140337192096,
+          "duration_quality": "within-target-window",
+          "sample_window_range": {
+            "start_index": 5,
+            "count": 5
+          },
+          "sample_window_delta_ticks": [
+            "24474",
+            "24144",
+            "24346",
+            "24758",
+            "24416"
+          ],
+          "thread_hints": {
+            "initiator": {
+              "qos_applied": true,
+              "qos_code": 0,
+              "affinity_requested": true,
+              "affinity_applied": false,
+              "affinity_code": 46,
+              "affinity_tag": 1
+            },
+            "responder": {
+              "qos_applied": true,
+              "qos_code": 0,
+              "affinity_requested": true,
+              "affinity_applied": false,
+              "affinity_code": 46,
+              "affinity_tag": 1
+            }
+          }
+        },
+        {
+          "loop_index": 2,
+          "order_position": 2,
+          "status": "measured",
+          "status_reason": null,
+          "headline_elapsed_seconds": 0.24260595833333334,
+          "headline_cpu_raw": {
+            "start_ticks": "24047208244304",
+            "stop_ticks": "24047214066847",
+            "delta_ticks": "5822543",
+            "timebase_numer": 125,
+            "timebase_denom": 3
+          },
+          "round_trip_ns": 70.56112995474233,
+          "one_way_estimate_ns": 35.280564977371164,
+          "duration_quality": "within-target-window",
+          "sample_window_range": {
+            "start_index": 10,
+            "count": 5
+          },
+          "sample_window_delta_ticks": [
+            "21986",
+            "22658",
+            "22487",
+            "31380",
+            "25928"
+          ],
+          "thread_hints": {
+            "initiator": {
+              "qos_applied": true,
+              "qos_code": 0,
+              "affinity_requested": true,
+              "affinity_applied": false,
+              "affinity_code": 46,
+              "affinity_tag": 1
+            },
+            "responder": {
+              "qos_applied": true,
+              "qos_code": 0,
+              "affinity_requested": true,
+              "affinity_applied": false,
+              "affinity_code": 46,
+              "affinity_tag": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "different_affinity_tags",
+      "status": "measured",
+      "status_reason": null,
+      "planned_loops": 3,
+      "completed_loops": 3,
+      "work_plan": {
+        "calibrated": true,
+        "calibration_warmup_round_trips": 1000000,
+        "calibration_round_trips": 100000,
+        "calibration_elapsed_seconds": 0.007008083333333333,
+        "calibration_round_trip_ns": 70.08083333333333,
+        "warmup_round_trips": 356731,
+        "headline_round_trips": 3567310,
+        "sample_window_round_trips": 14270
+      },
+      "calibration_cpu_raw": {
+        "start_ticks": "24047154538656",
+        "stop_ticks": "24047154706850",
+        "delta_ticks": "168194",
+        "timebase_numer": 125,
+        "timebase_denom": 3
+      },
+      "round_trip_ns": {
+        "values": [
+          69.74643825926725,
+          67.98466491558065,
+          70.44356718834827
+        ],
+        "statistics": {
+          "sample_count": 3,
+          "average": 69.39155678773206,
+          "min": 67.98466491558065,
+          "max": 70.44356718834827,
+          "median": 69.74643825926725,
+          "p90": 70.30414140253207,
+          "p95": 70.37385429544017,
+          "p99": 70.42962460976665,
+          "stddev": 1.2672828180341893,
+          "coefficient_of_variation_pct": 1.8262781189803714,
+          "median_absolute_deviation": 0.6971289290810176
+        }
+      },
+      "headline_round_trip_ns": 69.74643825926725,
+      "headline_statistic": "median-p50",
+      "one_way_estimate_ns": {
+        "values": [
+          34.873219129633625,
+          33.992332457790326,
+          35.221783594174134
+        ],
+        "statistics": {
+          "sample_count": 3,
+          "average": 34.69577839386603,
+          "min": 33.992332457790326,
+          "max": 35.221783594174134,
+          "median": 34.873219129633625,
+          "p90": 35.152070701266034,
+          "p95": 35.186927147720084,
+          "p99": 35.214812304883324,
+          "stddev": 0.6336414090170946,
+          "coefficient_of_variation_pct": 1.8262781189803714,
+          "median_absolute_deviation": 0.3485644645405088
+        }
+      },
+      "samples_ns": {
+        "values": [
+          60.634197617379115,
+          58.958187339406685,
+          58.47348750291987,
+          58.67495912170053,
+          58.9260686755431,
+          69.32959588881103,
+          66.89149731371175,
+          68.17040411118897,
+          65.67390796542864,
+          65.67390796542864,
+          73.61305769679981,
+          74.70217238962859,
+          69.9778089231488,
+          74.39850502219109,
+          104.56377014716188
+        ],
+        "statistics": {
+          "sample_count": 15,
+          "average": 68.57743517869656,
+          "min": 58.47348750291987,
+          "max": 104.56377014716188,
+          "median": 66.89149731371175,
+          "p90": 74.58070544265358,
+          "p95": 83.66065171688854,
+          "p99": 100.3831464611072,
+          "stddev": 11.535935996279871,
+          "coefficient_of_variation_pct": 16.821766469130775,
+          "median_absolute_deviation": 6.721560383088061
+        }
+      },
+      "thread_hints": {
+        "qos_requested": true,
+        "affinity_requested": true,
+        "initiator_affinity_tag": 1,
+        "responder_affinity_tag": 2,
+        "all_measured_initiator_qos_applied": true,
+        "all_measured_responder_qos_applied": true,
+        "all_measured_initiator_affinity_applied": false,
+        "all_measured_responder_affinity_applied": false
+      },
+      "loop_records": [
+        {
+          "loop_index": 0,
+          "order_position": 2,
+          "status": "measured",
+          "status_reason": null,
+          "headline_elapsed_seconds": 0.24880716666666666,
+          "headline_cpu_raw": {
+            "start_ticks": "24047168012113",
+            "stop_ticks": "24047173983485",
+            "delta_ticks": "5971372",
+            "timebase_numer": 125,
+            "timebase_denom": 3
+          },
+          "round_trip_ns": 69.74643825926725,
+          "one_way_estimate_ns": 34.873219129633625,
+          "duration_quality": "within-target-window",
+          "sample_window_range": {
+            "start_index": 0,
+            "count": 5
+          },
+          "sample_window_delta_ticks": [
+            "20766",
+            "20192",
+            "20026",
+            "20095",
+            "20181"
+          ],
+          "thread_hints": {
+            "initiator": {
+              "qos_applied": true,
+              "qos_code": 0,
+              "affinity_requested": true,
+              "affinity_applied": false,
+              "affinity_code": 46,
+              "affinity_tag": 1
+            },
+            "responder": {
+              "qos_applied": true,
+              "qos_code": 0,
+              "affinity_requested": true,
+              "affinity_applied": false,
+              "affinity_code": 46,
+              "affinity_tag": 2
+            }
+          }
+        },
+        {
+          "loop_index": 1,
+          "order_position": 1,
+          "status": "measured",
+          "status_reason": null,
+          "headline_elapsed_seconds": 0.242522375,
+          "headline_cpu_raw": {
+            "start_ticks": "24047181128351",
+            "stop_ticks": "24047186948888",
+            "delta_ticks": "5820537",
+            "timebase_numer": 125,
+            "timebase_denom": 3
+          },
+          "round_trip_ns": 67.98466491558065,
+          "one_way_estimate_ns": 33.992332457790326,
+          "duration_quality": "within-target-window",
+          "sample_window_range": {
+            "start_index": 5,
+            "count": 5
+          },
+          "sample_window_delta_ticks": [
+            "23744",
+            "22909",
+            "23347",
+            "22492",
+            "22492"
+          ],
+          "thread_hints": {
+            "initiator": {
+              "qos_applied": true,
+              "qos_code": 0,
+              "affinity_requested": true,
+              "affinity_applied": false,
+              "affinity_code": 46,
+              "affinity_tag": 1
+            },
+            "responder": {
+              "qos_applied": true,
+              "qos_code": 0,
+              "affinity_requested": true,
+              "affinity_applied": false,
+              "affinity_code": 46,
+              "affinity_tag": 2
+            }
+          }
+        },
+        {
+          "loop_index": 2,
+          "order_position": 0,
+          "status": "measured",
+          "status_reason": null,
+          "headline_elapsed_seconds": 0.25129404166666663,
+          "headline_cpu_raw": {
+            "start_ticks": "24047193994129",
+            "stop_ticks": "24047200025186",
+            "delta_ticks": "6031057",
+            "timebase_numer": 125,
+            "timebase_denom": 3
+          },
+          "round_trip_ns": 70.44356718834827,
+          "one_way_estimate_ns": 35.221783594174134,
+          "duration_quality": "within-target-window",
+          "sample_window_range": {
+            "start_index": 10,
+            "count": 5
+          },
+          "sample_window_delta_ticks": [
+            "25211",
+            "25584",
+            "23966",
+            "25480",
+            "35811"
+          ],
+          "thread_hints": {
+            "initiator": {
+              "qos_applied": true,
+              "qos_code": 0,
+              "affinity_requested": true,
+              "affinity_applied": false,
+              "affinity_code": 46,
+              "affinity_tag": 1
+            },
+            "responder": {
+              "qos_applied": true,
+              "qos_code": 0,
+              "affinity_requested": true,
+              "affinity_applied": false,
+              "affinity_code": 46,
+              "affinity_tag": 2
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "status": "complete",
+  "reason_code": "complete",
+  "results_complete": true,
+  "run_accepted": true,
+  "counters": {
+    "planned_scenarios": 3,
+    "completed_scenarios": 3,
+    "planned_loops": 3,
+    "attempted_loops": 3,
+    "completed_loops": 3,
+    "planned_measurements": 9,
+    "attempted_measurements": 9,
+    "terminal_measurements": 9,
+    "measured_measurements": 9,
+    "planned_round_trips": "35087307",
+    "completed_round_trips": "35087307"
+  },
+  "interruption_requested": false,
+  "scenario_order_balance_complete": true,
+  "diagnostic": null,
+  "interpretation": {
+    "hard_pinning_supported": false,
+    "affinity_tags_are_hints": true,
+    "affinity_hint_comparison_interpretable": false,
+    "shared_state_isolation_bytes": 128,
+    "sample_windows_run_as_separate_pass_after_headline": true,
+    "comparability_requires": [
+      "same-methodology-version",
+      "same-asm-protocol-version",
+      "same-work-plan",
+      "same-software-version",
+      "sufficiently-similar-hardware",
+      "sufficiently-similar-thermal-and-power-state"
+    ]
+  },
+  "checkpoint_lifecycle": {
+    "checkpoint_failed": false,
+    "observation_point": "before-current-snapshot-preparation",
+    "prior_file_writer_attempts": 2,
+    "prior_successful_file_writes": 2,
+    "current_request": "terminal",
+    "current_persistence_success": null,
+    "snapshot_interval_loops": 1,
+    "checkpoint_policy": "bounded-loop-snapshots",
+    "file_checkpoint_failure_is_terminal_and_not_retried": true,
+    "stdout_intermediate_checkpoints_are_lazy": true
+  },
+  "environment": {
+    "processor_name": "Apple M4",
+    "macos_version": "27.2.1",
+    "performance_core_count": 4,
+    "efficiency_core_count": 6,
+    "logical_core_count": 10,
+    "page_size_bytes": "16384",
+    "l1_data_cache_bytes": "131072",
+    "l2_data_cache_bytes": "16777216",
+    "available_memory_bytes": "11080302592",
+    "available_memory_source": "mach-free-plus-inactive-rounded-mib",
+    "main_thread_qos": {
+      "requested": false,
+      "applied": false,
+      "code": 0
+    },
+    "start": {
+      "thermal_state": "nominal",
+      "low_power_mode_available": true,
+      "low_power_mode_enabled": false,
+      "physical_memory_bytes": "25769803776"
+    },
+    "end": {
+      "thermal_state": "nominal",
+      "low_power_mode_available": true,
+      "low_power_mode_enabled": false,
+      "physical_memory_bytes": "25769803776"
+    }
+  },
+  "quality_warnings": [
+    "no_affinity_hint-high-cv",
+    "affinity-hints-not-applied"
+  ],
+  "execution_time_sec": 2.717398833
+}

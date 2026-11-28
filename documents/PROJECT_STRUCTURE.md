@@ -13,15 +13,15 @@ This document describes the layout of project files, organized by purpose. It is
    - [documents/ — Project documentation](#documents--project-documentation)
 2. [src/ — Source code](#2-src--source-code)
    - [src/asm/](#21-srcasm--arm64-assembly-kernels)
-   - [src/benchmark/](#22-srcbenchmark--core-infrastructure)
+   - [src/core_to_core/](#22-srccore_to_core--standalone-core-to-core-latency-mode)
    - [src/core/](#23-srccore--core-utilities)
    - [src/cpu_bandwidth/](#24-srccpu_bandwidth--standalone-cpu-bandwidth-mode)
    - [src/cpu_latency/](#25-srccpu_latency--standalone-cpu-latency-mode)
    - [src/output/](#26-srcoutput--output-layer)
    - [src/gpu_bandwidth/](#27-srcgpu_bandwidth--metal-gpu-bandwidth)
    - [src/llm_memory/](#28-srcllm_memory--synthetic-llm-memory-profile)
-   - [src/pattern_benchmark/](#29-srcpattern_benchmark--pattern-access-benchmarks)
-   - [src/warmup/](#210-srcwarmup--pre-benchmark-warm-up)
+   - [src/pattern_benchmark/](#29-srcpattern_benchmark--standalone-patterns-mode)
+   - [src/tlb_analysis/](#210-srctlb_analysis--standalone-tlb-analysis-mode)
    - [src/utils/](#211-srcutils--shared-utilities)
    - [src/third_party/](#212-srcthird_party--vendored-dependencies)
 3. [tests/ — Test suite](#3-tests--test-suite)
@@ -38,7 +38,7 @@ This document describes the layout of project files, organized by purpose. It is
 
 | File | Purpose |
 |---|---|
-| `main.cpp` | Program entry point; handles bare zero-argument help early before timer creation/mode scan, wraps mode selection and argument parsing in exception boundaries, dispatches standalone CPU bandwidth (`-B`), CPU latency (`-L`), patterns (`-P`), LLM (`-M`), GPU (`-G`), and core-to-core (`-C`) paths before the general parser, rejects modifier-only invocations with no primary mode before output-session setup, and runs the TLB (`-T`) and TLB sweep pipelines; each standalone command boundary owns its output-session lifetime |
+| `main.cpp` | Pure 7-mode router entry point; delegates bare zero-argument help, `--help` without primary mode, removed legacy flags, and modifier-only errors to `handle_no_primary_mode_invocation()` in `src/core/config/mode_selector.cpp`, wraps mode selection in exception boundaries, and dispatches standalone CPU bandwidth (`-B`), CPU latency (`-L`), patterns (`-P`), TLB (`-T`), core-to-core (`-C`), GPU (`-G`), and LLM (`-M`) directly to their standalone mode entry points |
 
 ### Build and tooling
 
@@ -73,9 +73,9 @@ This document describes the layout of project files, organized by purpose. It is
 | `documents/CPU_BANDWIDTH_WHITEPAPER.md` | Whitepaper: audited standalone CPU bandwidth methodology (`-B`/`--cpu-bandwidth`), O(1) GF(2) read checksums, full-buffer validation, schema 1, and independent verifier |
 | `documents/LATENCY_WHITEPAPER.md` | Whitepaper: audited standalone CPU pointer-chase latency methodology (`-L`/`--cpu-latency`), canonical chain hashing, sample windows, `--compare-locality`, schema 1, and independent verifier |
 | `documents/PATTERNS_WHITEPAPER.md` | Whitepaper: audited standalone CPU access-patterns methodology (`-P`/`--patterns`), slot-tagged GF(2) read checksums, 2D partial-cycle strided oracles, cold touched/untouched-sentinel post-validation, schema 1, and independent verifier |
-| `documents/TLB_ANALYSIS_WHITEPAPER.md` | Whitepaper: current TLB analysis methodology, schema, and interpretation limits |
+| `documents/TLB_ANALYSIS_WHITEPAPER.md` | Whitepaper: standalone audited TLB analysis methodology (`-T`/`--analyze-tlb`), SplitMix64 chains, `mprotect(PROT_READ)`, Mach `cpu_raw`, schema 5, and independent verifier |
 | `documents/CORE_TO_CORE_WHITEPAPER.md` | Whitepaper: calibrated two-thread token-handoff methodology, audit schema, and interpretation limits |
-| `documents/GPU_BANDWIDTH_WHITEPAPER.md` | Whitepaper: Metal compute bandwidth methodology, GPU schema 1, validation, capability limits, and maintenance policy |
+| `documents/GPU_BANDWIDTH_WHITEPAPER.md` | Whitepaper: Metal compute bandwidth methodology, GPU schema 2 (`build_manifest`, bounded `checkpoint_lifecycle`, `run_accepted`), validation, independent O(1) verifier, capability limits, and maintenance policy |
 | `documents/LLM_MEMORY_PROFILE_WHITEPAPER.md` | Whitepaper: CPU and capability-gated Metal decode/prefill contiguous/paged methodologies, with exact payload formulas, resources, validation, schema 2, checksum evidence limits, and interpretation limits |
 | `documents/PROJECT_STRUCTURE.md` | This file |
 
@@ -85,7 +85,7 @@ This document describes the layout of project files, organized by purpose. It is
 
 Production C++, Objective-C++, and ARM64 assembly lives under `src/`, except for the root entry point `main.cpp`.
 Headers use include paths relative to `src/`
-(e.g., `#include "core/config/config.h"`). Metal/Objective-C types are confined to private `.mm` platform boundaries.
+(e.g., `#include "core/config/cli_parser.h"`). Metal/Objective-C types are confined to private `.mm` platform boundaries.
 
 ---
 
@@ -120,40 +120,18 @@ Hand-written AArch64 assembly implementing the hot inner loops that must not be 
 
 ---
 
-### 2.2 src/benchmark/ — Core infrastructure
+### 2.2 src/core_to_core/ — Standalone core-to-core latency mode
 
-The benchmark subsystem owns shared latency test helpers, standalone TLB analysis, core-to-core analysis, and shared sweep execution. Standalone CPU bandwidth, CPU latency, pattern, GPU, and LLM pipelines live in their dedicated subtrees, while reusable statistics and output helpers live under `src/utils/` and `src/output/`.
-
-#### Shared kernel dispatch and execution infrastructure
+Standalone `-C`/`--analyze-core2core` schema-3 implementation (`mode: "analyze_core2core"`, `methodology_version: "core2core-v4-arm64-calibrated-balanced-128b-audited"`), self-contained under `src/core_to_core/` with its own CLI whitelist, calibrated two-thread runner, Mach `cpu_raw` timing, bounded loop checkpoints, schema-3 JSON serializer, and sweep runner. Shared sweep orchestration lives in `src/core/sweep/`, and reusable statistics and output helpers live under `src/utils/` and `src/output/`.
 
 | File | Purpose |
 |---|---|
-| `latency_tests.cpp` | Pointer-chase kernel dispatch and sample-window execution helpers |
-| `benchmark_tests.h` | Shared declarations for latency test functions and `LatencyMeasurementTestHooks` |
-| `sweep_runner.h` / `.cpp` | Shared deterministic sweep executor, completion classification (`SweepNestedMode::{Patterns,TlbAnalysis,CoreToCore,LlmMemory,CpuBandwidth,CpuLatency}`), retained terminal envelopes, and file/lazy-stdout checkpoint dispatch; provides TLB entry-point orchestration and is called directly by the CPU bandwidth, CPU latency, patterns, core-to-core, and LLM sweep runners |
-
-#### TLB analysis mode
-
-| File | Purpose |
-|---|---|
-| `tlb_analysis.h` / `.cpp` | Standalone `--analyze-tlb` mode: compares spread/packed chains across locality sweeps, supports stride/chain-mode/density controls, and returns execution status separately from its in-memory result payload |
-| `tlb_analysis_json.h` / `.cpp` | Builds schema-4 TLB payloads in memory and retains the shared atomic-file save adapter |
-| `tlb_boundary_detector.cpp` | Robust paired-delta boundary detection, bootstrap confidence intervals, persistence gates, and independent validation |
-| `tlb_chain.h` / `.cpp` | Builds and verifies page-native spread/packed pointer-chain controls |
-| `tlb_measurement_scheduler.h` / `.cpp` | Seeded cyclic-Latin round scheduling, task-seed derivation, and pass execution accounting |
-| `tlb_runtime_policy.h` / `.cpp` | Runtime profiles, access calibration, convergence evaluation, memory budgeting, and work estimates |
-| `tlb_sweep_planner.h` / `.cpp` | Page-consistent base/refinement locality planning and source tracking |
-
-#### Core-to-core latency mode
-
-| File | Purpose |
-|---|---|
-| `core_to_core_latency.h` | Public interface for the `--analyze-core2core` mode |
-| `core_to_core_latency_internal.h` | Internal runner interfaces not exposed outside the module |
-| `core_to_core_latency_runner.cpp` | Per-scenario calibration, 128-byte shared-state isolation, balanced loop scheduling, unpinned two-thread ping-pong execution, robust summaries, and in-memory result collection |
-| `core_to_core_latency_cli.cpp` | Descriptor-driven CLI argument parsing (`cli_parser.h`), unified duplicate-sweep and direct-vs-sweep conflict validation, exception containment, direct/sweep output-session ownership, and entry point for the core-to-core mode |
-| `core_to_core_latency_json.h` / `.cpp` | Serializes schema-2 work plans, loop audit records, completion state, and results |
-| `core_to_core_sweep_runner.h` / `.cpp` | Core-to-core Cartesian sweeps, retained terminal envelopes, atomic file checkpoints, and lazy stdout checkpoints |
+| `core_to_core_latency.h` | Public configuration, status (`NotRun` -> `"not_run"`), work-plan, loop-record, and result types for `--analyze-core2core` |
+| `core_to_core_latency_internal.h` | Internal runner interfaces and `CoreToCoreRunnerTestHooks` not exposed outside the module |
+| `core_to_core_latency_runner.cpp` | Per-scenario excluded calibration, 128-byte shared-state isolation, balanced cyclic Latin-square scheduling, unpinned two-thread ping-pong execution, Mach `cpu_raw` (`calibration_cpu_raw`, `headline_cpu_raw`, `sample_window_delta_ticks[]`), bounded `K=max(1,ceil(N/8))` checkpoints, robust summaries, and in-memory result collection |
+| `core_to_core_latency_cli.cpp` | Descriptor-driven 7-option whitelist parsing (`cli_parser.h`), `--latency-samples 0` (`0..INT_MAX`), unified duplicate-sweep and direct-vs-sweep conflict validation, exception containment, `build_manifest`/`host_environment` capture, direct/sweep output-session ownership, and signal-mask setup |
+| `core_to_core_latency_json.h` / `.cpp` | Serializes unified 22-key top-level schema-3 output (`build_manifest`, `timing.mach_timebase`, work plans, loop audit records, 8-key scenario `thread_hints`, `checkpoint_lifecycle`, `environment`, `results_complete`, `run_accepted`, and affinity interpretability) |
+| `core_to_core_sweep_runner.h` / `.cpp` | Core-to-core Cartesian sweeps (`count`, `latency-samples`), retained schema-1 terminal envelopes, atomic file checkpoints, and lazy stdout checkpoints |
 
 ---
 
@@ -166,7 +144,7 @@ Core infrastructure for shared audit provenance/RNG/checkpoints, configuration, 
 | File | Purpose |
 |---|---|
 | `build_manifest.h` / `.cpp` | Builds versioned runtime provenance manifests (`build_runtime_provenance_manifest_json`) from embedded build metadata and `binary_sha256` |
-| `checkpoint_policy.h` | Shared bounded loop checkpoint cadence (`K=max(1,ceil(N/8))`) and `checkpoint_lifecycle` JSON builder used by CPU bandwidth, CPU latency, patterns, and LLM modes |
+| `checkpoint_policy.h` | Shared bounded loop checkpoint cadence (`K=max(1,ceil(N/8))`) and `checkpoint_lifecycle` JSON builder used by CPU bandwidth, CPU latency, patterns, core-to-core, GPU, and LLM modes |
 | `deterministic_rng.h` | Shared `splitmix64_next`, `splitmix64_mix`, and descending `splitmix64-fisher-yates-rejection-v1` permutation helpers |
 | `host_environment.h` / `.mm` | Objective-C++ `NSProcessInfo` thermal/Low Power Mode/physical-memory snapshot (`capture_host_environment()`) and streaming executable SHA-256 (`capture_binary_sha256()`) |
 
@@ -174,13 +152,10 @@ Core infrastructure for shared audit provenance/RNG/checkpoints, configuration, 
 
 | File | Purpose |
 |---|---|
-| `config.h` | `BenchmarkConfig` structure for standalone TLB and its common sweep settings; CPU bandwidth, CPU latency, patterns, core-to-core, GPU, and LLM use separate config types |
 | `constants.h` | Named constants for CPU/GPU/LLM memory limits, calibration, grid/dispatch/payload guardrails, and pattern/TLB parameters |
 | `version.h` | `SOFTVERSION` macro containing the semantic software-release provenance string |
-| `cli_parser.h` / `.cpp` | Shared descriptor-driven CLI option parser (`parse_cli_options`), centralized error formatter (`format_cli_parse_error`), `cli_program_name`, `extract_long_option_name`, `is_known_cli_value_option`, and LP64-safe `parse_strict_nonnegative_ulong` shared by all seven primary modes |
-| `mode_selector.h` / `.cpp` | Pure primary-mode scan and conflict detection before mode-specific parsing; routes all seven primary modes (`CpuBandwidth`, `CpuLatency`, `Patterns`, `AnalyzeTlb`, `AnalyzeCoreToCore`, `GpuBandwidth`, `LlmMemory`, including `--mode=value`) while skipping one opaque value token for every known space-separated value-taking option across all seven modes |
-| `argument_parser.cpp` | Single-pass descriptor-driven parser for standalone TLB (`-T`/`--analyze-tlb`) and general help/no-mode fallback into `BenchmarkConfig` (resets config on entry, supports `--option=value`, accepts `-h`/`--help` in TLB mode, defers OS queries until after syntactic parsing/help, and honors `ConfigTestHooks` including `get_config_page_size_bytes()`); CPU bandwidth, CPU latency, patterns, core-to-core, GPU, and LLM are pre-routed to dedicated parsers |
-| `config_validator.cpp` | Validates parsed TLB and missing-mode configurations; enforces required primary mode, direct-vs-`--sweep` conflict checks, and TLB memory limits |
+| `cli_parser.h` / `.cpp` | Shared descriptor-driven CLI option parser (`parse_cli_options`), centralized error formatter (`format_cli_parse_error`), `cli_program_name`, `extract_long_option_name`, `is_known_cli_value_option`, `StrictIntegerParseStatus` + strict signed/unsigned decimal parse/reason helpers, and LP64-safe `parse_strict_nonnegative_ulong` shared by all seven primary modes |
+| `mode_selector.h` / `.cpp` | Pure primary-mode scan (`select_primary_benchmark_mode`), conflict detection, and no-primary-mode fallback (`handle_no_primary_mode_invocation` for bare help, `--help` without primary mode, modifier-only diagnostics, and removed-legacy-flag errors) across all seven primary modes |
 | `sweep_utils.h` / `.cpp` | Shared structural sweep parsing (using centralized `Messages::` reasons) and overflow-safe Cartesian run counting used by CPU bandwidth, CPU latency, patterns, TLB, core-to-core, and LLM sweep parsers and runners |
 
 #### src/core/signal/
@@ -189,12 +164,18 @@ Core infrastructure for shared audit provenance/RNG/checkpoints, configuration, 
 |---|---|
 | `signal_handler.h` / `.cpp` | Installs SIGINT/SIGTERM handling, exposes an exact-mask-restoring RAII guard for worker lifetimes, and reports pending interruption between phases |
 
+#### src/core/sweep/
+
+| File | Purpose |
+|---|---|
+| `sweep_runner.h` / `.cpp` | Shared deterministic sweep executor (`execute_sweep_plan`), completion classification (`classify_sweep_nested_completion`, `classify_tlb_completion` for schema-5 `run_accepted`, `classify_pattern_completion`, etc.), schema-1 sweep envelope builder, and file/lazy-stdout checkpoint dispatch |
+
 #### src/core/memory/
 
 | File | Purpose |
 |---|---|
 | `memory_manager.h` / `.cpp` | Low-level normal and cache-discouraging `mmap` allocation, `AllocatedBufferEvidence` (`madvise`/`mprotect` errno/status), `allocate_buffer_with_evidence`, `protect_buffer_read_only_with_evidence`, RAII `MmapPtr` owners, and a test-only mmap-family provider seam |
-| `memory_utils.h` / `.cpp` | Latency-chain mode helpers and deterministic/unseeded pointer-chasing latency-chain construction |
+| `memory_utils.h` / `.cpp` | Shared `LatencyChainMode` enum and mode conversion/resolution helpers (`to_string`, `from_string`, `resolve`, `uses_locality`) |
 
 #### src/core/system/
 
@@ -214,12 +195,12 @@ Core infrastructure for shared audit provenance/RNG/checkpoints, configuration, 
 
 ### 2.4 src/cpu_bandwidth/ — Standalone CPU bandwidth mode
 
-Standalone `-B`/`--cpu-bandwidth` schema-1 implementation (`mode: "cpu_bandwidth"`, `methodology_version: "cpu-bandwidth-v1-arm64-calibrated-seeded-balanced"`), completely decoupled from legacy `BenchmarkConfig`.
+Standalone `-B`/`--cpu-bandwidth` schema-1 implementation (`mode: "cpu_bandwidth"`, `methodology_version: "cpu-bandwidth-v1-arm64-calibrated-seeded-balanced"`), self-contained with its own config, work plan, oracle, executor, runner, JSON, and sweep layers.
 
 | File | Purpose |
 |---|---|
 | `cpu_bandwidth.h` / `.cpp` | Dedicated `CpuBandwidthConfig`, exact 12-option whitelist parser (`cli_parser.h`), target-omission/sweep validation, QoS/signal scope, output-session ownership, and command boundary (`run_cpu_bandwidth_mode`) |
-| `cpu_bandwidth_work_plan.h` / `.cpp` | Target activation (`main_memory`, auto `l1`/`l2`, `custom`), 64-byte worker slice partitioning (`partition_cpu_bandwidth_64b`), SplitMix64 seed derivation, calibration arithmetic, strict `memory_budget` preflight, and `cpu-bandwidth-work-plan-v1` identity |
+| `cpu_bandwidth_work_plan.h` / `.cpp` | Target activation (`main_memory`, auto `l1`/`l2`, `custom`), 64-byte worker slice partitioning (`partition_cpu_bandwidth_64b`), SplitMix64 seed derivation, calibration arithmetic, strict `memory_budget` preflight, `scheduled_targets()` (empty for a rejected plan), and `cpu-bandwidth-work-plan-v1` identity |
 | `cpu_bandwidth_oracle.h` / `.cpp` | O(1) GF(2) `src` buffer generator/oracle (`cpu-bw-buffer-pattern-v1`), non-cancelling per-pass read checksum oracle (`cpu-bw-read-checksum-v1`), worker checksum fold, and unique odd `write_pattern` / `pre_copy_sentinel` derivations |
 | `cpu_bandwidth_executor.h` / `.cpp` | Persistent `src`/`dst` mappings, `mprotect(PROT_READ)` on `src`, synchronized worker team barrier + `MachTimingSnapshot`, `memory_write{_cache}_pattern_loop_asm` dispatch, and cold parallel full-buffer `write`/`copy` post-validation (`validation.checks[]`) |
 | `cpu_bandwidth_runner.h` / `.cpp` | Excluded calibration + atomic plan freeze, cyclic Latin-square target/operation schedule, `operation_order_balance_complete` / `target_order_balance_complete`, `K=max(1,ceil(N/8))` bounded checkpoints, and descriptive statistics |
@@ -231,12 +212,12 @@ Standalone `-B`/`--cpu-bandwidth` schema-1 implementation (`mode: "cpu_bandwidth
 
 ### 2.5 src/cpu_latency/ — Standalone CPU latency mode
 
-Standalone `-L`/`--cpu-latency` schema-1 implementation (`mode: "cpu_latency"`, `methodology_version: "cpu-latency-v1-arm64-calibrated-seeded-balanced"`), completely decoupled from legacy `BenchmarkConfig`.
+Standalone `-L`/`--cpu-latency` schema-1 implementation (`mode: "cpu_latency"`, `methodology_version: "cpu-latency-v1-arm64-calibrated-seeded-balanced"`), self-contained with its own config, work plan, chain builder, executor, runner, JSON, and sweep layers.
 
 | File | Purpose |
 |---|---|
 | `cpu_latency.h` / `.cpp` | Dedicated `CpuLatencyConfig`, exact 16-option whitelist parser (`cli_parser.h`), stride/locality/`--compare-locality`/sweep validation, QoS/signal scope, output-session ownership, and command boundary (`run_cpu_latency_mode`) |
-| `cpu_latency_work_plan.h` / `.cpp` | Target activation (`l1`, `l2`, `custom`, `main_memory`), `--compare-locality` eligibility, SplitMix64 domain seeds, calibration arithmetic, strict `memory_budget` preflight, and `cpu-latency-work-plan-v1` identity |
+| `cpu_latency_work_plan.h` / `.cpp` | Target activation (`l1`, `l2`, `custom`, `main_memory`), `--compare-locality` eligibility, SplitMix64 domain seeds, calibration arithmetic, strict `memory_budget` preflight, `scheduled_targets()` (empty for a rejected plan), and `cpu-latency-work-plan-v1` identity |
 | `cpu_latency_chain.h` / `.cpp` | `splitmix64-fisher-yates-rejection-v1` pointer-chain generator (`auto`, `global-random`, `random-box`, `same-random-in-box`, `diff-random-in-box`), canonical `indices[0] == 0` rotation, `chain_permutation_sha256`, and single Hamiltonian-cycle prevalidation |
 | `cpu_latency_executor.h` / `.cpp` | Buffer mapping, chain population + `mprotect(PROT_READ)`, `memory_latency_chase_asm` execution with `MachTimingSnapshot`, `main-final-pointer` verification, and separate continuous sample-window pass with per-window end-pointer checks (`validation.checks[]`) |
 | `cpu_latency_runner.h` / `.cpp` | Excluded calibration + atomic plan freeze, optional 3-round/loop paired `--compare-locality` (`locality_16k` vs `locality_global`), cyclic target rotation, `pooled_sample_distribution`, `K=max(1,ceil(N/8))` bounded checkpoints, and descriptive statistics |
@@ -248,7 +229,7 @@ Standalone `-L`/`--cpu-latency` schema-1 implementation (`mode: "cpu_latency"`, 
 
 ### 2.6 src/output/ — Output layer
 
-This subsystem contains shared console messages, shared CLI help/banner formatters, descriptive-statistics rendering, and JSON serialization for TLB and shared session output. Mode-specific output orchestration resides inside each standalone mode (`src/cpu_bandwidth/`, `src/cpu_latency/`, `src/pattern_benchmark/`, `src/gpu_bandwidth/`, `src/llm_memory/`), while user-facing message text is centralized under `messages/`.
+This subsystem contains shared console messages, shared CLI help/banner formatters, descriptive-statistics rendering, and shared JSON session/file output. Mode-specific output and JSON serialization reside inside each standalone mode (`src/cpu_bandwidth/`, `src/cpu_latency/`, `src/pattern_benchmark/`, `src/tlb_analysis/`, `src/core_to_core/`, `src/gpu_bandwidth/`, `src/llm_memory/`), while user-facing message text is centralized under `messages/`.
 
 #### src/output/console/
 
@@ -285,7 +266,7 @@ All user-facing text strings are centralized here. Each `.cpp` file implements a
 
 ### 2.7 src/gpu_bandwidth/ — Metal GPU bandwidth
 
-Standalone GPU schema 1 implementation. The pure C++ planner/runner/result model is isolated from the private
+Standalone GPU schema 2 implementation (`mode: "gpu_bandwidth"`, `methodology_version: "gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited"`). The pure C++ planner/runner/result model is isolated from the private
 Objective-C++ Metal backend so deterministic unit tests do not require GPU work.
 
 | File | Purpose |
@@ -293,8 +274,8 @@ Objective-C++ Metal backend so deterministic unit tests do not require GPU work.
 | `gpu_bandwidth.h` / `.cpp` | Dedicated `GpuBandwidthConfig`, shared descriptor-driven exact option-whitelist parser (`cli_parser.h`) with LP64-safe `--buffer-size` range handling, GPU help, standalone output-session boundary, QoS/signal scope, console handoff, and terminal stdout emission |
 | `gpu_work_plan.h` / `.cpp` | Pure read/write/copy pass limits, exact payload, seed derivation, cyclic order, calibration arithmetic, frozen 8192-threadgroup grid cap/geometry, and `gpu-work-plan-v1` identity |
 | `gpu_backend.h` / `.cpp` | Objective-C-free synchronous/noexcept backend contract, device/resource/phase/validation metadata, factory declaration, and status string mappings |
-| `gpu_runner.h` / `.cpp` | Backend-independent calibration, warmup/precondition/timing/validation orchestration, completion-wins interruption, counters, aggregates, resource lifecycle, and transport-neutral logical checkpoints with a file-scoped post-release replacement |
-| `gpu_json.h` / `.cpp` | GPU schema 1 builder and shared atomic-writer adapter; the prebuilt payload can also use the command's stdout session and preserves exact integer strings, nullable state, errors, provenance, and nested audit records |
+| `gpu_runner.h` / `.cpp` | Backend-independent calibration, warmup/precondition/timing/validation orchestration, completion-wins interruption (`has_remaining_work` stop gating), counters, aggregates, resource lifecycle, allocation-gated loop schedule publication, `build_manifest` (`capture_binary_sha256()`), bounded loop snapshots (`K=max(1,ceil(N/8))` via `checkpoint_policy.h`) + single post-release `"terminal"` snapshot, non-retried `checkpoint-write-failed`, lazy stdout no-ops, and `run_accepted` |
+| `gpu_json.h` / `.cpp` | GPU schema 2 builder (29 top-level keys including `component_identities`, `software`, `build_manifest`, `checkpoint_lifecycle`, `run_accepted`, and `environment`) and shared atomic-writer adapter; the prebuilt payload can also use the command's stdout session and preserves exact integer strings, nullable state, errors, provenance, and nested audit records |
 | `gpu_kernels_source.h` | Private canonical embedded MSL 2.3 source, kernel revision, integer pattern/checksum contract, and exact source bytes hashed at runtime |
 | `metal_gpu_backend.mm` | Only Objective-C++/Metal boundary: ARC/autorelease pools, capability checks, runtime compilation, private/tracked buffers, shared/tracked status, serial command buffers, timestamps, validation, and test readback |
 
@@ -332,7 +313,7 @@ hot kernels. Capability failures remain explicit, and no unsupported Metal reque
 
 ### 2.9 src/pattern_benchmark/ — Standalone patterns mode
 
-Standalone `-P`/`--patterns` schema-1 implementation (`mode: "patterns"`, `methodology_version: "patterns-v1-arm64-phase-calibrated-seeded-balanced"`), completely decoupled from legacy `BenchmarkConfig`.
+Standalone `-P`/`--patterns` schema-1 implementation (`mode: "patterns"`, `methodology_version: "patterns-v1-arm64-phase-calibrated-seeded-balanced"`), self-contained with its own config, work plan, oracle, executor, runner, JSON, and sweep layers.
 
 | File | Purpose |
 |---|---|
@@ -347,14 +328,22 @@ Standalone `-P`/`--patterns` schema-1 implementation (`mode: "patterns"`, `metho
 
 ---
 
-### 2.10 src/warmup/ — Pre-benchmark warm-up
+### 2.10 src/tlb_analysis/ — Standalone TLB analysis mode
 
-Warm-up passes reduce selected cold-start effects before timing. Standalone TLB analysis (`-T`) uses single-threaded latency page-prefaulting without pre-traversing the pointer chain.
+Standalone `-T`/`--analyze-tlb` schema-5 implementation (`mode: "analyze_tlb"`, `methodology_version: "tlb-analysis-v5-arm64-paired-seeded-audited"`), self-contained with an exact 9-option CLI whitelist, `SplitMix64` RNG hierarchy, audited executor, bounded pass-boundary checkpoints, and top-level schema-5 JSON serialization.
 
 | File | Purpose |
 |---|---|
-| `warmup.h` | Public warm-up API (`warmup_latency`) |
-| `latency_warmup.cpp` | Single-threaded page-touch warm-up for latency buffers; faults pages in without traversing the pointer chain |
+| `tlb_analysis.h` / `.cpp` | `TlbAnalysisConfig`, exact 9-option whitelist (`cli_parser.h`), `TlbTestHooks`, sweep preflight, QoS/signal scope, output-session ownership, pass-boundary checkpoints, coordinator (`run_tlb_analysis_mode`, `run_tlb_analysis_collect`), and boundary analysis |
+| `tlb_boundary_detector.cpp` | Paired-delta matrix builder, 2,000-resample SplitMix64 bootstrap CI, noise floor, strict 2-point persistence, validation pass, and private-cache knee heuristics |
+| `tlb_chain.h` / `.cpp` | `splitmix64-fisher-yates-rejection-v1` page-native spread/packed chain generator, sorted `physical_writes`, independent validation (`validate_tlb_chain_with_scratch`), and canonical little-endian `uint64_t` `chain_permutation_sha256` |
+| `tlb_executor.h` / `.cpp` | Budget-admitted `1024/512/256 MiB` buffer allocation (`allocate_buffer_with_evidence`), best-effort `mlock`, `restore_tlb_buffer_rw`, single-thread `prefault_tlb_pages`, `mprotect(PROT_READ)`, `memory_latency_chase_asm` with Mach `pilot_cpu_raw`/`cpu_raw` snapshots, and terminal end-pointer verification |
+| `tlb_json.h` / `.cpp` | Unified 30-key top-level schema-5 JSON builder (`build_tlb_analysis_json`, `save_tlb_analysis_to_json`) and quality-warning collector |
+| `tlb_measurement_scheduler.h` / `.cpp` | Seeded cyclic-Latin round scheduler, `derive_tlb_measurement_seed`, spread/packed alternation parity, and pass execution accounting |
+| `tlb_output.h` / `.cpp` | Dedicated `-T`/`--analyze-tlb` CLI help (`print_tlb_analysis_help`) and compact console reporting |
+| `tlb_runtime_policy.h` / `.cpp` | `quick`/`standard`/`exhaustive` runtime profiles, pilot calibration, SplitMix64 convergence bootstrap, conservative TLB `memory_budget`, and work estimates |
+| `tlb_sweep_planner.h` / `.cpp` | Page-aligned stride-aware base locality planning, 8-subdivision refinement planning, deduplication, and bracket provenance |
+| `tlb_sweep_runner.h` / `.cpp` | Cartesian sweeps over `latency-stride-bytes`, `latency-chain-mode`, and `tlb-density` via `execute_sweep_plan(SweepNestedMode::TlbAnalysis, ...)` |
 
 ---
 
@@ -382,15 +371,23 @@ Warm-up passes reduce selected cold-start effects before timing. Standalone TLB 
 
 ## 3. tests/ — Test suite
 
-GoogleTest-based unit and integration tests are supplemented by Python example, LLM verifier, CPU verifier, and E2E acceptance tests.
+GoogleTest-based unit and integration tests are supplemented by Python example, LLM verifier, CPU verifier, TLB verifier, core-to-core verifier, GPU verifier, and E2E acceptance tests.
 `make test-script-examples` exercises the current JSON-reading examples directly. `make test-llm-verifier` checks the
 independent LLM verifier across schema-2 artifacts and schema-1 LLM sweep envelopes, numeric goldens, semantic mutations,
-and build provenance. `make test-patterns-verifier` checks `tests/test_patterns_verifier.py`, and `make test-cpu-verifiers`
+and build provenance. `make test-patterns-verifier` checks `tests/test_patterns_verifier.py`, `make test-cpu-verifiers`
 checks the independent CPU bandwidth, CPU latency, and patterns verifiers across schema-1 fixtures, O(1) vs brute-force
-differential tests, all chain policies, 2D partial-cycle strided/random oracles, sweep envelopes, and semantic mutations.
-`make test-all` runs all three Python gates (`test-script-examples`, `test-llm-verifier`, `test-cpu-verifiers`) after all
-GTest cases pass, while `tests/test_cpu_e2e_acceptance.py` and `tests/test_patterns_e2e_acceptance.py` provide standalone
-Tier 1–4 executable acceptance coverage.
+differential tests, all chain policies, 2D partial-cycle strided/random oracles, sweep envelopes, and semantic mutations,
+`make test-tlb-verifier` checks `tests/test_tlb_verifier.py` across the schema-5 fixture, SplitMix64 seed/chain
+reconstruction, bootstrap CIs, sweep envelopes, and tamper mutations, `make test-core2core-verifier` checks
+`tests/test_core_to_core_verifier.py` across the schema-3 fixture, Mach `cpu_raw` / `sample_window_delta_ticks`
+reconstruction, pilot-to-work-plan scaling, cyclic Latin-square schedule, sweep envelopes, and tamper mutations, and
+`make test-gpu-verifier` checks `tests/test_gpu_bandwidth_verifier.py` across the schema-2 fixture, differential O(1) vs
+brute-force MSL checks, 35-field `plan_identity`, GPU timestamps, bounded `checkpoint_lifecycle`, `run_accepted`, and
+tamper/lifecycle mutations.
+`make test-all` runs all six Python gates (`test-script-examples`, `test-llm-verifier`, `test-cpu-verifiers`,
+`test-tlb-verifier`, `test-core2core-verifier`, and `test-gpu-verifier`) after all GTest cases pass, while `tests/test_cpu_e2e_acceptance.py`,
+`tests/test_patterns_e2e_acceptance.py`, `tests/test_tlb_e2e_acceptance.py`,
+`tests/test_core_to_core_e2e_acceptance.py`, and `tests/test_gpu_e2e_acceptance.py` provide standalone Tier 1–4 executable acceptance coverage.
 Python 3 is required; `jq` is optional, and only its dedicated test branch is skipped when it is not installed. All test
 `.cpp` and `.mm` files are picked up automatically by the Makefile. Tests named `*Integration*` are excluded from
 `make test` (unit-only) and run through the integration or all-test targets.
@@ -398,23 +395,22 @@ Python 3 is required; `jq` is optional, and only its dedicated test branch is sk
 | File | Suite name | Coverage focus |
 |---|---|---|
 | `test_audit_primitives.cpp` | `AuditPrimitivesTest` | Shared `src/core/audit/*` primitives: `SplitMix64` / `splitmix64-fisher-yates-rejection-v1`, bounded loop checkpoint cadence (`K=max(1,ceil(N/8))`), host environment, and `build_manifest` provenance |
-| `test_cli_parser.cpp` | `CliParserTest` | Shared descriptor-driven CLI option parsing (`--option=value`, opaque values, arity, missing/unexpected/unknown errors, single-dash rejection), `cli_program_name`, `format_cli_parse_error`, `extract_long_option_name`, `is_known_cli_value_option`, and LP64-safe `parse_strict_nonnegative_ulong` |
-| `test_config.cpp` | `ConfigTest` | Standalone TLB and general `BenchmarkConfig` descriptor-driven CLI/sweep parsing (`--option=value`, duplicate flags, `--analyze-tlb --help`, LP64 `--buffer-size`, config reset, TLB `ConfigTestHooks`), no-mode validation errors, direct+sweep conflicts, and defaults |
+| `test_cli_parser.cpp` | `CliParserTest` | Shared descriptor-driven CLI option parsing (`--option=value`, opaque values, arity, missing/unexpected/unknown errors, single-dash rejection), `cli_program_name`, `format_cli_parse_error`, `extract_long_option_name`, `is_known_cli_value_option`, `StrictIntegerParseStatus` + strict signed/unsigned decimal parse/reason helpers, and LP64-safe `parse_strict_nonnegative_ulong` |
 | `test_signal_handler.cpp` | `BenchmarkSignalMaskGuardTest` | Exact thread-mask restoration, caller-preserved blocked signals, and nested scope ownership |
 | `test_messages.cpp` | `Messages*Test` | Exact help, CLI error/reason, and formatted console message contracts |
-| `test_memory_utils.cpp` | `MemoryUtilsTest` | Memory helpers: pointer-chase chain construction and verification |
+| `test_memory_utils.cpp` | `MemoryUtilsTest` | `LatencyChainMode` helpers (`to_string`, `from_string`, `resolve`, `uses_locality`) |
 | `test_memory_manager.cpp` | `MemoryManagerTest` | Injected mmap/madvise/mprotect policy, `AllocatedBufferEvidence`, failures, and exact RAII unmapping |
 | `test_numeric_utils.cpp` | `NumericUtilsTest` | Overflow-safe arithmetic, duration calibration, pilot counts, and quantization boundaries |
-| `test_cpu_bandwidth_config.cpp` | `CpuBandwidthConfigTest` | Standalone `-B`/`--cpu-bandwidth` exact 12-option whitelist parsing, strict ranges (`-i 1..1000000000`, `-b 0` / `-k 0` selective omission), `--sweep` key validation/conflicts, and `-h` help isolation |
+| `test_cpu_bandwidth_config.cpp` | `CpuBandwidthConfigTest` | Standalone `-B`/`--cpu-bandwidth` exact 12-option whitelist parsing, strict ranges (`-i 1..1000000000`, `-r 1..100000`, `-b 0` / `-k 0` selective omission), `--sweep` key validation/conflicts, and `-h` help isolation |
 | `test_cpu_bandwidth_work_plan.cpp` | `CpuBandwidthWorkPlanTest` | Target activation (`main_memory`, `l1`, `l2`, `custom`), 64-byte worker slice partitioning, SplitMix64 domain/op seeds, calibration math, strict `memory_budget` preflight, and guardrails |
 | `test_cpu_bandwidth_oracle.cpp` | `CpuBandwidthOracleTest`, `CpuBandwidthOracleIntegrationTest` | O(1) GF(2) `src` buffer pattern, O(1) vs byte/pass reference `pass_xor` and `cpu-bw-read-checksum-v1` differential checks, worker fold, and unique odd write/sentinel seeds |
 | `test_cpu_bandwidth_executor_runner.cpp` | `CpuBandwidthExecutorRunnerTest`, `CpuBandwidthModeIntegrationTest` | Persistent `PROT_READ` `src` mappings, parallel team sync + `MachTimingSnapshot`, cold full-buffer `write`/`copy` validation (`validation.checks[]`), cyclic target/op order, bounded `K=max(1,ceil(N/8))` checkpoints, and `run_accepted` |
-| `test_cpu_bandwidth_json_and_sweep.cpp` | `CpuBandwidthJsonAndSweepTest` | Schema-1 `cpu_bandwidth` JSON structure, decimal-string integers, `build_manifest`, `checkpoint_lifecycle`, and schema-1 `buffer-size`/`cache-size`/`threads` sweep envelopes |
-| `test_cpu_latency_config.cpp` | `CpuLatencyConfigTest` | Standalone `-L`/`--cpu-latency` exact 16-option whitelist parsing, `-n 0`, `-i 1..1000000000`, stride/locality/`--compare-locality` rules, `--sweep` key validation/conflicts, and `-h` help isolation |
+| `test_cpu_bandwidth_json_and_sweep.cpp` | `CpuBandwidthJsonAndSweepTest` | Schema-1 `cpu_bandwidth` JSON structure, `!work_plan.valid` zero-target failed-document shape, decimal-string integers, `build_manifest`, `checkpoint_lifecycle`, and schema-1 `buffer-size`/`cache-size`/`threads` sweep envelopes |
+| `test_cpu_latency_config.cpp` | `CpuLatencyConfigTest` | Standalone `-L`/`--cpu-latency` exact 16-option whitelist parsing, `-n 0`, `-i 1..1000000000`, `-r 1..100000`, stride/locality/`--compare-locality` rules, `--sweep` key validation/conflicts, and `-h` help isolation |
 | `test_cpu_latency_work_plan.cpp` | `CpuLatencyWorkPlanTest` | Target activation (`l1`, `l2`, `custom`, `main_memory`), `--compare-locality` eligibility, SplitMix64 domain seeds, calibration math, and strict `memory_budget` preflight |
 | `test_cpu_latency_chain.cpp` | `CpuLatencyChainTest` | All four chain modes (`global-random`, `random-box`, `same-random-in-box`, `diff-random-in-box`), canonical `indices[0] == 0` rotation, `chain_permutation_sha256`, and single Hamiltonian-cycle prevalidation |
-| `test_cpu_latency_executor_runner.cpp` | `CpuLatencyExecutorRunnerTest`, `CpuLatencyModeIntegrationTest` | `mprotect(PROT_READ)` chain protection, `memory_latency_chase_asm` execution with `MachTimingSnapshot`, `main-final-pointer` and `sample-window-end-pointers`, paired `--compare-locality` rounds, `pooled_sample_distribution`, and `run_accepted` |
-| `test_cpu_latency_json_and_sweep.cpp` | `CpuLatencyJsonAndSweepTest` | Schema-1 `cpu_latency` JSON structure, `locality_comparison` aggregates, `pooled_sample_distribution`, and schema-1 `buffer-size`/`cache-size`/`latency-tlb-locality-kb`/`latency-stride-bytes`/`latency-chain-mode` sweep envelopes |
+| `test_cpu_latency_executor_runner.cpp` | `CpuLatencyExecutorRunnerTest`, `CpuLatencyModeIntegrationTest` | `mprotect(PROT_READ)` chain protection, `memory_latency_chase_asm` execution with `MachTimingSnapshot`, `main-final-pointer` and `sample-window-end-pointers` (including clamping and terminal-pointer continuation), paired `--compare-locality` rounds, `pooled_sample_distribution`, and `run_accepted` |
+| `test_cpu_latency_json_and_sweep.cpp` | `CpuLatencyJsonAndSweepTest` | Schema-1 `cpu_latency` JSON structure, `!work_plan.valid` zero-target failed-document shape, `locality_comparison` aggregates, `pooled_sample_distribution`, and schema-1 `buffer-size`/`cache-size`/`latency-tlb-locality-kb`/`latency-stride-bytes`/`latency-chain-mode` sweep envelopes |
 | `test_llm_memory_config.cpp` | `LlmMemoryConfigTest`, `LlmMemoryConfigIntegrationTest` | Exact standalone decode/prefill parsing (including `--option=value`, paged prefill, phase/layout rules and stable reasons), strict decimal errors, raw output values, help isolation, worker/seed resolution, geometry/work-limit preflight, incompatible options, repeatable LLM `--sweep` parsing/expansion/conflicts/preflight, and `run_llm_memory_collect`/sweep runner behavior |
 | `test_llm_memory_work_plan.cpp` | `LlmMemoryWorkPlanTest`, `LlmMemoryWorkPlanSystemCallsTest` | Production checked decode/prefill geometry and payloads, physical/padding/table/lookup/accounted math including paged-prefill `N+2*M`, deterministic permutation/hash, CPU token/block ownership, Metal cyclic block-owner scheduling and component identities, memory budget, descriptor/range/layout invariants, worker reduction, scenario caps/calibration, and cyclic order |
 | `test_llm_memory_executor.cpp` | `LlmMemoryExecutorTest` | CPU phase/layout dispatch, atomic mapping/table-preparation failure seams, contiguous and paged decode/prefill descriptor materialization, independent checksums, padding canaries, synchronized timing, QoS, cancellation, and fake-kernel validation |
@@ -424,17 +420,19 @@ Python 3 is required; `jq` is optional, and only its dedicated test branch is sk
 | `test_llm_memory_output.cpp` | `LlmMemoryOutputTest` | Exact decode/prefill, contiguous/paged, and Metal device/resource/table/task K/V-write/lookup/padding plus cyclic owner/per-threadgroup cost formatting, interpretation text, and deduplicated warnings |
 | `test_llm_memory_kernels.cpp` | `LlmMemoryKernelIntegrationTest` | Real contiguous/paged decode/prefill ARM64 descriptor/kernel scenarios, paged tails/lookups, full-prompt writes, exact partial tiled scans, checksum, padding, worker-count, and AAPCS64 coverage |
 | `test_llm_metal_backend.cpp` | `LlmMetalBackendTest`, `LlmMetalBackendIntegrationTest`, `LlmMetalBackendFailureInjectionIntegrationTest` | Pure capability, contiguous/paged segmentation, argument-buffer, decode/prefill ABIs, source provenance, phase-aware checksum/reason mapping, paged-prefill `N+2*M`, cyclic no-duplication ownership and per-threadgroup accounted-byte evidence, plus real-device selected-profile compilation, Tier-2 slots, private table/K/V initialization, exact-tail decode, full-prompt/tiled-prefix prefill, final-ordinal write/padding detection, interruption/failure cleanup, and idempotent release |
-| `test_gpu_bandwidth.cpp` | `GpuBandwidthParserTest`, `GpuMemoryBudgetTest`, `GpuRunnerTest`, `GpuJsonTest` | Strict standalone parsing (`--option=value`, LP64 `--buffer-size`, explicit offending-token diagnostics), memory budgets, fake-backend calibration/execution/failure/interruption and file/stdout checkpoint semantics, counters, and schema-1 serialization |
+| `test_gpu_bandwidth.cpp` | `GpuBandwidthParserTest`, `GpuMemoryBudgetTest`, `GpuRunnerTest`, `GpuJsonTest` | Strict standalone parsing (`--option=value`, LP64 `--buffer-size`, `--count 1..33333`, explicit offending-token diagnostics), memory budgets, fake-backend calibration/execution/failure/interruption, empty-schedule documents for runs without allocated resources (independent of `--count`), bounded `K=max(1,ceil(N/8))` checkpoints, `build_manifest` hook, non-retried terminal `checkpoint_failed`, `run_accepted`, file/stdout checkpoint semantics, counters, and schema-2 serialization |
 | `test_gpu_work_plan.cpp` | `GpuWorkPlanTest`, `GpuTimedAccumulatorOracleTest` | Cyclic order, seed domains, pass/payload caps, calibration, vector/tail/grid geometry, frozen identities, and timed-accumulator oracle behavior |
 | `test_gpu_metal_backend.cpp` | `GpuMetalBackendIntegrationTest` | Real-Metal capability/runtime compile, private/shared tracked resources, read/write/copy/tail correctness, timestamps, validation, and byte readback |
-| `test_mode_selector.cpp` | `ModeSelectorTest` | All seven primary modes (`-B`, `-L`, `-P`, `-T`, `-C`, `-G`, `-M`) and aliases, complete pairwise conflict order, `--mode=value` routing, null/`argc` safety, and opaque flag-shaped values skipped across all known space-separated value-taking options |
+| `test_gpu_bandwidth_verifier.py` | Independent GPU bandwidth verifier | Schema-2 fixture (`gpu-bandwidth-schema-v2-complete-current.json`), differential O(1) vs byte/word brute-force MSL checks, C++ golden vectors, 35-field `plan_identity`, lifecycle/truncation states, allocation-bound schedule presence, `--binary`/`--require-gpu-timing`/`--max-work`, strict JSON limits, and tamper/trust-boundary mutations (`12` cases) |
+| `test_gpu_e2e_acceptance.py` | Tier 1–4 GPU E2E acceptance | Live-binary Tier 1–4 acceptance tests (`10` cases) for `-G`/`--gpu-bandwidth` covering auto-calibrated/explicit runs, `K=2` bounded 9-loop file checkpoints vs lazy stdout, `--seed` determinism, 7-option whitelist & `--sweep` rejection, negative/preflight cases, live verifier + tamper checks, and graceful `SIGINT`/`SIGTERM` |
+| `test_mode_selector.cpp` | `ModeSelectorTest` | All seven primary modes (`-B`, `-L`, `-P`, `-T`, `-C`, `-G`, `-M`) and aliases, complete pairwise conflict order, `--mode=value` routing, `handle_no_primary_mode_invocation` (bare/help/modifier-only/removed-legacy-flag handling), null/`argc` safety, and opaque flag-shaped values skipped across all known space-separated value-taking options |
 | `test_hash_utils.cpp` | `HashUtilsTest` | CommonCrypto SHA-256 standard vectors and source-provenance helper behavior |
 | `test_analysis.cpp` | `AnalysisTest` | Injected TLB coordination, counters/status, boundary detection, validation, and paired analysis |
-| `test_json_schema.cpp` | `JsonSchemaTest` | TLB schema-4, core-to-core schema-2, and sweep schema-1 output contracts |
+| `test_json_schema.cpp` | `JsonSchemaTest` | TLB schema-5, core-to-core schema-3, and GPU schema-2 (`GpuBandwidthSchemaV2AuditTrailAndIncompleteStates`) output contracts |
 | `test_cpu_bandwidth_verifier.py` | Independent CPU bandwidth verifier | O(1) vs brute-force differential goldens, schema-1 fixture verification, sweep envelope checks, `--binary` / `--require-raw-timing`, and semantic/checksum/timing mutations |
 | `test_cpu_latency_verifier.py` | Independent CPU latency verifier | Chain-oracle goldens (all 4 policies + canonical rotation), schema-1 fixture verification, `--compare-locality`, `--max-chain-nodes`, sweep envelope checks, and semantic mutations |
 | `test_cpu_e2e_acceptance.py` | Tier 1–4 CPU E2E acceptance | Live-binary Tier 1–4 acceptance tests for `-B`/`--cpu-bandwidth` and `-L`/`--cpu-latency` verified with `verify_cpu_bandwidth_result.py` and `verify_cpu_latency_result.py` |
-| `test_patterns_config.cpp` | `PatternsConfigTest` | Standalone `-P`/`--patterns` exact 11-option whitelist parsing, strict bounds (`-b 1..2^53-1` rejecting `0`, `-i 1..10^9`, `-r`/`-X 1..2^53-1`, `-t 1..UINT32_MAX`), `--sweep` key validation/conflicts, and `-h` help isolation |
+| `test_patterns_config.cpp` | `PatternsConfigTest` | Standalone `-P`/`--patterns` exact 11-option whitelist parsing, strict bounds (`-b 1..2^53-1` rejecting `0`, `-i 1..10^9`, `-r 1..100000`, `-X 1..2^53-1`, `-t 1..UINT32_MAX`), `--sweep` key validation/conflicts, and `-h` help isolation |
 | `test_patterns_work_plan.cpp` | `PatternsWorkPlanTest` | 7 canonical patterns, 64B partitioning, strided worker reduction & `strided_2mb` skip (`buffer-too-small-for-stride-transition`), 2D phase rotation metrics, `random` clamping/split, `SplitMix64` seeds, strict `memory_budget`, and guardrails |
 | `test_patterns_oracle.cpp` | `PatternsOracleTest`, `PatternsOracleIntegrationTest` | Slot-tagged GF(2) `patterns-buffer-pattern-v1`, O(1) vs brute-force sequential & 2D partial-cycle strided `patterns-read-checksum-v1`, `splitmix64-coprime-fisher-yates-v1` + `random_indices_sha256`, `base_seed = 424242` golden vectors, and parallel cold 100% touched/untouched-sentinel validation |
 | `test_patterns_executor_runner.cpp` | `PatternsExecutorRunnerTest`, `PatternsExecutorRunnerIntegrationTest` | Persistent `PROT_READ` `src`, synchronized worker gate + Mach `cpu_raw`, 6-entry `validation.checks[]`, `PatternsExecutorTestControl` fault/corruption injection, excluded calibration/freeze, 2-axis Latin-square rotation, bounded `K=max(1,ceil(N/8))` checkpoints, and `SIGINT`/`SIGTERM` semantics |
@@ -442,22 +440,28 @@ Python 3 is required; `jq` is optional, and only its dedicated test branch is sk
 | `test_patterns_verifier.py` | Independent patterns verifier | `base_seed = 424242` numeric goldens, O(1) vs brute-force differential tests, schema-1 fixtures (`complete` & `skipped-2mb`), sweep envelope checks, `--binary` / `--require-raw-timing` / `--max-random-indices`, and 86 mutation/rejection assertions |
 | `test_patterns_e2e_acceptance.py` | Tier 1–4 patterns E2E acceptance | Live-binary Tier 1–4 acceptance tests (99 tests) for `-P`/`--patterns` covering CLI, skipped `strided_2mb`, cold validation, signal/checkpoint behavior, and sweeps verified with `verify_patterns_result.py` |
 | `test_llm_result_verifier.py` | Independent LLM verifier | Eight current schema-2 profiles, schema-1 LLM sweep envelope verification and mutations, arithmetic goldens, status/population and semantic mutations, bounded input, and build provenance |
-| `test_script_examples.py` | Python script-example entry test | Compatible `cpu_bandwidth` / `cpu_latency` schema-1 inputs, `run_accepted` and provenance-version handling, derived `--compare-locality` plotting tests, and metric extraction for the bundled `script-examples/` workflows, including the optional jq-backed shell path when jq is installed |
+| `test_tlb_verifier.py` | Independent TLB verifier | Schema-5 direct (`tlb-schema-v5-complete-current.json`) and schema-1 sweep verification, SplitMix64 seed/chain reconstruction, Mach `cpu_raw`, bootstrap CIs, `--binary` / `--require-raw-timing` / `--max-work`, and tamper mutations |
+| `test_tlb_e2e_acceptance.py` | Tier 1–4 TLB E2E acceptance | Live-binary Tier 1–4 acceptance tests (22 cases) for `-T`/`--analyze-tlb` covering densities, stride/chain-mode variants, `--seed` determinism, `--sweep`, negative CLI/conflict cases, live verifier + tamper checks, and graceful `SIGINT`/`SIGTERM` |
+| `test_script_examples.py` | Python script-example entry test | Compatible `cpu_bandwidth` / `cpu_latency` schema-1 inputs, `AnalyzeTlbPlotterTest` (`plot_analyzetlb.py` schema 5 + historical schemas 1–4, plus rejection of `mode == "gpu_bandwidth"` across schema 1 and schema 2), `run_accepted` and provenance-version handling, derived `--compare-locality` plotting tests, and metric extraction for the bundled `script-examples/` workflows, including the optional jq-backed shell path when jq is installed |
 | `test_json_output_session.cpp` | `JsonOutputTargetTest`, `JsonOutputSessionTest` | Exact sentinel/path classification, lazy checkpoint dispatch, atomic-file parity, stdout routing/restoration, and stream failure containment |
 | `test_json_utils.cpp` | `JsonUtilsTest`, `JsonFileWriterTest` | UTC timestamp/statistics and atomic writer success/failure contracts |
-| `test_sweep_runner.cpp` | `SweepRunnerTest` | Current-only nested `cpu_bandwidth`, `cpu_latency`, patterns schema-1, TLB, core-to-core, and LLM schema-2 completion classification, pre-init failure and preparation-interruption handling, complete/partial/interrupted/failed attempt accounting, schema-1 envelopes, and checkpoint cadence/failure handling |
+| `test_sweep_runner.cpp` | `SweepRunnerTest` | Current-only nested `cpu_bandwidth`, `cpu_latency`, patterns schema-1, TLB schema-5 (`run_accepted`), core-to-core schema-3 (`run_accepted`), and LLM schema-2 completion classification, pre-init failure and preparation-interruption handling, complete/partial/interrupted/failed attempt accounting, schema-1 envelopes, and checkpoint cadence/failure handling |
 | `test_sweep_utils.cpp` | `SweepUtilsTest` | Shared sweep parsing, empty-dimension behavior, and overflow-safe Cartesian counts |
 | `test_pattern_write_kernels.cpp` | `PatternWriteKernelTest` | ARM64 `memory_write_pattern_loop_asm`, `memory_write_cache_pattern_loop_asm`, `memory_write_reverse_pattern_loop_asm`, `memory_write_strided_phased_pattern_loop_asm`, and `memory_write_random_pattern_loop_asm` arbitrary 64-bit pattern fill, tails, AAPCS64 preservation, and guard-canary preservation |
 | `test_core_to_core_messages.cpp` | `CoreToCoreMessagesTest` | Core-to-core console message strings |
-| `test_core_to_core_cli.cpp` | `CoreToCoreCliTest` | Core-to-core CLI argument parsing (`--option=value`, duplicate flags, direct-vs-sweep conflicts, unified duplicate sweep-key diagnostics, config reset, and `argc == 0` safety) |
-| `test_core_to_core_runner.cpp` | `CoreToCoreRunnerTest` | Calibration, work planning, cyclic scenario order, pooled sample ranges, and initiator-startup failure cleanup |
-| `test_executable_cli.cpp` | `ExecutableCliIntegrationTest` | Executable-level CLI routing, `-B`/`--cpu-bandwidth`, `-L`/`--cpu-latency`, and `-P`/`--patterns` schema-1 direct/sweep payloads, split stdout/stderr capture, bounded child execution, sentinel artifact rules, explicit and automatic-calibration GPU contracts, bounded contiguous/paged direct and sweep LLM file/stdout/checkpoint contracts (CPU and Metal), and TLB/core-to-core end-to-end coverage |
-| `test_standard_kernels.cpp` | `StandardKernelIntegrationTest`, `PatternKernelIntegrationTest` | Real ARM64 read/copy/latency/pattern kernel ABI, tails, boundaries, checksums, and latency sampling |
+| `test_core_to_core_cli.cpp` | `CoreToCoreCliTest` | Core-to-core CLI argument parsing (`--option=value`, `--latency-samples 0` in `0..INT_MAX`, `-S latency-samples=0,...`, duplicate flags, direct-vs-sweep conflicts, unified duplicate sweep-key diagnostics, config reset, and `argc == 0` safety) |
+| `test_core_to_core_runner.cpp` | `CoreToCoreRunnerTest` | Calibration, work planning, cyclic scenario order, pooled sample ranges, `CoreToCoreRunnerTestHooks`, Mach `cpu_raw`, bounded `K=max(1,ceil(N/8))` checkpoints, checkpoint-failure/interruption, `--latency-samples 0` integration, and initiator-startup failure cleanup |
+| `test_core_to_core_verifier.py` | Independent core-to-core verifier | Schema-3 direct (`core2core-schema-v3-complete-current.json`) and schema-1 sweep verification (13 cases): Mach `cpu_raw` / `sample_window_delta_ticks` reconstruction, pilot-to-work-plan scaling, Latin-square `order_position`, lifecycle truncations, `--binary` / `--require-raw-timing`, and semantic tamper mutations |
+| `test_core_to_core_e2e_acceptance.py` | Tier 1–4 core-to-core E2E acceptance | Live-binary Tier 1–4 acceptance tests (12 cases) for `-C`/`--analyze-core2core` covering `--count`, `--latency-samples 0` and positive counts, `--output -` stdout & file checkpoints, `--sweep`, negative CLI/conflict cases, live verifier + tamper checks, and graceful `SIGINT`/`SIGTERM` |
+| `test_executable_cli.cpp` | `ExecutableCliIntegrationTest` | Executable-level CLI routing, `-B`/`--cpu-bandwidth`, `-L`/`--cpu-latency`, and `-P`/`--patterns` schema-1 direct/sweep payloads, split stdout/stderr capture, bounded child execution, sentinel artifact rules, GPU schema-2 direct file/stdout contracts (`GpuBandwidthFileAndStdoutSchemaV2Integration`), bounded contiguous/paged direct and sweep LLM file/stdout/checkpoint contracts (CPU and Metal), and TLB/core-to-core end-to-end coverage |
+| `test_standard_kernels.cpp` | `StandardKernelIntegrationTest`, `PatternKernelIntegrationTest` | Real ARM64 read/copy/latency/pattern kernel ABI, tails, boundaries, and checksums |
 | `test_descriptive_statistics.cpp` | `DescriptiveStatisticsTest` | Canonical shared percentiles, deviation, CV, and MAD contracts |
 | `test_statistics_renderer.cpp` | `StatisticsRendererTest` | Shared console-summary ordering, precision, indentation, and diagnostics |
 | `test_timer.cpp` | `HighResTimerTest` | Deterministic Mach-time conversion, original boundary snapshots, creation failures, seconds/nanoseconds results, and tick wraparound |
 | `test_system_info.cpp` | `BenchmarkQosTest`, `SystemInfoTest`, `SystemInfoIntegrationTest` | Deterministic QoS and system-information success/failure contracts plus one real-provider integration smoke |
-| `test_tlb_chain.cpp` | `TlbChainTest` | Spread/packed planning, every traversal policy, and explicit corruption statuses |
+| `test_tlb_config.cpp` | `TlbConfigTest` | Standalone `-T`/`--analyze-tlb` exact 9-option whitelist, `--option=value`, duplicate/conflict checks, `-T --help` isolation, `TlbTestHooks`, and `--sweep` preflight |
+| `test_tlb_executor.cpp` | `TlbExecutorTest` | Budget-admitted `1024/512/256 MiB` buffer selection, best-effort `mlock`, `restore_tlb_buffer_rw`, `prefault_tlb_pages`, `mprotect(PROT_READ)`, `MachTimingSnapshot`, end-pointer verification, and fault taxonomy |
+| `test_tlb_chain.cpp` | `TlbChainTest` | Spread/packed planning, every traversal policy, canonical little-endian `uint64_t` `chain_permutation_sha256`, and explicit corruption statuses |
 | `test_tlb_measurement_scheduler.cpp` | `TlbMeasurementSchedulerTest` | Seeded balance, stop/error boundaries, callback contracts, convergence, and exact pass accounting |
 | `test_tlb_runtime_policy.cpp` | `TlbRuntimePolicyTest` | Runtime profiles, calibration, convergence, memory budgets, and work estimates |
 | `test_tlb_sweep_planner.cpp` | `TlbSweepPlannerTest` | Page-aligned base/refinement planning, stride bounds, deduplication, and source tracking |
@@ -471,6 +475,9 @@ Python 3 is required; `jq` is optional, and only its dedicated test branch is sk
 | `cpu-latency-schema-v1-complete-current.json` | Complete `-L`/`--cpu-latency` schema-1 fixture covering custom cache + main memory latency, canonical pointer-chain permutation hashes, final-pointer checks, and `pooled_sample_distribution` (`test_cpu_latency_verifier.py` and `test_script_examples.py`) |
 | `patterns-schema-v1-complete-current.json` | Complete `-P`/`--patterns` schema-1 fixture (`-P -b 3 -t 2 -i 2 -r 3 --seed 424242`) with all 7 patterns active, slot-tagged GF(2) read checksums, 6-check cold post-validation, and raw Mach timing (`test_patterns_verifier.py`) |
 | `patterns-schema-v1-skipped-2mb-current.json` | Complete `-P`/`--patterns` schema-1 fixture (`-P -b 1 -t 2 -i 2 -r 3 --seed 424242`) with `strided_2mb` explicitly `status: "skipped"` (`buffer-too-small-for-stride-transition`) (`test_patterns_verifier.py`) |
+| `tlb-schema-v5-complete-current.json` | Complete `-T`/`--analyze-tlb` schema-5 fixture (`-T -D low --seed 424242`) with `SplitMix64` chains, `mprotect(PROT_READ)`, `pilot_cpu_raw`/`cpu_raw`, end-pointer checks, L1/L2 detections, `checkpoint_lifecycle`, and `run_accepted: true` (`test_tlb_verifier.py` and `test_script_examples.py`) |
+| `core2core-schema-v3-complete-current.json` | Complete `-C`/`--analyze-core2core` schema-3 fixture (`-C --count 3 --latency-samples 5`) with Mach `timing.mach_timebase`, `calibration_cpu_raw`, `headline_cpu_raw`, `sample_window_delta_ticks[]`, 128-byte shared-state isolation, `checkpoint_lifecycle`, `scenario_order_balance_complete: true`, and `run_accepted: true` (`test_core_to_core_verifier.py`) |
+| `gpu-bandwidth-schema-v2-complete-current.json` | Complete `-G`/`--gpu-bandwidth` schema-2 fixture (`-G -b 64 -r 3 --seed 424242`) with `build_manifest`, `component_identities`, 35-field `plan_identity`, Metal GPU timestamps, dual-mod32 `timed_accumulator`/`final_checksum`, bounded `checkpoint_lifecycle`, and `run_accepted: true` (`test_gpu_bandwidth_verifier.py`) |
 | `llm-schema-v2/` | Eight captured CPU/Metal × decode/prefill × contiguous/paged schema-2 profiles plus `unsupported.json` for independent verifier coverage |
 | `README.md` | Records source HEAD, capture commands, example/verifier ownership, and fixture refresh policy |
 
@@ -562,10 +569,13 @@ only the history policy documented in their own row below.
 
 | File | Purpose |
 |---|---|
-| `cpu_verify_common.py` | Shared strict JSON, SplitMix64/Fisher–Yates RNG, Mach timing, statistics, audit, memory-budget, and sweep envelope primitives (Python 3 stdlib only) for the CPU bandwidth, CPU latency, and patterns verifiers |
+| `cpu_verify_common.py` | Shared strict JSON, SplitMix64/Fisher–Yates RNG, Mach timing, statistics, audit, memory-budget, and sweep envelope primitives (Python 3 stdlib only, including `-D`/`--tlb-density` option metadata) for the CPU bandwidth, CPU latency, patterns, TLB, core-to-core, and GPU bandwidth verifiers |
 | `verify_cpu_bandwidth_result.py` | Bounded standalone verifier for `-B`/`--cpu-bandwidth` schema-1 artifacts and schema-1 `cpu_bandwidth` sweep envelopes; checks O(1) GF(2) read checksums, write/copy validation, raw Mach timing, and `run_accepted` |
 | `verify_cpu_latency_result.py` | Bounded standalone verifier for `-L`/`--cpu-latency` schema-1 artifacts and schema-1 `cpu_latency` sweep envelopes; checks canonical chain permutation SHA-256 digests, final-pointer/sample-window end nodes, `--compare-locality`, raw Mach timing, and `run_accepted` |
 | `verify_patterns_result.py` | Bounded standalone verifier for `-P`/`--patterns` schema-1 artifacts and schema-1 `patterns` sweep envelopes; checks 7-pattern geometry/`strided_2mb` skips, slot-tagged GF(2) read checksums, 2D partial-cycle strided/random oracles, 6-check cold post-validation, raw Mach timing, and `run_accepted` |
+| `verify_tlb_result.py` | Bounded standalone verifier for `-T`/`--analyze-tlb` schema-5 artifacts and schema-1 `analyze_tlb` sweep envelopes; checks `SplitMix64` seed/chain digests, Mach `pilot_cpu_raw`/`cpu_raw`, end-pointer checks, convergence and changepoint bootstrap CIs, L1/L2 inference, `checkpoint_lifecycle`, and `run_accepted` |
+| `verify_core_to_core_result.py` | Bounded standalone verifier for `-C`/`--analyze-core2core` schema-3 artifacts and schema-1 `analyze_core2core` sweep envelopes; checks Mach `cpu_raw` and `sample_window_delta_ticks`, pilot-to-work-plan scaling, cyclic Latin-square schedule, descriptive statistics, `affinity_hint_comparison_interpretable`, `checkpoint_lifecycle`, `build_manifest`, `environment`, and `run_accepted` |
+| `verify_gpu_bandwidth_result.py` | Bounded standalone verifier for `-G`/`--gpu-bandwidth` schema-2 artifacts; checks `build_manifest` + `--binary`, `component_identities`, `--require-gpu-timing`, `work_plans[]` + 35-field `plan_identity`, O(1) mod-$2^{32}$ `timed_accumulator` & `final_checksum`, GPU timestamps/rates, Latin-square order, `aggregates`, bounded `checkpoint_lifecycle`, and `run_accepted` |
 | `verify_llm_result.py` | Bounded standalone verifier for single LLM schema-2 artifacts and schema-1 LLM sweep envelopes; separate consistency, acceptance, and timing/build evidence levels |
 | `llm_verify_oracles.py` | Independent CPU and Metal arithmetic/checksum reconstruction for the verifier |
 | `llm_verify_profiles.py` | Supported LLM component identities for the eight verifier profiles |
@@ -573,7 +583,7 @@ only the history policy documented in their own row below.
 | `latency_test_script.sh` | Runs `--cpu-latency` across custom cache sizes and configured latency-locality windows, writes per-run JSON, and extracts `pooled_sample_distribution.statistics` into `final_output.txt` using jq when available or Python 3 otherwise |
 | `latency_test_script_stride_tlb.sh` | Runs `--cpu-latency` across cache size, configured locality, and latency stride; uses embedded Python 3 to read `pooled_sample_distribution.statistics`, `resolved_plan.chain_identities.custom.node_count`, and `environment.page_size_bytes`, retains per-run JSON, and requires one complete CSV row per planned run |
 | `plot_M4vsM5_benchmark_comparison.py` | Compares effective payload bandwidth and latency from four explicitly supplied schema-1 JSON files (`--m4-bandwidth-file`, `--m4-latency-file`, `--m5-bandwidth-file`, `--m5-latency-file`; default `--metric median`) |
-| `plot_analyzetlb.py` | Plots standalone TLB locality trends, including the paired spread/packed delta in current schemas and supported legacy data |
+| `plot_analyzetlb.py` | Plots standalone TLB locality trends, supporting unified schema 5 (`run_accepted == true` and `conclusions_valid == true`) alongside historical schemas 1–4, and explicitly rejecting `mode == "gpu_bandwidth"` across all schema versions |
 | `plot_benchmark-memory-latency-hierarchy.py` | Plots memory-hierarchy latency (`--metric` defaults to `median`) from an explicit `cpu_latency` schema-1 JSON generated with `--compare-locality`, or from live `-L --compare-locality` console text (`--metric median` only) |
 | `plot_cache_percentiles.py` | Plots a selected pooled latency statistic by cache size and configured locality from `final_output.txt` |
 | `plot_cache_percentiles_stride_tlb.py` | Plots a selected pooled latency statistic from the stride/locality sweep CSV, with optional stride and locality filters |

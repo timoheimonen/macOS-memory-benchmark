@@ -10,7 +10,7 @@
 #include <limits>
 #include <vector>
 
-#include "benchmark/tlb_runtime_policy.h"
+#include "tlb_analysis/tlb_runtime_policy.h"
 #include "core/config/constants.h"
 
 TEST(TlbRuntimePolicyTest, ProfilesExposeQuickStandardAndExhaustiveBounds) {
@@ -104,4 +104,28 @@ TEST(TlbRuntimePolicyTest, WorkEstimateIncludesPairsRoundsPeakMemoryAndCycleFloo
   EXPECT_EQ(floor_estimate.maximum_pointer_accesses, profile.max_rounds * 2u *
                                                          (floor_estimate.maximum_pilot_accesses_per_measurement +
                                                           floor_estimate.maximum_accesses_per_measurement));
+}
+
+TEST(TlbRuntimePolicyTest, MemoryBudgetBlockMaintainsInvariantsAndFallback) {
+  const TlbMemoryBudget valid_budget = build_tlb_memory_budget(
+      4096, 1228, 256ULL * Constants::BYTES_PER_MB,
+      256ULL * Constants::BYTES_PER_MB, 260ULL * Constants::BYTES_PER_MB);
+  EXPECT_TRUE(valid_budget.valid);
+  EXPECT_FALSE(valid_budget.used_fallback);
+  EXPECT_EQ(valid_budget.runtime_peak_bytes, valid_budget.known_owned_peak_bytes);
+  EXPECT_LE(valid_budget.admitted_budget_bytes, valid_budget.allowed_memory_bytes);
+  EXPECT_LE(valid_budget.known_owned_peak_bytes, valid_budget.admitted_budget_bytes);
+
+  const TlbMemoryBudget fallback_budget = build_tlb_memory_budget(
+      0, 384, 256ULL * Constants::BYTES_PER_MB,
+      256ULL * Constants::BYTES_PER_MB, 260ULL * Constants::BYTES_PER_MB);
+  EXPECT_TRUE(fallback_budget.valid);
+  EXPECT_TRUE(fallback_budget.used_fallback);
+  EXPECT_EQ(fallback_budget.admitted_budget_bytes, fallback_budget.allowed_memory_bytes);
+
+  const TlbMemoryBudget exceeded_budget = build_tlb_memory_budget(
+      512, 153, 256ULL * Constants::BYTES_PER_MB,
+      256ULL * Constants::BYTES_PER_MB, 260ULL * Constants::BYTES_PER_MB);
+  EXPECT_FALSE(exceeded_budget.valid);
+  EXPECT_EQ(exceeded_budget.reason_code, "memory-budget-exceeded");
 }

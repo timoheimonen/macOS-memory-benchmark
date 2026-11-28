@@ -18,12 +18,10 @@
 #include <cstdlib>
 #include <exception>
 #include <iostream>
-#include <limits>
 #include <optional>
 #include <string>
 
 #include "core/config/cli_parser.h"
-#include "core/config/config.h"
 #include "core/config/version.h"
 #include "core/signal/signal_handler.h"
 #include "core/system/benchmark_qos.h"
@@ -227,12 +225,15 @@ int parse_gpu_bandwidth_arguments(int argc, char* argv[],
                                  config.loop_count)) {
           return EXIT_FAILURE;
         }
-        if (config.loop_count >
-            static_cast<size_t>(std::numeric_limits<int>::max())) {
+        // An admitted run materializes one measurement slot per operation for
+        // every loop in memory before any GPU resource is allocated, so the
+        // loop count is bounded by the measurement guardrail at parse time.
+        if (config.loop_count > Constants::GPU_MAX_LOOP_COUNT) {
           std::cerr << Messages::error_prefix()
                     << Messages::error_invalid_value(
                            option.matched_name, option.value,
-                           Messages::gpu_reason_loop_count_out_of_range())
+                           Messages::reason_positive_int_range(
+                               static_cast<long long>(Constants::GPU_MAX_LOOP_COUNT)))
                     << std::endl;
           return EXIT_FAILURE;
         }

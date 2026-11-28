@@ -557,7 +557,7 @@ TEST(ExecutableCliIntegrationTest, HelpRemainsHumanAcrossModesAndOutputOrderingI
       {{"--cpu-latency"}, "Usage:", "--cpu-latency"},
       {{"--patterns"}, "Usage:", "--patterns"},
       {{"--analyze-tlb"}, "Usage:", "--analyze-tlb"},
-      {{"--gpu-bandwidth"}, "Usage: ./memory_benchmark --gpu-bandwidth [options]", "minimum: 64 MB"},
+      {{"--gpu-bandwidth"}, "Usage: ./memory_benchmark --gpu-bandwidth [options]", "schema 2"},
       {{"--llm-memory"}, "Usage: ./memory_benchmark --llm-memory [options]", "schema 2"},
       {{"--llm-memory", "--llm-memory-backend=metal"},
        "Usage: ./memory_benchmark --llm-memory [options]",
@@ -641,6 +641,18 @@ TEST(ExecutableCliIntegrationTest, InvalidCommandsFailBeforeOutputAcrossModesInt
        true},
       {{"--gpu-bandwidth", "--buffer-size", "63", "--output", "-"},
        Messages::error_gpu_buffer_size_below_minimum(63, Constants::GPU_MIN_BUFFER_SIZE_MB),
+       true},
+      {{"--cpu-bandwidth", "--count", "100001", "--output", "-"},
+       Messages::error_invalid_value("--count", "100001", Messages::reason_positive_int_range(100000)),
+       true},
+      {{"--cpu-latency", "-r", "100001", "--output", "-"},
+       Messages::error_invalid_value("--count", "100001", Messages::reason_positive_int_range(100000)),
+       true},
+      {{"--patterns", "--count", "100001", "--output", "-"},
+       Messages::error_invalid_value("--count", "100001", Messages::reason_positive_int_range(100000)),
+       true},
+      {{"--gpu-bandwidth", "-r", "33334", "--output", "-"},
+       Messages::error_invalid_value("-r", "33334", Messages::reason_positive_int_range(33333)),
        true},
       {{"--patterns", "--output", "-", "--not-a-real-option"},
        Messages::error_option_not_allowed_in_mode(
@@ -848,44 +860,159 @@ TEST(ExecutableCliIntegrationTest, AnalyzeTlbWritesSingleJsonDocumentToStdoutInt
   expect_process_completed(result);
   ASSERT_EQ(result.exit_code, EXIT_SUCCESS) << result.stderr_output;
   const nlohmann::json json = expect_stdout_json_transport(result, Messages::msg_running_tlb_analysis());
-  EXPECT_EQ(json["configuration"]["mode"], Constants::TLB_ANALYSIS_JSON_MODE_NAME);
-  EXPECT_EQ(json["configuration"]["schema_version"], 4);
-  EXPECT_EQ(json["tlb_analysis"]["status"], "complete");
-  EXPECT_TRUE(json["tlb_analysis"]["conclusions_valid"].get<bool>());
-  EXPECT_FALSE(json["tlb_analysis"].contains("status_reason"));
+  EXPECT_EQ(json["schema_version"], 5);
+  EXPECT_EQ(json["mode"], Constants::TLB_ANALYSIS_JSON_MODE_NAME);
+  EXPECT_EQ(json["methodology_version"], "tlb-analysis-v5-arm64-paired-seeded-audited");
+  EXPECT_EQ(json["status"], "complete");
+  EXPECT_EQ(json["reason_code"], "complete");
+  EXPECT_TRUE(json["results_complete"].get<bool>());
+  EXPECT_TRUE(json["run_accepted"].get<bool>());
+  EXPECT_TRUE(json["conclusions_valid"].get<bool>());
+  EXPECT_FALSE(json.contains("status_reason"));
+  EXPECT_FALSE(json.contains("tlb_analysis"));
+  EXPECT_TRUE(json["build_manifest"].is_object());
+  EXPECT_TRUE(json["environment"].is_object());
+  EXPECT_TRUE(json["checkpoint_lifecycle"].is_object());
+  EXPECT_EQ(json["checkpoint_lifecycle"]["prior_file_writer_attempts"], 0u);
+  EXPECT_EQ(json["checkpoint_lifecycle"]["prior_successful_file_writes"], 0u);
+  ASSERT_FALSE(json["measurement_records"].empty());
+  const nlohmann::json& first_rec = json["measurement_records"][0];
+  EXPECT_EQ(first_rec["status"], "measured");
+  EXPECT_TRUE(first_rec["paired_control"]["spread"]["pilot_cpu_raw"].is_object());
+  EXPECT_TRUE(first_rec["paired_control"]["spread"]["cpu_raw"].is_object());
+  EXPECT_TRUE(first_rec["paired_control"]["spread"]["pilot_end_pointer_verified"].get<bool>());
+  EXPECT_TRUE(first_rec["paired_control"]["spread"]["end_pointer_verified"].get<bool>());
+  EXPECT_TRUE(first_rec["paired_control"]["spread"]["chain_protected_read_only"].get<bool>());
+  EXPECT_EQ(first_rec["paired_control"]["spread"]["chain_permutation_sha256"].get<std::string>().size(), 64u);
+}
+
+TEST(ExecutableCliIntegrationTest, AnalyzeTlbFileCheckpointsAndSweepIntegration) {
+  const TemporaryJsonFile tlb_file("tlb_schema5_file");
+  {
+    const CliResult result = run_memory_benchmark(
+        {"--analyze-tlb", "--tlb-density", "low", "--seed", "42", "--output", tlb_file.path()},
+        std::chrono::minutes(15));
+    expect_process_completed(result);
+    ASSERT_EQ(result.exit_code, EXIT_SUCCESS) << result.output;
+    const nlohmann::json json = expect_atomic_file_json(result, tlb_file.path());
+    EXPECT_EQ(json["schema_version"], 5);
+    EXPECT_EQ(json["mode"], Constants::TLB_ANALYSIS_JSON_MODE_NAME);
+    EXPECT_EQ(json["status"], "complete");
+    EXPECT_TRUE(json["run_accepted"].get<bool>());
+    EXPECT_GE(json["checkpoint_lifecycle"]["prior_file_writer_attempts"].get<size_t>(), 1u);
+    EXPECT_EQ(json["checkpoint_lifecycle"]["prior_file_writer_attempts"],
+              json["checkpoint_lifecycle"]["prior_successful_file_writes"]);
+  }
+
+  const TemporaryJsonFile tlb_sweep_file("tlb_schema5_sweep");
+  {
+    const CliResult result = run_memory_benchmark(
+        {"--analyze-tlb", "--tlb-density", "low", "--seed", "42", "--sweep",
+         "latency-chain-mode=random-box,same-random-in-box", "--sweep-max-runs", "2", "--output",
+         tlb_sweep_file.path()},
+        std::chrono::minutes(15));
+    expect_process_completed(result);
+    ASSERT_EQ(result.exit_code, EXIT_SUCCESS) << result.output;
+    const nlohmann::json json = expect_atomic_file_json(result, tlb_sweep_file.path());
+    expect_complete_sweep_envelope(json, Constants::TLB_ANALYSIS_JSON_MODE_NAME, 2u);
+    for (const nlohmann::json& run : json["runs"]) {
+      EXPECT_EQ(run["status"], "complete");
+      const nlohmann::json& nested = run["result"];
+      EXPECT_EQ(nested["schema_version"], 5);
+      EXPECT_EQ(nested["mode"], Constants::TLB_ANALYSIS_JSON_MODE_NAME);
+      EXPECT_EQ(nested["status"], "complete");
+      EXPECT_TRUE(nested["results_complete"].get<bool>());
+      EXPECT_TRUE(nested["run_accepted"].get<bool>());
+      EXPECT_EQ(nested["configuration"]["output_file"], "");
+      EXPECT_EQ(nested["checkpoint_lifecycle"]["prior_file_writer_attempts"], 0u);
+    }
+  }
 }
 
 TEST(ExecutableCliIntegrationTest, CoreToCoreDirectFileAndStdoutIntegration) {
-  const TemporaryJsonFile file_output("core2core_v2");
+  const TemporaryJsonFile file_output("core2core_v3");
   for (bool is_stdout : {false, true}) {
     SCOPED_TRACE(is_stdout ? "stdout" : "file");
-    const size_t count = is_stdout ? 1u : 2u;
+    const size_t count = is_stdout ? 1u : 3u;
+    const int samples = is_stdout ? 0 : 1;
+    const std::string target = is_stdout ? "-" : file_output.path();
     const CliResult result = run_memory_benchmark(
-        {"--analyze-core2core", "--count", std::to_string(count), "--latency-samples", "1", "--output",
-         is_stdout ? "-" : file_output.path()});
+        {"--analyze-core2core", "--count", std::to_string(count), "--latency-samples", std::to_string(samples),
+         "--output", target});
     expect_process_completed(result);
     ASSERT_EQ(result.exit_code, EXIT_SUCCESS) << result.output;
 
     const nlohmann::json json =
         is_stdout ? expect_stdout_json_transport(result, Messages::msg_running_core_to_core_analysis())
                   : expect_atomic_file_json(result, file_output.path());
-    EXPECT_EQ(json["version"], SOFTVERSION);
-    EXPECT_EQ(json["configuration"]["mode"], Constants::CORE_TO_CORE_JSON_MODE_NAME);
-    EXPECT_EQ(json["configuration"]["schema_version"], Constants::CORE_TO_CORE_JSON_SCHEMA_VERSION);
-    EXPECT_EQ(json["core_to_core_latency"]["status"], "complete");
-    EXPECT_TRUE(json["core_to_core_latency"]["measurements_complete"].get<bool>());
-    ASSERT_EQ(json["core_to_core_latency"]["scenarios"].size(), 3u);
-    EXPECT_EQ(json["core_to_core_latency"]["scenarios"][0]["loop_records"].size(), count);
+    EXPECT_EQ(json["schema_version"], Constants::CORE_TO_CORE_JSON_SCHEMA_VERSION);
+    EXPECT_EQ(json["mode"], Constants::CORE_TO_CORE_JSON_MODE_NAME);
+    EXPECT_EQ(json["methodology_version"], Constants::CORE_TO_CORE_METHODOLOGY_VERSION);
+    EXPECT_EQ(json["component_identities"]["version"], Constants::CORE_TO_CORE_COMPONENT_IDENTITY_VERSION);
+    EXPECT_EQ(json["component_identities"]["asm_protocol_version"], Constants::CORE_TO_CORE_ASM_PROTOCOL_VERSION);
+    EXPECT_EQ(json["component_identities"]["schedule_policy"], Constants::CORE_TO_CORE_SCHEDULE_POLICY);
+    EXPECT_EQ(json["component_identities"]["run_policy_version"], Constants::CORE_TO_CORE_RUN_POLICY_VERSION);
+    EXPECT_EQ(json["software"]["version"], SOFTVERSION);
+    EXPECT_EQ(json["build_manifest"]["binary_sha256"].get<std::string>().size(), 64u);
+    EXPECT_EQ(json["configuration"]["loop_count"], count);
+    EXPECT_EQ(json["configuration"]["latency_samples"], samples);
+    EXPECT_EQ(json["configuration"]["output_file"], target);
+    EXPECT_EQ(json["configuration"]["resolved_sources"]["count"], "explicit");
+    EXPECT_EQ(json["configuration"]["resolved_sources"]["latency_samples"], "explicit");
+    EXPECT_GT(json["timing"]["mach_timebase"]["numer"].get<uint32_t>(), 0u);
+    EXPECT_GT(json["timing"]["mach_timebase"]["denom"].get<uint32_t>(), 0u);
+    EXPECT_EQ(json["status"], "complete");
+    EXPECT_EQ(json["reason_code"], "complete");
+    EXPECT_TRUE(json["results_complete"].get<bool>());
+    EXPECT_TRUE(json["run_accepted"].get<bool>());
+    EXPECT_EQ(json["scenario_order_balance_complete"], !is_stdout);
+    EXPECT_EQ(json["counters"]["planned_scenarios"], 3u);
+    EXPECT_EQ(json["counters"]["completed_scenarios"], 3u);
+    EXPECT_EQ(json["counters"]["planned_measurements"], 3u * count);
+    EXPECT_EQ(json["counters"]["measured_measurements"], 3u * count);
+
+    EXPECT_FALSE(json["checkpoint_lifecycle"]["checkpoint_failed"].get<bool>());
+    EXPECT_EQ(json["checkpoint_lifecycle"]["current_request"], "terminal");
+    EXPECT_EQ(json["checkpoint_lifecycle"]["snapshot_interval_loops"], 1u);
+    EXPECT_EQ(json["checkpoint_lifecycle"]["prior_file_writer_attempts"], is_stdout ? 0u : 2u);
+    EXPECT_EQ(json["checkpoint_lifecycle"]["prior_successful_file_writes"], is_stdout ? 0u : 2u);
+    EXPECT_TRUE(json["environment"].is_object());
+    EXPECT_TRUE(json["quality_warnings"].is_array());
+    if (is_stdout) {
+      const auto& warnings = json["quality_warnings"];
+      EXPECT_NE(std::find(warnings.begin(), warnings.end(), "scenario-order-not-balanced"), warnings.end());
+    }
+
+    ASSERT_EQ(json["scenarios"].size(), 3u);
+    for (const nlohmann::json& scenario : json["scenarios"]) {
+      EXPECT_EQ(scenario["status"], "measured");
+      EXPECT_TRUE(scenario["work_plan"]["calibrated"].get<bool>());
+      EXPECT_TRUE(scenario["calibration_cpu_raw"].is_object());
+      ASSERT_EQ(scenario["loop_records"].size(), count);
+      EXPECT_TRUE(scenario["loop_records"][0]["headline_cpu_raw"].is_object());
+      if (samples == 0) {
+        EXPECT_TRUE(scenario["samples_ns"]["values"].empty());
+        EXPECT_TRUE(scenario["samples_ns"]["statistics"].is_null());
+        EXPECT_TRUE(scenario["loop_records"][0]["sample_window_delta_ticks"].empty());
+        EXPECT_EQ(scenario["loop_records"][0]["sample_window_range"]["start_index"], 0u);
+        EXPECT_EQ(scenario["loop_records"][0]["sample_window_range"]["count"], 0u);
+      } else {
+        EXPECT_EQ(scenario["samples_ns"]["values"].size(), count);
+        EXPECT_TRUE(scenario["samples_ns"]["statistics"].is_object());
+        EXPECT_EQ(scenario["loop_records"][0]["sample_window_delta_ticks"].size(), 1u);
+        EXPECT_EQ(scenario["loop_records"][0]["sample_window_range"]["count"], 1u);
+      }
+    }
   }
 }
 
 TEST(ExecutableCliIntegrationTest, CoreToCoreSweepFileAndStdoutIntegration) {
-  const TemporaryJsonFile file_output("core2core_sweep_v2");
+  const TemporaryJsonFile file_output("core2core_sweep_v3");
   for (bool is_stdout : {false, true}) {
     SCOPED_TRACE(is_stdout ? "stdout" : "file");
     const size_t runs = is_stdout ? 2u : 3u;
     const CliResult result = run_memory_benchmark(
-        {"--analyze-core2core", "--count", "1", "--sweep", is_stdout ? "latency-samples=1,2" : "latency-samples=1,2,3",
+        {"--analyze-core2core", "--count", "1", "--sweep", is_stdout ? "latency-samples=0,1" : "latency-samples=0,1,2",
          "--sweep-max-runs", std::to_string(runs), "--output", is_stdout ? "-" : file_output.path()});
     expect_process_completed(result);
     ASSERT_EQ(result.exit_code, EXIT_SUCCESS) << result.output;
@@ -898,17 +1025,31 @@ TEST(ExecutableCliIntegrationTest, CoreToCoreSweepFileAndStdoutIntegration) {
     }
     EXPECT_EQ(json["version"], SOFTVERSION);
     expect_complete_sweep_envelope(json, Constants::CORE_TO_CORE_JSON_MODE_NAME, runs);
-    for (const nlohmann::json& run : json["runs"]) {
+    ASSERT_EQ(json["runs"].size(), runs);
+    for (size_t run_index = 0; run_index < runs; ++run_index) {
+      const nlohmann::json& run = json["runs"][run_index];
       EXPECT_EQ(run["status"], "complete");
-      EXPECT_EQ(run["result"]["configuration"]["schema_version"], Constants::CORE_TO_CORE_JSON_SCHEMA_VERSION);
-      EXPECT_EQ(run["result"]["core_to_core_latency"]["status"], "complete");
-      EXPECT_TRUE(run["result"]["core_to_core_latency"]["measurements_complete"].get<bool>());
+      const nlohmann::json& nested = run["result"];
+      EXPECT_EQ(nested["schema_version"], Constants::CORE_TO_CORE_JSON_SCHEMA_VERSION);
+      EXPECT_EQ(nested["mode"], Constants::CORE_TO_CORE_JSON_MODE_NAME);
+      EXPECT_EQ(nested["methodology_version"], Constants::CORE_TO_CORE_METHODOLOGY_VERSION);
+      EXPECT_EQ(nested["status"], "complete");
+      EXPECT_EQ(nested["reason_code"], "complete");
+      EXPECT_TRUE(nested["results_complete"].get<bool>());
+      EXPECT_TRUE(nested["run_accepted"].get<bool>());
+      EXPECT_EQ(nested["configuration"]["output_file"], "");
+      EXPECT_EQ(nested["configuration"]["resolved_sources"]["count"], "explicit");
+      EXPECT_EQ(nested["configuration"]["resolved_sources"]["latency_samples"], "sweep");
+      EXPECT_EQ(nested["checkpoint_lifecycle"]["prior_file_writer_attempts"], 0u);
+      EXPECT_EQ(nested["checkpoint_lifecycle"]["prior_successful_file_writes"], 0u);
+      ASSERT_EQ(nested["scenarios"].size(), 3u);
+      EXPECT_EQ(nested["scenarios"][0]["samples_ns"]["statistics"].is_null(), run_index == 0);
     }
   }
 }
 
-TEST(ExecutableCliIntegrationTest, GpuBandwidthFileAndStdoutSchemaV1Integration) {
-  const TemporaryJsonFile file_output("gpu_schema_v1");
+TEST(ExecutableCliIntegrationTest, GpuBandwidthFileAndStdoutSchemaV2Integration) {
+  const TemporaryJsonFile file_output("gpu_schema_v2");
   for (bool is_stdout : {true, false}) {
     SCOPED_TRACE(is_stdout ? "stdout_explicit" : "file_automatic_calibration");
     const std::string target = is_stdout ? "-" : file_output.path();
@@ -923,9 +1064,28 @@ TEST(ExecutableCliIntegrationTest, GpuBandwidthFileAndStdoutSchemaV1Integration)
     const nlohmann::json json = is_stdout ? expect_stdout_json_transport(result, Messages::msg_running_gpu_bandwidth())
                                           : expect_atomic_file_json(result, file_output.path());
     ASSERT_TRUE(json.is_object());
-    EXPECT_EQ(json["software_version"], SOFTVERSION);
     EXPECT_EQ(json["schema_version"], Constants::GPU_JSON_SCHEMA_VERSION);
     EXPECT_EQ(json["mode"], Constants::GPU_JSON_MODE_NAME);
+    EXPECT_EQ(json["methodology_version"], Constants::GPU_METHODOLOGY_VERSION);
+    ASSERT_TRUE(json["component_identities"].is_object());
+    EXPECT_EQ(json["component_identities"]["version"], Constants::GPU_COMPONENT_IDENTITY_VERSION);
+    EXPECT_EQ(json["component_identities"]["msl_language_version"], Constants::GPU_MSL_LANGUAGE_VERSION);
+    EXPECT_EQ(json["component_identities"]["timed_accumulator_algorithm"], Constants::GPU_TIMED_ACCUMULATOR_ALGORITHM);
+    EXPECT_EQ(json["component_identities"]["final_checksum_algorithm"], Constants::GPU_FINAL_CHECKSUM_ALGORITHM);
+    EXPECT_EQ(json["component_identities"]["run_policy_version"], Constants::GPU_RUN_POLICY_VERSION);
+    EXPECT_FALSE(json["component_identities"]["kernel_revision"].get<std::string>().empty());
+    ASSERT_TRUE(json["software"].is_object());
+    EXPECT_EQ(json["software"]["version"], SOFTVERSION);
+    EXPECT_FALSE(json["software"]["timestamp"].get<std::string>().empty());
+    ASSERT_TRUE(json["build_manifest"].is_object());
+    EXPECT_EQ(json["build_manifest"]["manifest_version"], 1);
+    ASSERT_TRUE(json["checkpoint_lifecycle"].is_object());
+    EXPECT_EQ(json["checkpoint_lifecycle"]["checkpoint_policy"], "bounded-loop-snapshots");
+    EXPECT_EQ(json["checkpoint_lifecycle"]["current_request"], "terminal");
+    EXPECT_FALSE(json["checkpoint_lifecycle"]["checkpoint_failed"].get<bool>());
+    EXPECT_EQ(json["checkpoint_lifecycle"]["prior_file_writer_attempts"], 0u);
+    EXPECT_EQ(json["checkpoint_lifecycle"]["prior_successful_file_writes"], 0u);
+    EXPECT_EQ(json["checkpoint_lifecycle"]["snapshot_interval_loops"], 1u);
     EXPECT_EQ(json["configuration"]["output_file"], target);
     EXPECT_EQ(json["configuration"]["base_seed_uint64_decimal"], "42");
     EXPECT_EQ(json["configuration"]["loop_count"], loop_count);
@@ -937,14 +1097,16 @@ TEST(ExecutableCliIntegrationTest, GpuBandwidthFileAndStdoutSchemaV1Integration)
       EXPECT_EQ(json["configuration"]["work_policy"], "automatic-calibration");
     }
     EXPECT_EQ(json["counters"]["planned_loops"], loop_count);
-    EXPECT_EQ(json["counters"]["planned_measurements"], measurement_count);
-    ASSERT_EQ(json["measurements"].size(), measurement_count);
 
     const std::string status = json["status"].get<std::string>();
     if (status == "complete") {
       EXPECT_EQ(result.exit_code, EXIT_SUCCESS) << result.output;
+      EXPECT_EQ(json["backend"]["allocation"]["status"], "success");
+      EXPECT_EQ(json["counters"]["planned_measurements"], measurement_count);
+      ASSERT_EQ(json["measurements"].size(), measurement_count);
+      ASSERT_EQ(json["loop_records"].size(), loop_count);
       EXPECT_TRUE(json["results_complete"].get<bool>());
-      EXPECT_TRUE(json["conclusions_valid"].get<bool>());
+      EXPECT_TRUE(json["run_accepted"].get<bool>());
       EXPECT_EQ(json["counters"]["completed_loops"], loop_count);
       EXPECT_EQ(json["counters"]["validated_measurements"], measurement_count);
       for (const nlohmann::json& measurement : json["measurements"]) {
@@ -978,10 +1140,16 @@ TEST(ExecutableCliIntegrationTest, GpuBandwidthFileAndStdoutSchemaV1Integration)
     } else if (status == "unsupported") {
       EXPECT_EQ(result.exit_code, EXIT_FAILURE) << result.output;
       EXPECT_FALSE(json["results_complete"].get<bool>());
-      EXPECT_FALSE(json["conclusions_valid"].get<bool>());
+      EXPECT_FALSE(json["run_accepted"].get<bool>());
       ASSERT_FALSE(json["reason_code"].get<std::string>().empty());
       EXPECT_EQ(json["backend"]["initialization_status"], "unsupported");
       EXPECT_EQ(json["backend"]["reason_code"], json["reason_code"]);
+      // No resource allocation was attempted, so the document carries no schedule.
+      EXPECT_EQ(json["backend"]["allocation"]["status"], "failed");
+      EXPECT_EQ(json["backend"]["allocation"]["reason_code"], "allocation-not-attempted");
+      EXPECT_EQ(json["counters"]["planned_measurements"], 0u);
+      EXPECT_EQ(json["measurements"], nlohmann::json::array());
+      EXPECT_EQ(json["loop_records"], nlohmann::json::array());
     } else {
       FAIL() << "GPU integration returned unexpected status: " << status << '\n' << result.stderr_output;
     }

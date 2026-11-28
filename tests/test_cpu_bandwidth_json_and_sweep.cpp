@@ -24,7 +24,7 @@
 #include <sys/wait.h>
 #include <vector>
 
-#include "benchmark/sweep_runner.h"
+#include "core/sweep/sweep_runner.h"
 #include "core/timing/timer.h"
 #include "cpu_bandwidth/cpu_bandwidth.h"
 #include "cpu_bandwidth/cpu_bandwidth_executor.h"
@@ -311,6 +311,99 @@ TEST(CpuBandwidthJsonAndSweepTest,
     EXPECT_EQ(fail_doc["resolved_plan"]["plan_identity"],
               "cpu-bandwidth-work-plan-v1|invalid");
   }
+}
+
+// A work plan rejected after its target geometry is resolved keeps that
+// geometry internally but schedules nothing: the failure result owns loop
+// records only and the document reports no per-target entries. Deterministic:
+// no resources are prepared and no kernel runs.
+TEST(CpuBandwidthJsonAndSweepTest, PostGeometryRejectedPlanSchedulesNoTargets) {
+  CpuBandwidthConfig cfg;
+  cfg.buffer_size_mb = 0;
+  cfg.custom_cache_size_kb = 16;
+  cfg.requested_workers = 1;
+  cfg.available_workers = 4;
+  cfg.user_specified_workers = true;
+  cfg.iterations = 1;
+  cfg.user_specified_iterations = true;
+  cfg.loop_count = 1;
+  cfg.seed = 424242ULL;
+  cfg.user_specified_seed = true;
+
+  CpuBandwidthSystemInfo sys_info;
+  sys_info.l1_cache_bytes = 128ULL * 1024ULL;
+  sys_info.l2_cache_bytes = 16ULL * 1024ULL * 1024ULL;
+  sys_info.page_size_bytes = 16384ULL;
+  sys_info.available_memory_bytes = 8ULL * 1024ULL * 1024ULL * 1024ULL;
+
+  CpuBandwidthResourceSet no_resources;
+  CpuBandwidthResultMetadata meta;
+
+  const auto check_rejection = [&](const CpuBandwidthConfig& bad_cfg,
+                                   const std::string& expected_reason) {
+    SCOPED_TRACE(expected_reason);
+    const CpuBandwidthWorkPlan plan =
+        build_cpu_bandwidth_work_plan(bad_cfg, sys_info);
+    ASSERT_FALSE(plan.valid);
+    ASSERT_EQ(plan.reason_code, expected_reason);
+    ASSERT_FALSE(plan.active_targets.empty());
+    EXPECT_TRUE(plan.scheduled_targets().empty());
+
+    CpuBandwidthResult result;
+    initialize_cpu_bandwidth_setup_failure_result(bad_cfg, plan,
+                                                  expected_reason, result);
+    EXPECT_TRUE(result.measurements.empty());
+    EXPECT_EQ(result.counters.planned_loops, bad_cfg.loop_count);
+    EXPECT_EQ(result.counters.planned_measurements, 0u);
+    ASSERT_EQ(result.loops.size(), bad_cfg.loop_count);
+    for (const auto& loop : result.loops) {
+      EXPECT_TRUE(loop.planned_order.empty());
+      EXPECT_TRUE(loop.measurement_indexes.empty());
+    }
+
+    const auto doc =
+        build_cpu_bandwidth_json(bad_cfg, plan, no_resources, meta, result);
+    EXPECT_EQ(doc["status"], "failed");
+    EXPECT_EQ(doc["reason_code"], expected_reason);
+    EXPECT_FALSE(doc["results_complete"].get<bool>());
+    EXPECT_FALSE(doc["run_accepted"].get<bool>());
+    EXPECT_FALSE(doc["resolved_plan"]["valid"].get<bool>());
+    EXPECT_EQ(doc["resolved_plan"]["reason_code"], expected_reason);
+    EXPECT_TRUE(doc["resolved_plan"]["targets"].empty());
+    EXPECT_TRUE(doc["resolved_plan"]["resources"].empty());
+    EXPECT_TRUE(doc["resolved_plan"]["operation_plans"].empty());
+    EXPECT_TRUE(doc["resolved_plan"]["frozen_plan_refs"].empty());
+    EXPECT_TRUE(doc["calibration"]["attempts"].empty());
+    EXPECT_TRUE(doc["measurements"].empty());
+    EXPECT_TRUE(doc["aggregates"]["targets"].empty());
+    EXPECT_EQ(doc["counters"]["planned_loops"], bad_cfg.loop_count);
+    EXPECT_EQ(doc["counters"]["planned_measurements"], 0u);
+    ASSERT_EQ(doc["loop_records"].size(), bad_cfg.loop_count);
+    EXPECT_TRUE(doc["loop_records"][0]["planned_order"].empty());
+    EXPECT_TRUE(doc["loop_records"][0]["measurement_indexes"].empty());
+    // Only the plan-level copy sentinel seed remains; no target owns a seed.
+    const auto& domain_seeds = doc["seeds"]["buffer_domain_seeds"];
+    ASSERT_EQ(domain_seeds.size(), 1u);
+    EXPECT_EQ(domain_seeds["pre_copy_sentinel_uint64_decimal"],
+              std::to_string(plan.pre_copy_sentinel_seed));
+    if (expected_reason == "memory-budget-exceeded") {
+      EXPECT_FALSE(doc["memory_budget"]["valid"].get<bool>());
+    }
+  };
+
+  auto budget_cfg = cfg;
+  budget_cfg.buffer_size_mb = 999999999ULL;
+  check_rejection(budget_cfg, "memory-budget-exceeded");
+
+  auto work_cap_cfg = cfg;
+  work_cap_cfg.iterations = 1000000000ULL;
+  check_rejection(work_cap_cfg, "work-cap-exceeded");
+
+  // One target times three operations: 33334 loops plan 100002 measurements,
+  // two above the 100000-measurement limit.
+  auto limit_cfg = cfg;
+  limit_cfg.loop_count = 33334;
+  check_rejection(limit_cfg, "measurement-limit-exceeded");
 }
 
 TEST(CpuBandwidthJsonAndSweepTest, SweepPreflightAndRunnerLifecycleUnitPaths) {

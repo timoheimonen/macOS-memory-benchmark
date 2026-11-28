@@ -156,6 +156,12 @@ const CpuBandwidthTargetPlan* CpuBandwidthWorkPlan::find_target(
   return &targets[idx];
 }
 
+const std::vector<CpuBandwidthTarget>&
+CpuBandwidthWorkPlan::scheduled_targets() const noexcept {
+  static const std::vector<CpuBandwidthTarget> no_targets;
+  return valid ? active_targets : no_targets;
+}
+
 const char* cpu_bandwidth_target_to_string(CpuBandwidthTarget target) noexcept {
   switch (target) {
     case CpuBandwidthTarget::MainMemory:

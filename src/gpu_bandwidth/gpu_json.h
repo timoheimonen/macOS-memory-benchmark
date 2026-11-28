@@ -7,7 +7,7 @@
 
 /**
  * @file gpu_json.h
- * @brief GPU bandwidth schema v1 builder and atomic writer
+ * @brief GPU bandwidth schema 2 builder and atomic writer
  */
 
 #ifndef GPU_JSON_H
@@ -18,7 +18,7 @@
 #include "third_party/nlohmann/json.hpp"
 
 /**
- * Build one complete or checkpoint GPU schema-v1 document in memory.
+ * Build one complete or checkpoint GPU schema-2 document in memory.
  *
  * The builder reflects the supplied terminal or intermediate state without
  * performing I/O. If @p result has no timestamp, the builder supplies the
@@ -26,8 +26,9 @@
  *
  * @param config Validated command configuration captured in the document.
  * @param result Immutable GPU execution-state snapshot to serialize.
- * @return An ordered schema-v1 document with the result's status, counters,
- *         completeness flags, measurements, and methodology metadata.
+ * @return An ordered schema-2 document with the result's status, counters,
+ *         completeness flags, provenance manifest, checkpoint lifecycle,
+ *         acceptance state, measurements, and methodology metadata.
  * @throws std::exception If timestamp, string, or JSON construction fails.
  * @note The function retains no references and is safe to call concurrently
  *       when each caller keeps its inputs immutable for the call duration.
@@ -36,7 +37,7 @@ nlohmann::ordered_json build_gpu_bandwidth_json(
     const GpuBandwidthConfig& config, const GpuRunResult& result);
 
 /**
- * Build and atomically replace a file with one GPU schema-v1 checkpoint.
+ * Build and atomically replace a file with one GPU schema-2 checkpoint.
  *
  * This is the legacy file-only adapter. Command code that accepts the stdout
  * sentinel must classify the target first and use `JsonOutputSession` instead.

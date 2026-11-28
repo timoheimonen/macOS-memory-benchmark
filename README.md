@@ -19,9 +19,9 @@ expose calibration, workload, completion, and repeatability metadata so results 
 - **Apple Silicon native:** C++17 and ARM64 assembly measurement paths for macOS.
 - **Bandwidth and latency:** main-memory and cache read/write/copy throughput plus dependent pointer-chase latency.
 - **Access-pattern analysis:** sequential, reverse, strided, and random workloads with `mprotect(PROT_READ)` sources, O(1) GF(2) read checksums, cold touched/untouched-sentinel write/copy post-validation, and exact effective-payload accounting.
-- **Dedicated TLB analysis:** paired spread/packed chains, adaptive rounds, confidence intervals, and independent boundary validation.
-- **Core-to-core analysis:** calibrated acquire/release token-exchange measurements under scheduler-hint scenarios.
-- **Metal GPU bandwidth:** standalone read/write/copy compute kernels with GPU timestamps and validation metadata.
+- **Dedicated TLB analysis:** schema-5 paired spread/packed chains via SplitMix64, `mprotect(PROT_READ)` and end-pointer/SHA-256 verification, adaptive rounds, Mach `cpu_raw` timing, bootstrap confidence intervals, and independent boundary validation.
+- **Core-to-core analysis:** schema-3 audited calibrated acquire/release token-exchange measurements with Mach `cpu_raw` timing, bounded checkpoints, and scheduler-hint diagnostics.
+- **Metal GPU bandwidth:** standalone schema-2 audited read/write/copy compute kernels (`gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited`) with GPU timestamps, dual-mod32 validation, `build_manifest` provenance, bounded loop checkpoints (`K=max(1,ceil(count/8))`), and independent O(1) verification.
 - **Synthetic LLM memory profile:** CPU and capability-gated Metal measurements of fixed-context decode and full-prompt
   prefill with contiguous or deterministic paged KV.
 - **Reproducible experiments:** explicit seeds, repeated loops, built-in Cartesian parameter sweeps, recoverable JSON
@@ -182,11 +182,11 @@ checkpoints are required; see the [Machine-Readable CLI API](documents/API.md) s
 | `--cpu-bandwidth` | Standalone audited CPU read/write/copy bandwidth benchmark (`-B`) for main memory and L1/L2 (or `--cache-size`) with GF(2) read checksums and full-buffer write/copy validation. |
 | `--cpu-latency` | Standalone audited CPU pointer-chasing latency benchmark (`-L`) for L1/L2 (or `--cache-size`) and main memory with canonical hashed chains, optional `--compare-locality`, and sample windows. |
 | `--patterns` | Standalone audited CPU access-pattern benchmark (`-P`, schema 1, default `--count 3`) for sequential-forward, sequential-reverse, 64 B, 4096 B, 16384 B and 2 MiB virtual strides, and random access with `PROT_READ` GF(2) sources, read checksums, and write/copy post-validation. |
-| `--analyze-tlb` | Standalone paired spread/packed TLB analysis with adaptive measurement rounds, confidence intervals, and boundary validation. |
-| `--analyze-core2core` | Calibrated two-thread acquire/release token-protocol round-trip latency under best-effort macOS scheduler hints. |
-| `--gpu-bandwidth` | Standalone Metal GPU read/write/copy effective compute-payload bandwidth. |
+| `--analyze-tlb` | Standalone audited paired spread/packed TLB analysis (`-T`, schema 5) with 9-option whitelist, SplitMix64 chains, `mprotect(PROT_READ)` verification, adaptive rounds, bootstrap confidence intervals, and independent boundary validation. |
+| `--analyze-core2core` | Standalone audited two-thread acquire/release token-protocol handoff analysis (`-C`, schema 3) with exact 7-option whitelist (`--count`, `--latency-samples` with `0` disabling sample windows), Mach `cpu_raw` timing, bounded loop checkpoints (`K=max(1,ceil(count/8))`), and best-effort macOS scheduler hints. |
+| `--gpu-bandwidth` | Standalone audited Metal GPU read/write/copy effective compute-payload bandwidth (`-G`, schema 2, `gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited`) with bounded `K=max(1,ceil(count/8))` checkpoints and `run_accepted`. |
 | `--llm-memory` | Standalone synthetic LLM memory profile: CPU or Metal decode/prefill with contiguous or paged KV. |
-| `--sweep <key=a,b>` | Cartesian parameter sweep for supported CPU, pattern, TLB, core-to-core, and LLM-memory modes; requires `--output`. GPU schema 1 does not support sweeps. |
+| `--sweep <key=a,b>` | Cartesian parameter sweep for supported CPU, pattern, TLB, core-to-core, and LLM-memory modes; requires `--output`. GPU schema 2 does not support sweeps. |
 
 Primary modes are intentionally separate and accept different option sets. All seven primary modes share one
 descriptor-driven CLI parser: long value-taking options accept both space-separated (`--buffer-size 512`, `--output -`)
@@ -251,7 +251,7 @@ caffeinate -i -d memory_benchmark --gpu-bandwidth --buffer-size 512 \
   --iterations 24 --count 9 --seed 123456789 --output gpu_bandwidth.json
 ```
 
-The same GPU schema 1 payload can be captured as final-only stdout:
+The same GPU schema 2 payload can be captured as final-only stdout:
 
 ```bash
 memory_benchmark --gpu-bandwidth --buffer-size 512 --count 3 --seed 42 --output - \
@@ -344,15 +344,32 @@ CPU bandwidth (`-B`/`--cpu-bandwidth`), CPU latency (`-L`/`--cpu-latency`), and 
 `mode: "cpu_latency"` (`methodology_version: "cpu-latency-v1-arm64-calibrated-seeded-balanced"`), and
 `mode: "patterns"` (`methodology_version: "patterns-v1-arm64-phase-calibrated-seeded-balanced"`), preserving raw
 `configuration.output_file`, `build_manifest`, `cpu_raw` Mach tick evidence, `results_complete`, and `run_accepted`
-(sweeps embed nested schema-1 artifacts in a schema-1 sweep envelope with `base_mode` `"cpu_bandwidth"`, `"cpu_latency"`, or `"patterns"`). The bundled `script-examples/` accept compatible producer releases by checking `schema_version == 1`,
+(sweeps embed nested schema-1 artifacts in a schema-1 sweep envelope with `base_mode` `"cpu_bandwidth"`, `"cpu_latency"`, or `"patterns"`).
+Standalone TLB analysis (`-T`/`--analyze-tlb`) uses top-level schema version `5` (`mode: "analyze_tlb"`,
+`methodology_version: "tlb-analysis-v5-arm64-paired-seeded-audited"`), preserving `build_manifest`,
+`pilot_cpu_raw`/`cpu_raw` Mach tick evidence, `chain_permutation_sha256`, `checkpoint_lifecycle`, `results_complete`,
+`run_accepted`, and `conclusions_valid` (and `--analyze-tlb --sweep` embeds nested schema-5 artifacts in a schema-1
+sweep envelope with `base_mode: "analyze_tlb"`). Standalone core-to-core analysis (`-C`/`--analyze-core2core`) uses
+top-level schema version `3` (`mode: "analyze_core2core"`,
+`methodology_version: "core2core-v4-arm64-calibrated-balanced-128b-audited"`), preserving raw
+`configuration.output_file`, `build_manifest`, `calibration_cpu_raw`/`headline_cpu_raw`/`sample_window_delta_ticks[]`
+Mach tick evidence, `checkpoint_lifecycle`, `results_complete`, and `run_accepted` (and `--analyze-core2core --sweep`
+embeds nested schema-3 artifacts in a schema-1 sweep envelope with `base_mode: "analyze_core2core"`).
+Standalone GPU bandwidth (`-G`/`--gpu-bandwidth`) uses top-level schema version `2` (`mode: "gpu_bandwidth"`,
+`methodology_version: "gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited"`), preserving raw
+`configuration.output_file`, `component_identities`, `software`, `build_manifest`, Metal GPU timestamps, dual-mod32
+validation, `checkpoint_lifecycle`, `results_complete`, and `run_accepted`. Standalone LLM-memory (`-M`/`--llm-memory`)
+likewise uses top-level schema version `2` (`mode: "llm_memory"`). The bundled `script-examples/` accept compatible producer releases by checking `schema_version == 1`,
 mode/methodology identity, `status == "complete"`, `results_complete == true`, `run_accepted == true`, and consumed field
 shapes; they retain `software.version` as provenance only and do not translate legacy standard JSON layouts.
 Consumers making conclusions should reject incomplete or interrupted runs according to the mode-specific status fields.
 Every result-producing direct command or supported sweep using `--output -` reserves stdout for one final JSON document and
-routes its post-parse human transcript to stderr; file output is atomic. Direct CPU bandwidth, CPU latency, patterns, and LLM files
+routes its post-parse human transcript to stderr; file output is atomic. Direct CPU bandwidth, CPU latency, patterns, core-to-core, GPU, and LLM files
 receive a progress snapshot every `K=max(1,ceil(count/8))` completed loops plus a terminal snapshot: at most eight
-progress writes, with up to `3K` (or `K * active_patterns.size() * 3` for `-P`) completed attempts potentially missing after abrupt termination. Sweep files (including
-CPU bandwidth, CPU latency, patterns, and LLM sweeps) checkpoint the schema-1 envelope after each attempted run without intra-run
+progress writes, with up to `3K` (or `K * active_patterns.size() * 3` for `-P`) completed attempts potentially missing after abrupt termination.
+Direct TLB (`-T`) files receive atomic pass-boundary checkpoints after `base` (plus non-empty `refinement` and `validation`
+passes) and one terminal snapshot (`checkpoint_lifecycle`, `snapshot_interval_loops: 1`). Sweep files (including
+CPU bandwidth, CPU latency, patterns, TLB, core-to-core, and LLM sweeps) checkpoint the schema-1 envelope after each attempted run without intra-run
 snapshots. Stdout emits one final document. A correct complete one-loop run can have `run_accepted: true` while
 target, pattern, or operation position balance is incomplete and quality is insufficient for a comparison. Inspect sample count,
 observed CV, duration and environment separately. Exact process acceptance rules are in the
@@ -404,7 +421,7 @@ supported inputs and metrics.
 - [Patterns Whitepaper](documents/PATTERNS_WHITEPAPER.md): audited 7-pattern ARM64 methodology, slot-tagged GF(2) read checksums, 2D partial-cycle strided oracles, cold touched/untouched-sentinel post-validation, and JSON schema 1.
 - [TLB Analysis Whitepaper](documents/TLB_ANALYSIS_WHITEPAPER.md): paired analysis, boundary rules, confidence model, and JSON verification contract.
 - [Core-to-Core Whitepaper](documents/CORE_TO_CORE_WHITEPAPER.md): LDAR/STLR handoff protocol, scheduler-hint scenarios, and JSON schema.
-- [GPU Bandwidth Whitepaper](documents/GPU_BANDWIDTH_WHITEPAPER.md): Metal methodology, timing, validation, resource model, and interpretation limits.
+- [GPU Bandwidth Whitepaper](documents/GPU_BANDWIDTH_WHITEPAPER.md): Metal methodology, JSON schema 2, timing, validation, resource model, independent O(1) verification, and interpretation limits.
 - [LLM Memory Profile Whitepaper](documents/LLM_MEMORY_PROFILE_WHITEPAPER.md): schema-2 vocabulary plus the
   active CPU and Metal decode/prefill traffic, timing, checksum, and interpretation contracts.
 - [Apple M5 LLM CPU-decode working-set samples](results/0.63.0/AppleM5_LLM_working_set_scaling.md): two complete
@@ -430,8 +447,9 @@ make test-all
 ```
 
 `make test-all` requires Python 3; it runs all GTest cases followed by the script-example, independent LLM verifier
-(`test-llm-verifier`), and independent CPU bandwidth/latency/patterns verifier (`test-cpu-verifiers`, plus standalone
-`make test-patterns-verifier`) suites. `jq` is not required by the test gate.
+(`test-llm-verifier`), independent CPU bandwidth/latency/patterns verifier (`test-cpu-verifiers`, plus standalone
+`make test-patterns-verifier`), independent TLB verifier (`test-tlb-verifier`), independent core-to-core verifier
+(`test-core2core-verifier`), and independent GPU verifier (`test-gpu-verifier`) suites. `jq` is not required by the test gate.
 
 Generate isolated LLVM production-source coverage reports under `/tmp`:
 
@@ -443,13 +461,13 @@ make coverage-all
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidance and [Project Structure](documents/PROJECT_STRUCTURE.md) for
 repository navigation and the current test-suite map. C++ reference documentation can be generated with `make docs`.
 
-CPU bandwidth, CPU latency, patterns, and CPU LLM results retain the original Mach tick boundaries and timebase for duration
+CPU bandwidth, CPU latency, patterns, TLB analysis, core-to-core, and CPU LLM results retain the original Mach tick boundaries and timebase for duration
 reconstruction. The build embeds compiler, flags, SDK/deployment target and Git provenance; the command hashes the
 executable once before tasks. These fields bind available artifacts and do not constitute signed execution attestation.
 See the [Machine-Readable CLI API](documents/API.md) for availability and numeric rules. Python 3 is required to generate
 build provenance.
 
-Verify a saved CPU bandwidth, CPU latency, patterns, or LLM result (direct or sweep) independently (standard library only):
+Verify a saved CPU bandwidth, CPU latency, patterns, TLB, core-to-core, GPU, or LLM result (direct or supported sweep) independently (standard library only):
 
 ```bash
 python3 script-examples/verify_cpu_bandwidth_result.py cpu-bandwidth.json --binary ./memory_benchmark --require-raw-timing
@@ -457,13 +475,20 @@ python3 script-examples/verify_cpu_latency_result.py cpu-latency.json --binary .
 python3 script-examples/verify_patterns_result.py patterns.json --binary ./memory_benchmark --require-raw-timing
 make test-patterns-verifier
 make test-cpu-verifiers
+python3 script-examples/verify_tlb_result.py tlb-analysis.json --binary ./memory_benchmark --require-raw-timing
+make test-tlb-verifier
+python3 script-examples/verify_core_to_core_result.py core2core.json --binary ./memory_benchmark --require-raw-timing
+make test-core2core-verifier
+python3 script-examples/verify_gpu_bandwidth_result.py gpu-bandwidth.json --binary ./memory_benchmark --require-gpu-timing
+make test-gpu-verifier
 python3 script-examples/verify_llm_result.py llm-result.json --binary ./memory_benchmark --require-raw-timing
 make test-llm-verifier
 ```
 
 The verifiers report artifact consistency separately from run acceptance and identify missing timing/build evidence.
 Their bounded arithmetic reconstructs logical work, checksums, and pointer chains; they do not attest execution or
-measure physical DRAM traffic. See [the verifier contracts](documents/API.md#independent-cpu-artifact-verifiers) in `documents/API.md`.
+measure physical DRAM traffic. See [the CPU verifier contracts](documents/API.md#independent-cpu-artifact-verifiers) and
+[the GPU verifier contract](documents/API.md#independent-gpu-artifact-verifier) in `documents/API.md`.
 
 ## Scope and Safety
 

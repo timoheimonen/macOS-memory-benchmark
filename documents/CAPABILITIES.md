@@ -9,11 +9,11 @@ Bandwidth is reported as **effective workload payload divided by measured time**
 | Capability | What it measures | What it does not establish |
 |---|---|---|
 | CPU bandwidth (`--cpu-bandwidth`) | Effective read, write, and copy payload rate for main-memory or cache-sized working sets | Physical DRAM traffic, cache residency, or memory-controller utilization |
-| GPU bandwidth (`--gpu-bandwidth`) | Effective Metal compute-kernel payload rate using GPU timestamps | Verified DRAM residency, separate VRAM performance, or CPU-to-GPU transfer rate |
+| GPU bandwidth (`--gpu-bandwidth`) | Audited schema-2 effective Metal compute-kernel payload rate using GPU timestamps, dual-mod32 checksums, `build_manifest` provenance, bounded checkpoints, and independent O(1) verification | Verified DRAM residency, separate VRAM performance, or CPU-to-GPU transfer rate |
 | CPU latency (`--cpu-latency`) | Dependent pointer-chase load-to-use latency | Bulk bandwidth or an isolated TLB/page-walk cost |
 | Access patterns (`--patterns`) | Audited read, write, and copy payload-rate sensitivity across 7 access orders, regularity, and virtual strides with GF(2) read checksums and cold post-validation | Which single cache, prefetch, translation, or scheduling mechanism caused a difference |
-| TLB analysis (`--analyze-tlb`) | Paired spread/packed latency deltas and empirical boundary estimates | Guaranteed architectural TLB sizes or direct DRAM latency |
-| Core-to-core (`--analyze-core2core`) | Effective round-trip time of a repeated two-thread acquire/release token exchange under scheduler hints | Isolated physical cache-line migration or coherence-path latency, exact physical-core placement, or a definitive topology map |
+| TLB analysis (`--analyze-tlb`) | Audited schema-5 paired spread/packed latency deltas (`mprotect(PROT_READ)` chains, end-pointer/SHA-256 verification, Mach `cpu_raw`) and empirical boundary estimates | Guaranteed architectural TLB sizes or direct DRAM latency |
+| Core-to-core (`--analyze-core2core`) | Audited schema-3 effective round-trip time of a repeated two-thread acquire/release token exchange under scheduler hints with Mach `cpu_raw` timing and bounded checkpoints | Isolated physical cache-line migration or coherence-path latency, exact physical-core placement, or a definitive topology map |
 | LLM memory profile (`--llm-memory`) | Effective logical model-payload rate and synthetic work-unit latency for CPU or capability-gated Metal decode/prefill with contiguous or paged KV | Transformer computation, inference tokens/s, TTFT, physical DRAM traffic, runtime page allocation, ANE execution, or framework performance |
 | JSON output (`--output`) and sweeps (`--sweep`) | Auditable measurement evidence through recoverable files or one final stdout document for every result-producing direct mode and supported sweep | Comparability when commands, software, hardware, or run conditions differ |
 
@@ -31,11 +31,13 @@ These results are useful for comparing thread scaling, operation types, working-
 
 ## Metal GPU Memory Bandwidth
 
-Standalone `--gpu-bandwidth` mode measures effective read, write, and copy payload rates for versioned Metal compute kernels. GPU command-buffer timestamps define the primary timing interval. Read and write count one full-buffer payload per pass; copy counts both its read and write sides. Copy operates between Metal buffers and is not a CPU-to-GPU transfer test.
+Standalone `-G`/`--gpu-bandwidth` mode (`mode: "gpu_bandwidth"`, `schema_version: 2`, `methodology_version: "gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited"`) measures effective read, write, and copy payload rates for versioned Metal compute kernels. GPU command-buffer timestamps define the primary timing interval. Read and write count one full-buffer payload per pass; copy counts both its read and write sides. Copy operates between Metal buffers and is not a CPU-to-GPU transfer test.
 
 The buffers use private Metal storage on Apple Silicon unified memory. “Private” means GPU-only resource access through the API; it neither means separate VRAM nor proves physical DRAM residency. The mode requires unified memory and `MTLGPUFamilyApple7` capability or a compatible later family. Capability support is not a performance guarantee.
 
-Automatic mode calibrates work per operation, while explicit iterations provide fixed work. Measurements include warmup, preconditioning, GPU timing, and validation, so they describe steady-state warm-memory kernel execution rather than cold-cache behavior. GPU caches, dispatch overhead, other GPU activity, thermals, power state, the driver, and runtime compilation can all affect results.
+Automatic mode calibrates work per operation, while explicit iterations provide fixed work. Measurements include warmup, preconditioning, GPU timing, and dual-mod32 validation, so they describe steady-state warm-memory kernel execution rather than cold-cache behavior. GPU caches, dispatch overhead, other GPU activity, thermals, power state, the driver, and runtime compilation can all affect results.
+
+Schema 2 records `component_identities` (`gpu-bandwidth-components-v1`, `gpu-linear-word-mod32-tg-reduce-v2`, MSL `2.3`, `gpu-dual-mod32-v2`, `gpu-dual-mod32-v1`, `bounded-loop-snapshots-v1`), `software` (`version`, `timestamp`), `build_manifest` (`binary_sha256`), bounded `K=max(1,ceil(count/8))` loop checkpoints + single post-release terminal snapshot (`checkpoint_lifecycle`), `results_complete`, and `run_accepted`. Saved artifacts are independently verifiable in O(1) via `script-examples/verify_gpu_bandwidth_result.py` (`make test-gpu-verifier`).
 
 CPU and GPU GB/s should not be compared as if they were the same workload: their kernels, parallelism, resource models, and clocks differ. See the [GPU Bandwidth Whitepaper](GPU_BANDWIDTH_WHITEPAPER.md) for the full timing, resource, validation, and provenance contracts.
 
@@ -230,26 +232,28 @@ Before timing starts, `src` is populated with a slot-tagged O(1) GF(2) pattern (
 
 ## TLB Analysis
 
-Standalone `--analyze-tlb` mode estimates translation-related boundaries by sweeping exact active-page counts. At each point it compares a one-node-per-page spread chain with a packed control matched for node count and active cache-line footprint. The primary signal is their same-round latency delta.
+Standalone `-T`/`--analyze-tlb` mode (`mode: "analyze_tlb"`, schema 5, `tlb-analysis-v5-arm64-paired-seeded-audited`, exact 9-option whitelist) estimates translation-related boundaries by sweeping exact active-page counts. At each point it compares a one-node-per-page spread chain with a packed control matched for node count and active cache-line footprint. The primary signal is their same-round `spread - packed` translation delta.
 
-Pairs are measured in a reproducible balanced order across adaptive rounds. Confidence intervals, persistence checks, and an independent validation pass gate accepted boundary candidates. Density profiles trade runtime for measurement depth and refinement.
+All schedule shuffles, task/layout seed derivations, page-native chains (`splitmix64-fisher-yates-rejection-v1`), convergence evaluations, and changepoint/validation bootstraps use deterministic `SplitMix64` RNG (`src/core/audit/deterministic_rng.h`). Before each measurement leg, the executor restores `PROT_READ | PROT_WRITE` (`restore_tlb_buffer_rw`), constructs and independently validates the chain (`chain_permutation_sha256` over little-endian `uint64_t` physical offsets), prefaults pages single-threaded (`prefault_tlb_pages`), locks the mapping read-only via `mprotect(PROT_READ)` (`chain_protected_read_only`), and executes `memory_latency_chase_asm` for both pilot and calibrated passes with `MachTimingSnapshot` ticks (`pilot_cpu_raw`, `cpu_raw`) and terminal end-pointer verification (`pilot_end_pointer_verified`, `end_pointer_verified`).
+
+Pairs are measured in a reproducible cyclic-Latin order across adaptive rounds. Confidence intervals, two-point persistence checks, and an independent validation pass gate accepted boundary candidates. Density profiles (`low`, `medium`, `high`) trade runtime for measurement depth and refinement. Direct file targets write bounded pass-boundary atomic checkpoints (`base`, non-empty `refinement`/`validation`) plus a terminal snapshot (`checkpoint_lifecycle`), while `--output -` emits one final schema-5 payload to stdout and routes human output to stderr. Consumers check separate `results_complete`, `run_accepted`, and `conclusions_valid` predicates, and offline verification is supported via `script-examples/verify_tlb_result.py` (`make test-tlb-verifier`).
 
 Results can include likely L1/L2 boundary candidates and inferred entry ranges, spread/packed controls, translation deltas, locality sensitivity, confidence, ambiguity, and rejected-candidate evidence. These are empirical estimates, not guaranteed architectural capacities. Cache and locality effects can remain because user space cannot observe every translation structure directly. The large-locality comparison is neither direct DRAM latency nor an isolated page-table-walk measurement.
 
-See the [TLB Analysis Whitepaper](TLB_ANALYSIS_WHITEPAPER.md) for the methodology and validation contract.
+See the [TLB Analysis Whitepaper](TLB_ANALYSIS_WHITEPAPER.md) for the methodology, schema 5, and verification contract.
 
 ## Core-to-Core Cache-Line Handoff
 
-Standalone `--analyze-core2core` mode measures the effective elapsed time of a repeated two-thread acquire/release token-exchange protocol. The result includes the protocol instructions, coherence behavior, and scheduler effects; it is not a direct observation of physical cache-line migration or an isolated coherence-fabric latency. The mode reports a continuous round-trip headline, an estimated one-way value, repeatability across loops, and a separate distribution of sample-window means.
+Standalone `-C`/`--analyze-core2core` mode (`mode: "analyze_core2core"`, schema 3, `core2core-v4-arm64-calibrated-balanced-128b-audited`, exact 7-option whitelist) measures the effective elapsed time of a repeated two-thread acquire/release token-exchange protocol with 128-byte shared-state isolation (`shared_state_isolation_bytes: 128`). The result includes the protocol instructions, coherence behavior, and scheduler effects; it is not a direct observation of physical cache-line migration or an isolated coherence-fabric latency. The mode reports a continuous round-trip headline (`median-p50` across `--count` loops, default `3`), an estimated one-way value (`0.5 * round_trip_ns`), repeatability across loops, and a separate distribution of sample-window means (`--latency-samples`, default `1000`, with `0` disabling sample windows).
 
-Scheduler-hint scenarios receive their own calibrated work plans, and their order rotates across loops to reduce systematic position bias. macOS user space cannot guarantee exact physical-core pinning, so results are scheduler-influenced handoff measurements rather than definitive topology probes. For affinity-policy comparisons, require complete measurement evidence and successful affinity API returns in every measured affinity record; inspect QoS outcomes separately because the affinity-interpretability field does not include them.
+Scheduler-hint scenarios (`no_affinity_hint`, `same_affinity_tag`, `different_affinity_tags`) receive their own excluded calibrated work plans (`work_plan.calibrated`, `calibration_cpu_raw`), and their order rotates across loops in cyclic Latin-square order to reduce systematic position bias. Measurements retain Mach `timing.mach_timebase`, per-loop `headline_cpu_raw` and `sample_window_delta_ticks[]`, `build_manifest`, and start/end `environment` snapshots; direct file targets write bounded completed-loop atomic checkpoints (`K=max(1,ceil(count/8))`) plus one terminal snapshot (`checkpoint_lifecycle`), while exact `--output -` emits one final schema-3 payload on stdout. macOS user space cannot guarantee exact physical-core pinning, so results are scheduler-influenced handoff measurements rather than definitive topology probes. Consumers check separate `results_complete` and `run_accepted` predicates; for affinity-policy comparisons, additionally require `interpretation.affinity_hint_comparison_interpretable == true` (meaning `run_accepted == true` and successful affinity API returns in every measured affinity record, while QoS outcomes are still inspected separately). Independent verification is supported via `script-examples/verify_core_to_core_result.py` (`make test-core2core-verifier`).
 
-See the [Core-to-Core Whitepaper](CORE_TO_CORE_WHITEPAPER.md) for the assembly protocol and result contract.
+See the [Core-to-Core Whitepaper](CORE_TO_CORE_WHITEPAPER.md) for the assembly protocol, schema 3, and result contract.
 
 ## Parameter Sweeps and JSON Evidence
 
 Built-in sweeps execute supported parameter lists without shell orchestration. `--cpu-bandwidth` can sweep `buffer-size`, `cache-size`, and `threads`; `--cpu-latency` can sweep `buffer-size`, `cache-size`, `latency-tlb-locality-kb`, `latency-stride-bytes`, and `latency-chain-mode` (not `threads`); `--patterns` can sweep `buffer-size` and `threads`; `--analyze-tlb` supports `latency-stride-bytes`, `latency-chain-mode`, and `tlb-density`; `--analyze-core2core` supports `count` and `latency-samples`; and `--llm-memory` supports `context-tokens` (decode), `prompt-tokens` and `attention-query-tile-tokens` (prefill), and `kv-block-tokens` (paged KV).
-Multiple sweep options form a Cartesian product, and combined output requires `--output`. GPU schema 1 does not support sweeps.
+Multiple sweep options form a Cartesian product, and combined output requires `--output`. GPU schema 2 does not support sweeps.
 
 JSON is designed as auditable evidence, not merely a list of numbers. It preserves the resolved configuration, work and seed identity, measurements, statistics, status, and enough completion information to distinguish complete, partial, interrupted, and unavailable results. Missing measurements are nullable rather than represented by numeric zero.
 
@@ -257,21 +261,33 @@ Every result-producing direct mode and supported sweep reserves the exact target
 machine-readable output: stdout contains one final JSON document and the post-parse human transcript is routed to
 stderr. An empty output value disables JSON for a direct command but is missing/invalid for a sweep. Every other
 non-empty value is a file target, including `./-` and flag-shaped names such as `-G`. File output is atomic; CPU
-bandwidth, CPU latency, patterns, GPU, LLM, and sweep files retain their mode-specific checkpoints, while stdout remains
-final-only. Direct CPU bandwidth, CPU latency, patterns, and LLM stdout skip intermediate snapshot preparation while preserving
-task-boundary stop observations; GPU stdout retains logical checkpoint transitions without intermediate serialization.
+bandwidth, CPU latency, patterns, TLB, core-to-core, GPU, LLM, and sweep files retain their mode-specific checkpoints, while stdout remains
+final-only. Direct CPU bandwidth, CPU latency, patterns, TLB, core-to-core, GPU, and LLM stdout skip intermediate snapshot preparation while preserving
+task-boundary stop observations.
 The current support matrix and process acceptance procedure are in the [Machine-Readable CLI API](API.md).
 
 CPU bandwidth (`-B`), CPU latency (`-L`), and patterns (`-P`) results use schema version `1` (`mode: "cpu_bandwidth"` with
 `methodology_version: "cpu-bandwidth-v1-arm64-calibrated-seeded-balanced"`, `mode: "cpu_latency"` with
 `methodology_version: "cpu-latency-v1-arm64-calibrated-seeded-balanced"`, and `mode: "patterns"` with
-`methodology_version: "patterns-v1-arm64-phase-calibrated-seeded-balanced"`), preserving raw `configuration.output_file`,
-`build_manifest`, `cpu_raw` Mach tick evidence, `checkpoint_lifecycle`, `results_complete`, and `run_accepted`. All three
-modes are independently verifiable (direct or schema-1 sweep envelopes) with `script-examples/verify_cpu_bandwidth_result.py`,
-`script-examples/verify_cpu_latency_result.py`, and `script-examples/verify_patterns_result.py` (`make test-patterns-verifier` / `make test-cpu-verifiers`). Bundled `script-examples/` scripts
+`methodology_version: "patterns-v1-arm64-phase-calibrated-seeded-balanced"`), standalone TLB analysis (`-T`) uses
+top-level schema version `5` (`mode: "analyze_tlb"` with `methodology_version: "tlb-analysis-v5-arm64-paired-seeded-audited"`),
+standalone core-to-core analysis (`-C`) uses top-level schema version `3` (`mode: "analyze_core2core"` with
+`methodology_version: "core2core-v4-arm64-calibrated-balanced-128b-audited"`), and standalone GPU bandwidth (`-G`) uses
+top-level schema version `2` (`mode: "gpu_bandwidth"` with
+`methodology_version: "gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited"`),
+all preserving raw `configuration.output_file`, `build_manifest`, timing evidence (`cpu_raw` / `calibration_cpu_raw` /
+`headline_cpu_raw` / `sample_window_delta_ticks[]` / Metal GPU timestamps), `checkpoint_lifecycle`,
+`results_complete`, and `run_accepted`. Alongside `-M` LLM schema 2 (`verify_llm_result.py`, `make test-llm-verifier`),
+all seven modes are independently verifiable via `script-examples/verify_cpu_bandwidth_result.py`,
+`script-examples/verify_cpu_latency_result.py`, `script-examples/verify_patterns_result.py`,
+`script-examples/verify_tlb_result.py`, `script-examples/verify_core_to_core_result.py`, and
+`script-examples/verify_gpu_bandwidth_result.py`
+(`make test-patterns-verifier`, `make test-cpu-verifiers`, `make test-tlb-verifier`, `make test-core2core-verifier`,
+`make test-gpu-verifier`, and `make test-llm-verifier`). Bundled `script-examples/` scripts
 accept compatible producer releases after validating schema 1, mode, methodology identity, `status == "complete"`,
 `results_complete == true`, `run_accepted == true`, and consumed field shapes, retaining `software.version` as provenance
-only without translating legacy standard JSON layouts.
+only without translating legacy standard JSON layouts. (`plot_analyzetlb.py` supports TLB schema 5 with `run_accepted == true`
+alongside historical TLB schemas 1–4.)
 
 Sweep output retains completed evidence even when a later run stops. Consumers should check the mode-specific status and completeness indicators before using aggregate conclusions. Exact schemas, checkpoint behavior, and inspection examples are in the [User Manual](MANUAL.md#json-output-format) and [Technical Specification](TECHNICAL_SPECIFICATION.md#18-json-output-contract).
 

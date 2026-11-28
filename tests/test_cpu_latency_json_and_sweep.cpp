@@ -26,7 +26,7 @@
 #include <vector>
 
 #include "asm/asm_functions.h"
-#include "benchmark/sweep_runner.h"
+#include "core/sweep/sweep_runner.h"
 #include "core/audit/build_manifest.h"
 #include "core/audit/host_environment.h"
 #include "core/system/benchmark_qos.h"
@@ -40,9 +40,24 @@
 #include "cpu_latency/cpu_latency_sweep_runner.h"
 #include "cpu_latency/cpu_latency_work_plan.h"
 #include "output/json/json_output/json_output_session.h"
+#include "test_timer_system_calls.h"
 #include "utils/json_utils.h"
 
 namespace {
+
+std::atomic<uint64_t> g_advancing_mock_ticks{1000000ULL};
+
+void reset_advancing_mock_ticks() {
+  g_advancing_mock_ticks.store(1000000ULL, std::memory_order_relaxed);
+}
+
+/** Advances a fixed step per read so every timer start/stop pair reports a positive elapsed time. */
+uint64_t advancing_absolute_time() {
+  return g_advancing_mock_ticks.fetch_add(1000ULL, std::memory_order_relaxed);
+}
+
+using ScopedAdvancingTimerSystemCalls =
+    test_timer_system_calls::ScopedTimerSystemCalls<advancing_absolute_time, reset_advancing_mock_ticks>;
 
 int run_python_verifier(const std::string& json_path,
                         const std::string& extra_flags,
@@ -312,6 +327,113 @@ TEST(CpuLatencyJsonAndSweepTest,
   }
 }
 
+// A work plan rejected after its target geometry is resolved keeps that
+// geometry internally but schedules nothing: the failure result owns loop
+// records only and the document reports no per-target entries. Deterministic:
+// no resources are prepared and no kernel runs.
+TEST(CpuLatencyJsonAndSweepTest, PostGeometryRejectedPlanSchedulesNoTargets) {
+  CpuLatencyConfig cfg;
+  cfg.buffer_size_mb = 1;
+  cfg.custom_cache_size_kb = 16;
+  cfg.iterations = 2;
+  cfg.user_specified_iterations = true;
+  cfg.loop_count = 1;
+  cfg.latency_samples = 2;
+  cfg.latency_stride_bytes = 256;
+  cfg.latency_chain_mode = LatencyChainMode::Auto;
+  cfg.latency_tlb_locality_kb = 16;
+  cfg.compare_locality = true;
+  cfg.seed = 424242ULL;
+  cfg.user_specified_seed = true;
+
+  CpuLatencySystemInfo sys_info;
+  sys_info.l1_cache_bytes = 128ULL * 1024ULL;
+  sys_info.l2_cache_bytes = 16ULL * 1024ULL * 1024ULL;
+  sys_info.page_size_bytes = 16384ULL;
+  sys_info.available_memory_bytes = 8ULL * 1024ULL * 1024ULL * 1024ULL;
+
+  CpuLatencyResourceSet no_resources;
+  CpuLatencyResultMetadata meta;
+  meta.environment_start.thermal_state = "nominal";
+  meta.environment_end = meta.environment_start;
+
+  const auto check_rejection = [&](const CpuLatencyConfig& bad_cfg,
+                                   const CpuLatencySystemInfo& bad_sys_info,
+                                   const std::string& expected_reason) {
+    SCOPED_TRACE(expected_reason);
+    const CpuLatencyWorkPlan plan =
+        build_cpu_latency_work_plan(bad_cfg, bad_sys_info);
+    ASSERT_FALSE(plan.valid);
+    ASSERT_EQ(plan.reason_code, expected_reason);
+    ASSERT_FALSE(plan.active_targets.empty());
+    EXPECT_TRUE(plan.scheduled_targets().empty());
+
+    CpuLatencyResult result;
+    initialize_cpu_latency_setup_failure_result(
+        bad_cfg, plan, CpuLatencyRunStatus::Failed, expected_reason, false,
+        result);
+    EXPECT_TRUE(result.measurements.empty());
+    EXPECT_TRUE(result.locality_rounds.empty());
+    EXPECT_EQ(result.counters.planned_loops, bad_cfg.loop_count);
+    EXPECT_EQ(result.counters.planned_measurements, 0u);
+    ASSERT_EQ(result.loops.size(), bad_cfg.loop_count);
+    for (const auto& loop : result.loops) {
+      EXPECT_TRUE(loop.planned_order.empty());
+      EXPECT_TRUE(loop.measurement_indexes.empty());
+    }
+
+    const auto doc =
+        build_cpu_latency_json(bad_cfg, plan, no_resources, meta, result);
+    EXPECT_EQ(doc["status"], "failed");
+    EXPECT_EQ(doc["reason_code"], expected_reason);
+    EXPECT_FALSE(doc["results_complete"].get<bool>());
+    EXPECT_FALSE(doc["run_accepted"].get<bool>());
+    EXPECT_FALSE(doc["resolved_plan"]["valid"].get<bool>());
+    EXPECT_EQ(doc["resolved_plan"]["reason_code"], expected_reason);
+    EXPECT_TRUE(doc["resolved_plan"]["targets"].empty());
+    EXPECT_TRUE(doc["resolved_plan"]["resources"].empty());
+    EXPECT_TRUE(doc["resolved_plan"]["chain_identities"].empty());
+    EXPECT_TRUE(doc["resolved_plan"]["target_plans"].empty());
+    EXPECT_TRUE(doc["resolved_plan"]["frozen_plan_refs"].empty());
+    EXPECT_TRUE(doc["calibration"]["attempts"].empty());
+    EXPECT_TRUE(doc["measurements"].empty());
+    EXPECT_TRUE(doc["aggregates"]["targets"].empty());
+    EXPECT_TRUE(doc["seeds"]["target_domain_seeds"].empty());
+    // The configuration requests --compare-locality, so both locality blocks
+    // stay objects; no round was scheduled.
+    ASSERT_TRUE(doc["locality_comparison"].is_object());
+    EXPECT_TRUE(doc["locality_comparison"]["rounds"].empty());
+    ASSERT_TRUE(doc["aggregates"]["locality_comparison"].is_object());
+    EXPECT_TRUE(doc["aggregates"]["locality_comparison"]
+                    ["locality_latency_delta_ns"].is_null());
+    EXPECT_EQ(doc["counters"]["planned_loops"], bad_cfg.loop_count);
+    EXPECT_EQ(doc["counters"]["planned_measurements"], 0u);
+    ASSERT_EQ(doc["loop_records"].size(), bad_cfg.loop_count);
+    EXPECT_TRUE(doc["loop_records"][0]["planned_order"].empty());
+    EXPECT_TRUE(doc["loop_records"][0]["measurement_indexes"].empty());
+    if (expected_reason == "memory-budget-exceeded") {
+      EXPECT_FALSE(doc["memory_budget"]["valid"].get<bool>());
+    }
+  };
+
+  // 64 MiB of available memory cannot admit a 1 GiB main-memory chain.
+  auto budget_cfg = cfg;
+  budget_cfg.buffer_size_mb = 1024;
+  auto small_sys_info = sys_info;
+  small_sys_info.available_memory_bytes = 64ULL * 1024ULL * 1024ULL;
+  check_rejection(budget_cfg, small_sys_info, "memory-budget-exceeded");
+
+  auto work_cap_cfg = cfg;
+  work_cap_cfg.iterations = 1000000000ULL;
+  check_rejection(work_cap_cfg, sys_info, "work-cap-exceeded");
+
+  // Two targets: 50001 loops plan 100002 measurements, two above the
+  // 100000-measurement limit.
+  auto limit_cfg = cfg;
+  limit_cfg.loop_count = 50001;
+  check_rejection(limit_cfg, sys_info, "measurement-limit-exceeded");
+}
+
 TEST(CpuLatencyJsonAndSweepTest, SweepPreflightAndRunnerLifecycleUnitPaths) {
   TempDirGuard tmp("cpu_lat_sweep_unit");
 
@@ -383,7 +505,13 @@ TEST(CpuLatencyJsonAndSweepTest, SweepPreflightAndRunnerLifecycleUnitPaths) {
     std::ostringstream out, err;
     auto* old_out = std::cout.rdbuf(out.rdbuf());
     auto* old_err = std::cerr.rdbuf(err.rdbuf());
-    const SweepExecutionResult exec = run_cpu_latency_sweep(cfg, session);
+    // The stride-256 point times single 64-access passes, which last about one mach tick and can read as zero
+    // ticks on the real clock; the executor reports that as invalid-elapsed-time and the sweep stops. The scoped
+    // mock clock advances a fixed step per read and restores the real timer calls before the timer-failure path.
+    const SweepExecutionResult exec = [&]() {
+      ScopedAdvancingTimerSystemCalls mock_timer;
+      return run_cpu_latency_sweep(cfg, session);
+    }();
     std::cout.rdbuf(old_out);
     std::cerr.rdbuf(old_err);
     EXPECT_EQ(exec.exit_code, EXIT_SUCCESS);

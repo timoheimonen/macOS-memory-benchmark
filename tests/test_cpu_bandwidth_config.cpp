@@ -31,6 +31,7 @@
 #include "cpu_bandwidth/cpu_bandwidth_output.h"
 #include "cpu_bandwidth/cpu_bandwidth_runner.h"
 #include "cpu_bandwidth/cpu_bandwidth_work_plan.h"
+#include "output/console/messages/messages_api.h"
 #include "output/json/json_output/json_output_session.h"
 
 namespace {
@@ -238,6 +239,34 @@ TEST_F(CpuBandwidthConfigTest, RejectsInvalidNumericBoundsAndTargetOmission) {
   }
 }
 
+TEST_F(CpuBandwidthConfigTest, CountIsBoundedByMeasurementLimit) {
+  // Every loop owns at least one measurement, so --count shares the
+  // 100000-measurement limit as its inclusive upper bound.
+  ASSERT_EQ(kCpuBandwidthMaxMeasurements, 100000u);
+
+  {
+    ArgvBuilder args({"memory_benchmark", "-B", "-r", "100000"});
+    CpuBandwidthCliOptions opts;
+    StreamCapture cap;
+    EXPECT_EQ(parse_cpu_bandwidth_cli(args.argc(), args.argv(), opts), EXIT_SUCCESS);
+    EXPECT_EQ(opts.loop_count, 100000u);
+    EXPECT_TRUE(cap.err.str().empty());
+  }
+
+  for (const char* spelling : {"-r", "--count"}) {
+    ArgvBuilder args({"memory_benchmark", "-B", spelling, "100001"});
+    CpuBandwidthCliOptions opts;
+    StreamCapture cap;
+    EXPECT_EQ(parse_cpu_bandwidth_cli(args.argc(), args.argv(), opts), EXIT_FAILURE);
+    EXPECT_EQ(cap.err.str(),
+              Messages::error_prefix() +
+                  Messages::error_invalid_value(
+                      "--count", "100001",
+                      Messages::reason_positive_int_range(100000)) +
+                  "\n");
+  }
+}
+
 TEST_F(CpuBandwidthConfigTest, RejectsInvalidSweepFlagsAndCartesianTargetOmission) {
   const std::vector<std::vector<const char*>> bad_parse = {
       {"memory_benchmark", "-B", "-S", "buffer-size=8,16"},
@@ -411,6 +440,14 @@ TEST_F(CpuBandwidthConfigTest, ExecuteRunSetupFailuresAndCommandPaths) {
     EXPECT_EQ(reason, "memory-budget-exceeded");
     EXPECT_EQ(collected["status"], "failed");
     EXPECT_FALSE(collected["run_accepted"].get<bool>());
+    // The rejected plan schedules nothing: one empty loop record, no rows.
+    EXPECT_EQ(collected["reason_code"], "memory-budget-exceeded");
+    EXPECT_TRUE(collected["measurements"].empty());
+    EXPECT_TRUE(collected["resolved_plan"]["targets"].empty());
+    EXPECT_TRUE(collected["aggregates"]["targets"].empty());
+    EXPECT_EQ(collected["counters"]["planned_measurements"], 0u);
+    ASSERT_EQ(collected["loop_records"].size(), 1u);
+    EXPECT_TRUE(collected["loop_records"][0]["planned_order"].empty());
   }
 
   // 3. Buffer allocation & mprotect failure in run_cpu_bandwidth_mode.
@@ -525,6 +562,9 @@ TEST_F(CpuBandwidthConfigTest, ConsoleOutputRendersConfigSummaryAndWarnings) {
   std::ostringstream help_os;
   print_cpu_bandwidth_help(nullptr, help_os);
   EXPECT_NE(help_os.str().find("memory_benchmark -B"), std::string::npos);
+  EXPECT_NE(help_os.str().find(
+                "Number of benchmark loops (1-100000; default: 3)"),
+            std::string::npos);
 
   StreamCapture cap;
   print_cpu_bandwidth_configuration(cfg, plan, meta);

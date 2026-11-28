@@ -27,8 +27,8 @@
 #include <string>
 #include <vector>
 
-#include "benchmark/core_to_core_latency.h"
 #include "core/config/constants.h"
+#include "core_to_core/core_to_core_latency.h"
 #include "output/console/messages/messages_api.h"
 
 namespace {
@@ -80,6 +80,12 @@ TEST(CoreToCoreCliTest, ParsesDefaultsOptionalAliasesBoundariesAndHelp) {
     EXPECT_EQ(config.loop_count, 3);
     EXPECT_EQ(config.latency_sample_count, Constants::CORE_TO_CORE_DEFAULT_LATENCY_SAMPLE_COUNT);
     EXPECT_TRUE(config.output_file.empty());
+    EXPECT_FALSE(config.user_specified_loop_count);
+    EXPECT_FALSE(config.user_specified_latency_samples);
+    EXPECT_FALSE(config.swept_loop_count);
+    EXPECT_FALSE(config.swept_latency_samples);
+    EXPECT_FALSE(config.collect_json_for_sweep);
+    EXPECT_EQ(config.argv, (std::vector<std::string>{"memory_benchmark", "--analyze-core2core"}));
   }
 
   for (bool short_options : {false, true}) {
@@ -87,16 +93,49 @@ TEST(CoreToCoreCliTest, ParsesDefaultsOptionalAliasesBoundariesAndHelp) {
       SCOPED_TRACE(short_options);
       SCOPED_TRACE(output);
       CoreToCoreLatencyConfig config;
-      const CapturedCoreCliParse parsed = parse_capturing_stderr(
-          {"memory_benchmark", short_options ? "-C" : "--analyze-core2core", short_options ? "-r" : "--count", "5",
-           short_options ? "-n" : "--latency-samples", "128", short_options ? "-o" : "--output", output},
-          config);
+      const std::vector<std::string> args = {
+          "memory_benchmark",
+          short_options ? "-C" : "--analyze-core2core",
+          short_options ? "-r" : "--count",
+          "5",
+          short_options ? "-n" : "--latency-samples",
+          "128",
+          short_options ? "-o" : "--output",
+          output,
+      };
+      const CapturedCoreCliParse parsed = parse_capturing_stderr(args, config);
       ASSERT_EQ(parsed.result, EXIT_SUCCESS) << parsed.stderr_output;
       EXPECT_TRUE(parsed.stderr_output.empty());
       EXPECT_FALSE(config.help_requested);
       EXPECT_EQ(config.loop_count, 5);
       EXPECT_EQ(config.latency_sample_count, 128);
       EXPECT_EQ(config.output_file, output);
+      EXPECT_TRUE(config.user_specified_loop_count);
+      EXPECT_TRUE(config.user_specified_latency_samples);
+      EXPECT_FALSE(config.swept_loop_count);
+      EXPECT_FALSE(config.swept_latency_samples);
+      EXPECT_FALSE(config.collect_json_for_sweep);
+      EXPECT_EQ(config.argv, args);
+    }
+  }
+
+  {
+    SCOPED_TRACE("zero-latency-samples");
+    const std::vector<std::vector<std::string>> zero_cases = {
+        {"memory_benchmark", "-C", "-n", "0"},
+        {"memory_benchmark", "--analyze-core2core", "--latency-samples", "0"},
+        {"memory_benchmark", "--analyze-core2core", "--latency-samples=0"},
+    };
+    for (const std::vector<std::string>& args : zero_cases) {
+      SCOPED_TRACE(::testing::PrintToString(args));
+      CoreToCoreLatencyConfig config;
+      const CapturedCoreCliParse parsed = parse_capturing_stderr(args, config);
+      ASSERT_EQ(parsed.result, EXIT_SUCCESS) << parsed.stderr_output;
+      EXPECT_TRUE(parsed.stderr_output.empty());
+      EXPECT_EQ(config.latency_sample_count, 0);
+      EXPECT_TRUE(config.user_specified_latency_samples);
+      EXPECT_FALSE(config.user_specified_loop_count);
+      EXPECT_EQ(config.argv, args);
     }
   }
 
@@ -150,6 +189,12 @@ TEST(CoreToCoreCliTest, ParsesDefaultsOptionalAliasesBoundariesAndHelp) {
     config.help_requested = true;
     config.run_sweep = true;
     config.sweep_max_runs = 2u;
+    config.user_specified_loop_count = true;
+    config.user_specified_latency_samples = true;
+    config.swept_loop_count = true;
+    config.swept_latency_samples = true;
+    config.collect_json_for_sweep = true;
+    config.argv = {"stale"};
     config.sweep_specs.push_back(
         CoreToCoreSweepSpec{CoreToCoreSweepParameter::Count, "count", {CoreToCoreSweepValue{"1", 1}}});
 
@@ -162,6 +207,12 @@ TEST(CoreToCoreCliTest, ParsesDefaultsOptionalAliasesBoundariesAndHelp) {
     EXPECT_EQ(config.loop_count, Constants::CORE_TO_CORE_DEFAULT_LOOP_COUNT);
     EXPECT_EQ(config.latency_sample_count, Constants::CORE_TO_CORE_DEFAULT_LATENCY_SAMPLE_COUNT);
     EXPECT_EQ(config.sweep_max_runs, Constants::DEFAULT_SWEEP_MAX_RUNS);
+    EXPECT_FALSE(config.user_specified_loop_count);
+    EXPECT_FALSE(config.user_specified_latency_samples);
+    EXPECT_FALSE(config.swept_loop_count);
+    EXPECT_FALSE(config.swept_latency_samples);
+    EXPECT_FALSE(config.collect_json_for_sweep);
+    EXPECT_EQ(config.argv, (std::vector<std::string>{"memory_benchmark", "--analyze-core2core"}));
   }
 
   {
@@ -174,6 +225,7 @@ TEST(CoreToCoreCliTest, ParsesDefaultsOptionalAliasesBoundariesAndHelp) {
     const std::string empty_stdout = testing::internal::GetCapturedStdout();
     EXPECT_EQ(empty_status, EXIT_FAILURE);
     EXPECT_TRUE(empty_stdout.empty());
+    EXPECT_TRUE(config.argv.empty());
     EXPECT_EQ(empty_stderr,
               Messages::error_prefix() + Messages::error_analyze_core_to_core_must_be_used_alone() + "\n");
 
@@ -188,6 +240,7 @@ TEST(CoreToCoreCliTest, ParsesDefaultsOptionalAliasesBoundariesAndHelp) {
     EXPECT_EQ(help_status, EXIT_SUCCESS);
     EXPECT_TRUE(help_stderr.empty());
     EXPECT_TRUE(config.help_requested);
+    EXPECT_EQ(config.argv, (std::vector<std::string>{"--analyze-core2core", "--help"}));
     EXPECT_NE(help_stdout.find("memory_benchmark"), std::string::npos);
   }
 }
@@ -196,40 +249,74 @@ TEST(CoreToCoreCliTest, ParsesSweepArguments) {
   {
     SCOPED_TRACE("space-separated-sweep");
     CoreToCoreLatencyConfig config;
-    const int parse_result =
-        parse_with_args({"memory_benchmark", "--analyze-core2core", "--output", "core2core_sweep.json", "--sweep",
-                         "count=1,2", "--sweep", "latency-samples=4,8", "--sweep-max-runs", "4"},
-                        config);
+    const std::vector<std::string> args = {
+        "memory_benchmark", "--analyze-core2core", "--output", "core2core_sweep.json", "--sweep", "count=1,2",
+        "--sweep",          "latency-samples=0,4,8", "--sweep-max-runs", "6"};
+    const int parse_result = parse_with_args(args, config);
 
     EXPECT_EQ(parse_result, EXIT_SUCCESS);
     EXPECT_TRUE(config.run_sweep);
+    EXPECT_TRUE(config.swept_loop_count);
+    EXPECT_TRUE(config.swept_latency_samples);
+    EXPECT_FALSE(config.user_specified_loop_count);
+    EXPECT_FALSE(config.user_specified_latency_samples);
+    EXPECT_FALSE(config.collect_json_for_sweep);
     EXPECT_EQ(config.output_file, "core2core_sweep.json");
-    EXPECT_EQ(config.sweep_max_runs, 4u);
+    EXPECT_EQ(config.sweep_max_runs, 6u);
+    EXPECT_EQ(config.argv, args);
     ASSERT_EQ(config.sweep_specs.size(), 2u);
     EXPECT_EQ(config.sweep_specs[0].parameter, CoreToCoreSweepParameter::Count);
     EXPECT_EQ(config.sweep_specs[0].values[0].integer_value, 1);
     EXPECT_EQ(config.sweep_specs[0].values[1].integer_value, 2);
     EXPECT_EQ(config.sweep_specs[1].parameter, CoreToCoreSweepParameter::LatencySamples);
-    EXPECT_EQ(config.sweep_specs[1].values[0].integer_value, 4);
-    EXPECT_EQ(config.sweep_specs[1].values[1].integer_value, 8);
+    ASSERT_EQ(config.sweep_specs[1].values.size(), 3u);
+    EXPECT_EQ(config.sweep_specs[1].values[0].integer_value, 0);
+    EXPECT_EQ(config.sweep_specs[1].values[1].integer_value, 4);
+    EXPECT_EQ(config.sweep_specs[1].values[2].integer_value, 8);
   }
 
   {
     SCOPED_TRACE("inline-equals-sweep");
     CoreToCoreLatencyConfig config;
-    const CapturedCoreCliParse parsed = parse_capturing_stderr(
-        {"memory_benchmark", "--analyze-core2core", "--output=core2core_sweep.json", "--sweep=count=1,2",
-         "--sweep-max-runs=4"},
-        config);
+    const std::vector<std::string> args = {
+        "memory_benchmark", "--analyze-core2core", "--output=core2core_sweep.json", "--sweep=count=1,2",
+        "--sweep-max-runs=4"};
+    const CapturedCoreCliParse parsed = parse_capturing_stderr(args, config);
     ASSERT_EQ(parsed.result, EXIT_SUCCESS) << parsed.stderr_output;
     EXPECT_TRUE(parsed.stderr_output.empty());
     EXPECT_TRUE(config.run_sweep);
+    EXPECT_TRUE(config.swept_loop_count);
+    EXPECT_FALSE(config.swept_latency_samples);
+    EXPECT_FALSE(config.user_specified_loop_count);
+    EXPECT_FALSE(config.user_specified_latency_samples);
     EXPECT_EQ(config.output_file, "core2core_sweep.json");
     EXPECT_EQ(config.sweep_max_runs, 4u);
+    EXPECT_EQ(config.argv, args);
     ASSERT_EQ(config.sweep_specs.size(), 1u);
     EXPECT_EQ(config.sweep_specs[0].parameter, CoreToCoreSweepParameter::Count);
     ASSERT_EQ(config.sweep_specs[0].values.size(), 2u);
     EXPECT_EQ(config.sweep_specs[0].values[0].integer_value, 1);
+    EXPECT_EQ(config.sweep_specs[0].values[1].integer_value, 2);
+  }
+
+  {
+    SCOPED_TRACE("sweep-with-explicit-other-parameter");
+    CoreToCoreLatencyConfig config;
+    const std::vector<std::string> args = {
+        "memory_benchmark", "--analyze-core2core", "-r", "2", "-S", "latency-samples=0,2", "-o", "sweep.json"};
+    const CapturedCoreCliParse parsed = parse_capturing_stderr(args, config);
+    ASSERT_EQ(parsed.result, EXIT_SUCCESS) << parsed.stderr_output;
+    EXPECT_TRUE(parsed.stderr_output.empty());
+    EXPECT_TRUE(config.run_sweep);
+    EXPECT_EQ(config.loop_count, 2);
+    EXPECT_TRUE(config.user_specified_loop_count);
+    EXPECT_FALSE(config.swept_loop_count);
+    EXPECT_FALSE(config.user_specified_latency_samples);
+    EXPECT_TRUE(config.swept_latency_samples);
+    ASSERT_EQ(config.sweep_specs.size(), 1u);
+    EXPECT_EQ(config.sweep_specs[0].parameter, CoreToCoreSweepParameter::LatencySamples);
+    ASSERT_EQ(config.sweep_specs[0].values.size(), 2u);
+    EXPECT_EQ(config.sweep_specs[0].values[0].integer_value, 0);
     EXPECT_EQ(config.sweep_specs[0].values[1].integer_value, 2);
   }
 }
@@ -288,13 +375,28 @@ TEST(CoreToCoreCliTest, RejectsMalformedNumericTokensWithCentralizedErrors) {
   };
 
   const std::string invalid_reason = Messages::reason_signed_integer_invalid();
+  const std::string out_of_range_reason = Messages::reason_signed_integer_out_of_range();
   const std::string positive_range_reason = Messages::reason_positive_int_range(std::numeric_limits<int>::max());
+  const std::string nonnegative_range_reason = Messages::reason_nonnegative_int_range(std::numeric_limits<int>::max());
   const InvalidNumericCase cases[] = {
       {"--count", "5junk", invalid_reason},
-      {"--latency-samples", "8junk", invalid_reason},
-      {"--sweep-max-runs", "4junk", invalid_reason},
       {"--count", "0", positive_range_reason},
       {"--count", "-1", positive_range_reason},
+      {"--count", "2147483648", positive_range_reason},
+      {"--count", "9223372036854775808", out_of_range_reason},
+      {"--latency-samples", "8junk", invalid_reason},
+      {"--latency-samples", "-1", nonnegative_range_reason},
+      {"--latency-samples", "-2147483649", nonnegative_range_reason},
+      {"--latency-samples", "2147483648", nonnegative_range_reason},
+      {"--latency-samples", "9223372036854775808", out_of_range_reason},
+      {"--latency-samples", "+1", invalid_reason},
+      {"--latency-samples", " 1", invalid_reason},
+      {"--latency-samples", "", invalid_reason},
+      {"--sweep-max-runs", "4junk", invalid_reason},
+      {"--sweep-max-runs", "0", positive_range_reason},
+      {"--sweep-max-runs", "-1", positive_range_reason},
+      {"--sweep-max-runs", "2147483648", positive_range_reason},
+      {"--sweep-max-runs", "9223372036854775808", out_of_range_reason},
   };
 
   for (const InvalidNumericCase& test_case : cases) {
@@ -343,8 +445,19 @@ TEST(CoreToCoreCliTest, RejectsInvalidAndMalformedSweepConfigurations) {
        expected_invalid_value("--sweep", "count=1,,2", Messages::reason_sweep_empty_value())},
       {{"--output", "core2core_sweep.json", "--sweep", "count=1x"},
        expected_invalid_value("--count", "1x", invalid_reason)},
+      {{"--output", "core2core_sweep.json", "--sweep", "count=0,1"},
+       expected_invalid_value("--count", "0", Messages::reason_positive_int_range(std::numeric_limits<int>::max()))},
       {{"--output", "core2core_sweep.json", "--sweep", "latency-samples=4x"},
        expected_invalid_value("--latency-samples", "4x", invalid_reason)},
+      {{"--output", "core2core_sweep.json", "--sweep", "latency-samples=-1,2"},
+       expected_invalid_value("--latency-samples", "-1",
+                              Messages::reason_nonnegative_int_range(std::numeric_limits<int>::max()))},
+      {{"--output", "core2core_sweep.json", "--sweep", "latency-samples=2147483648"},
+       expected_invalid_value("--latency-samples", "2147483648",
+                              Messages::reason_nonnegative_int_range(std::numeric_limits<int>::max()))},
+      {{"--output", "core2core_sweep.json", "--sweep", "latency-samples=9223372036854775808"},
+       expected_invalid_value("--latency-samples", "9223372036854775808",
+                              Messages::reason_signed_integer_out_of_range())},
   };
 
   for (const SweepErrorCase& test_case : cases) {

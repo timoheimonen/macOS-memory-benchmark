@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "core/memory/memory_manager.h"
+#include "output/console/messages/messages_api.h"
 #include "output/json/json_output/json_output_session.h"
 #include "pattern_benchmark/patterns.h"
 #include "pattern_benchmark/patterns_executor.h"
@@ -243,6 +244,34 @@ TEST_F(PatternsConfigTest, RejectsInvalidNumericBounds) {
     StreamCapture cap;
     EXPECT_EQ(parse_patterns_cli(args.argc(), args.argv(), opts), EXIT_FAILURE);
     EXPECT_FALSE(cap.err.str().empty());
+  }
+}
+
+TEST_F(PatternsConfigTest, CountIsBoundedByMeasurementLimit) {
+  // Every loop owns at least one measurement, so --count shares the
+  // 100000-measurement limit as its inclusive upper bound.
+  ASSERT_EQ(kPatternMaxMeasurements, 100000u);
+
+  {
+    ArgvBuilder args({"memory_benchmark", "-P", "-r", "100000"});
+    PatternsCliOptions opts;
+    StreamCapture cap;
+    EXPECT_EQ(parse_patterns_cli(args.argc(), args.argv(), opts), EXIT_SUCCESS);
+    EXPECT_EQ(opts.loop_count, 100000u);
+    EXPECT_TRUE(cap.err.str().empty());
+  }
+
+  for (const char* spelling : {"-r", "--count"}) {
+    ArgvBuilder args({"memory_benchmark", "-P", spelling, "100001"});
+    PatternsCliOptions opts;
+    StreamCapture cap;
+    EXPECT_EQ(parse_patterns_cli(args.argc(), args.argv(), opts), EXIT_FAILURE);
+    EXPECT_EQ(cap.err.str(),
+              Messages::error_prefix() +
+                  Messages::error_invalid_value(
+                      "--count", "100001",
+                      Messages::reason_positive_int_range(100000)) +
+                  "\n");
   }
 }
 
@@ -599,6 +628,9 @@ TEST_F(PatternsConfigTest, ConsoleOutputRendersConfigSummaryAndWarnings) {
   std::ostringstream help_os;
   print_patterns_help(nullptr, help_os);
   EXPECT_NE(help_os.str().find("memory_benchmark -P"), std::string::npos);
+  EXPECT_NE(help_os.str().find(
+                "Number of benchmark loops (1-100000; default: 3)"),
+            std::string::npos);
 
   StreamCapture cap;
   print_patterns_configuration(wp_cfg, plan, meta);

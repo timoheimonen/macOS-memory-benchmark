@@ -36,6 +36,12 @@ enum class GpuOperation {
 
 constexpr size_t kGpuOperationCount = 3;
 
+// Every loop owns one measurement per operation, so the accepted `--count`
+// range must stay tied to the measurement guardrail.
+static_assert(Constants::GPU_MAX_LOOP_COUNT ==
+                  Constants::GPU_MAX_MEASUREMENTS / kGpuOperationCount,
+              "GPU loop-count limit must match the measurement guardrail");
+
 /** Stable semantic reason codes emitted by the pure planner. */
 namespace GpuWorkPlanReason {
 inline constexpr const char* INVALID_OPERATION = "invalid-operation";

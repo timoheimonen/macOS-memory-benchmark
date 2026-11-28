@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Shared strict JSON, RNG, Mach-timing, statistics, audit, and sweep primitives
-for independent CPU bandwidth and CPU latency artifact verifiers.
+for independent CPU bandwidth, CPU latency, patterns, TLB, and core-to-core
+artifact verifiers.
 
 Zero third-party dependencies (Python 3 standard library only).
 """
@@ -524,6 +525,7 @@ def check_statistics_block(got_stats, expected_stats, count_reason="aggregate-co
         return
     require(isinstance(got_stats, dict), stat_reason)
     equal(got_stats.get("sample_count"), expected_stats["sample_count"], count_reason)
+    require(set(got_stats.keys()) == set(expected_stats.keys()), stat_reason)
     for key, value in expected_stats.items():
         if key == "sample_count":
             continue
@@ -574,6 +576,7 @@ _VALUE_OPTIONS = frozenset({
     "-s", "--latency-stride-bytes",
     "-m", "--latency-chain-mode",
     "-l", "--latency-tlb-locality-kb",
+    "-D", "--tlb-density",
 })
 
 
@@ -643,16 +646,18 @@ def check_resolved_sources(resolved_sources, cfg, expected_specs, flag_map):
     for key, allowed in expected_specs.items():
         require(resolved_sources.get(key) in allowed, "resolved-sources-invalid")
 
-    equal(
-        resolved_sources["iterations"],
-        "explicit" if cfg.get("iterations") is not None else "auto",
-        "resolved-sources-invalid",
-    )
-    equal(
-        resolved_sources["seed"],
-        "explicit" if cfg.get("seed_source") == "user" else "generated",
-        "resolved-sources-invalid",
-    )
+    if "iterations" in expected_specs:
+        equal(
+            resolved_sources["iterations"],
+            "explicit" if cfg.get("iterations") is not None else "auto",
+            "resolved-sources-invalid",
+        )
+    if "seed" in expected_specs:
+        equal(
+            resolved_sources["seed"],
+            "explicit" if cfg.get("seed_source") == "user" else "generated",
+            "resolved-sources-invalid",
+        )
     if "workers" in expected_specs:
         if cfg.get("worker_source") == "auto":
             equal(resolved_sources["workers"], "auto", "resolved-sources-invalid")

@@ -14,7 +14,7 @@
 #include <utility>
 #include <vector>
 
-#include "benchmark/sweep_runner.h"
+#include "core/sweep/sweep_runner.h"
 #include "core/config/constants.h"
 #include "output/console/messages/messages_api.h"
 
@@ -33,8 +33,16 @@ std::vector<Json> make_parameters(size_t count) {
   return parameters;
 }
 
-Json make_tlb_result(const std::string& status, bool conclusions_valid) {
-  return {{"tlb_analysis", {{"status", status}, {"conclusions_valid", conclusions_valid}}}};
+Json make_tlb_result(const std::string& status, bool results_complete,
+                     bool run_accepted, const std::string& reason = "") {
+  return {
+      {"schema_version", 5},
+      {"mode", Constants::TLB_ANALYSIS_JSON_MODE_NAME},
+      {"status", status},
+      {"reason_code", reason},
+      {"results_complete", results_complete},
+      {"run_accepted", run_accepted},
+  };
 }
 
 Json make_cpu_mode_result(const std::string& mode, const std::string& status,
@@ -59,8 +67,16 @@ Json make_pattern_result(const std::string& status, bool results_complete,
                               results_complete, accepted, reason);
 }
 
-Json make_core_to_core_result(const std::string& status, bool measurements_complete) {
-  return {{"core_to_core_latency", {{"status", status}, {"measurements_complete", measurements_complete}}}};
+Json make_core_to_core_result(const std::string& status, bool results_complete,
+                               bool run_accepted, const std::string& reason = "") {
+  return {
+      {"schema_version", Constants::CORE_TO_CORE_JSON_SCHEMA_VERSION},
+      {"mode", Constants::CORE_TO_CORE_JSON_MODE_NAME},
+      {"status", status},
+      {"reason_code", reason},
+      {"results_complete", results_complete},
+      {"run_accepted", run_accepted},
+  };
 }
 
 SweepExecutionHooks make_hooks(const std::vector<SweepRunOutcome>& outcomes, std::vector<Json>& checkpoints,
@@ -91,8 +107,8 @@ TEST(SweepRunnerTest, NestedCompletionIsModeAware) {
     SweepAttemptStatus expected_status;
     const char* expected_reason;
   };
-  const Json error_tlb_result = make_tlb_result("error", false);
-  EXPECT_FALSE(error_tlb_result["tlb_analysis"].contains("status_reason"));
+  const Json failed_tlb_result = make_tlb_result("failed", false, false, "measurement-failed");
+  EXPECT_FALSE(failed_tlb_result.contains("status_reason"));
   const ModeCase cases[] = {
       {"cpu-bandwidth-complete", SweepNestedMode::CpuBandwidth,
        make_cpu_mode_result("cpu_bandwidth", "complete", true, true, "complete"),
@@ -106,25 +122,66 @@ TEST(SweepRunnerTest, NestedCompletionIsModeAware) {
       {"cpu-latency-interrupted", SweepNestedMode::CpuLatency,
        make_cpu_mode_result("cpu_latency", "interrupted", false, false, "interruption-requested"),
        SweepAttemptStatus::Interrupted, "interruption-requested"},
-      {"tlb-complete", SweepNestedMode::TlbAnalysis, make_tlb_result("complete", true),
+      {"tlb-complete", SweepNestedMode::TlbAnalysis,
+       make_tlb_result("complete", true, true, "complete"),
        SweepAttemptStatus::Complete, ""},
       {"pattern-complete", SweepNestedMode::Patterns, make_pattern_result("complete", true),
        SweepAttemptStatus::Complete, ""},
-      {"c2c-complete", SweepNestedMode::CoreToCore, make_core_to_core_result("complete", true),
+      {"c2c-complete", SweepNestedMode::CoreToCore, make_core_to_core_result("complete", true, true, "complete"),
        SweepAttemptStatus::Complete, ""},
-      {"c2c-incomplete", SweepNestedMode::CoreToCore, make_core_to_core_result("complete", false),
+      {"c2c-incomplete", SweepNestedMode::CoreToCore, make_core_to_core_result("complete", false, false),
        SweepAttemptStatus::Partial, "nested-core-to-core-result-incomplete"},
-      {"c2c-interrupted", SweepNestedMode::CoreToCore, make_core_to_core_result("interrupted", false),
+      {"c2c-unaccepted", SweepNestedMode::CoreToCore,
+       make_core_to_core_result("complete", true, false, "checkpoint-write-failed"),
+       SweepAttemptStatus::Partial, "checkpoint-write-failed"},
+      {"c2c-partial", SweepNestedMode::CoreToCore, make_core_to_core_result("partial", false, false, "partial-results"),
+       SweepAttemptStatus::Partial, "partial-results"},
+      {"c2c-interrupted", SweepNestedMode::CoreToCore, make_core_to_core_result("interrupted", false, false),
        SweepAttemptStatus::Interrupted, "nested-core-to-core-run-interrupted"},
-      {"c2c-wrong-shape", SweepNestedMode::CoreToCore, make_pattern_result("complete", true),
-       SweepAttemptStatus::Partial, "missing-core-to-core-result"},
-      {"tlb-unvalidated", SweepNestedMode::TlbAnalysis, make_tlb_result("complete", false),
+      {"c2c-interrupted-reason", SweepNestedMode::CoreToCore,
+       make_core_to_core_result("interrupted", false, false, "interruption-requested"),
+       SweepAttemptStatus::Interrupted, "interruption-requested"},
+      {"c2c-unsupported", SweepNestedMode::CoreToCore,
+       make_core_to_core_result("unsupported", false, false, "unsupported-host"),
+       SweepAttemptStatus::Failed, "unsupported-host"},
+      {"c2c-unsupported-no-reason", SweepNestedMode::CoreToCore, make_core_to_core_result("unsupported", false, false),
+       SweepAttemptStatus::Failed, "nested-core-to-core-run-unsupported"},
+      {"c2c-failed", SweepNestedMode::CoreToCore,
+       make_core_to_core_result("failed", false, false, "calibration-failed"),
+       SweepAttemptStatus::Failed, "calibration-failed"},
+      {"c2c-failed-no-reason", SweepNestedMode::CoreToCore, make_core_to_core_result("failed", false, false),
+       SweepAttemptStatus::Failed, "nested-core-to-core-run-failed"},
+      {"c2c-legacy-schema2", SweepNestedMode::CoreToCore,
+       {{"schema_version", 2}, {"mode", "analyze_core2core"}, {"status", "complete"}, {"results_complete", true},
+        {"run_accepted", true}},
+       SweepAttemptStatus::Partial, "unsupported-core-to-core-schema-version"},
+      {"c2c-bool-schema", SweepNestedMode::CoreToCore,
+       {{"schema_version", true}, {"mode", "analyze_core2core"}, {"status", "complete"}, {"results_complete", true},
+        {"run_accepted", true}},
+       SweepAttemptStatus::Partial, "unsupported-core-to-core-schema-version"},
+      {"c2c-wrong-mode", SweepNestedMode::CoreToCore,
+       {{"schema_version", 3}, {"mode", "patterns"}, {"status", "complete"}, {"results_complete", true},
+        {"run_accepted", true}},
+       SweepAttemptStatus::Partial, "invalid-core-to-core-schema-contract"},
+      {"c2c-missing-run-accepted", SweepNestedMode::CoreToCore,
+       {{"schema_version", 3}, {"mode", "analyze_core2core"}, {"status", "complete"}, {"results_complete", true}},
+       SweepAttemptStatus::Partial, "invalid-core-to-core-schema-contract"},
+      {"c2c-missing-schema", SweepNestedMode::CoreToCore, {{"status", "complete"}},
+       SweepAttemptStatus::Partial, "missing-core-to-core-schema-version"},
+      {"tlb-unaccepted", SweepNestedMode::TlbAnalysis,
+       make_tlb_result("complete", true, false, "checkpoint-write-failed"),
+       SweepAttemptStatus::Partial, "checkpoint-write-failed"},
+      {"tlb-partial", SweepNestedMode::TlbAnalysis,
+       make_tlb_result("partial", false, false),
        SweepAttemptStatus::Partial, "nested-tlb-result-incomplete"},
-      {"tlb-partial", SweepNestedMode::TlbAnalysis, make_tlb_result("partial", false),
-       SweepAttemptStatus::Partial, "nested-tlb-result-incomplete"},
-      {"tlb-interrupted", SweepNestedMode::TlbAnalysis, make_tlb_result("interrupted", false),
+      {"tlb-interrupted", SweepNestedMode::TlbAnalysis,
+       make_tlb_result("interrupted", false, false),
        SweepAttemptStatus::Interrupted, "nested-tlb-run-interrupted"},
-      {"tlb-error", SweepNestedMode::TlbAnalysis, error_tlb_result, SweepAttemptStatus::Failed, "nested-tlb-run-error"},
+      {"tlb-failed", SweepNestedMode::TlbAnalysis, failed_tlb_result,
+       SweepAttemptStatus::Failed, "measurement-failed"},
+      {"tlb-legacy-schema4", SweepNestedMode::TlbAnalysis,
+       {{"schema_version", 4}, {"mode", "analyze_tlb"}, {"status", "complete"}, {"results_complete", true}, {"run_accepted", true}},
+       SweepAttemptStatus::Partial, "unsupported-tlb-schema-version"},
       {"pattern-partial", SweepNestedMode::Patterns, make_pattern_result("partial", false, "pattern loops remain"),
        SweepAttemptStatus::Partial, "pattern loops remain"},
       {"pattern-inconsistent-complete", SweepNestedMode::Patterns, make_pattern_result("complete", false),
@@ -280,8 +337,8 @@ TEST(SweepRunnerTest, PartialAndInterruptedNestedRunsStopAndPreservePriorEvidenc
        false},
       {"interrupted-tlb",
        SweepNestedMode::TlbAnalysis,
-       {{EXIT_SUCCESS, make_tlb_result("complete", true), ""},
-        {EXIT_SUCCESS, make_tlb_result("interrupted", false), ""}},
+       {{EXIT_SUCCESS, make_tlb_result("complete", true, true, "complete"), ""},
+        {EXIT_SUCCESS, make_tlb_result("interrupted", false, false), ""}},
        "interrupted",
        "nested-tlb-run-interrupted",
        true},
@@ -310,7 +367,7 @@ TEST(SweepRunnerTest, PartialAndInterruptedNestedRunsStopAndPreservePriorEvidenc
     EXPECT_EQ(execution.output_json["runs"][1]["status_reason"], entry.expected_reason);
     EXPECT_EQ(checkpoints.size(), 2u);
     if (entry.check_tlb_no_reason_field) {
-      EXPECT_FALSE(execution.output_json["runs"][1]["result"]["tlb_analysis"].contains("status_reason"));
+      EXPECT_FALSE(execution.output_json["runs"][1]["result"].contains("status_reason"));
     }
   }
 }
@@ -332,8 +389,9 @@ TEST(SweepRunnerTest, FailureClassificationRetainsPayloadAndHonorsExplicitReason
         FailureCase{"mode reason", SweepNestedMode::Patterns,
                     make_pattern_result("failed", false, "pattern allocation failed"), "", "pattern allocation failed",
                     false},
-        FailureCase{"TLB error", SweepNestedMode::TlbAnalysis, make_tlb_result("error", false), "",
-                    "nested-tlb-run-error", false},
+        FailureCase{"TLB failed", SweepNestedMode::TlbAnalysis,
+                    make_tlb_result("failed", false, false, "measurement-failed"), "",
+                    "measurement-failed", false},
         FailureCase{"empty", SweepNestedMode::Patterns, Json::object(), "simulated-execution-failure",
                     "simulated-execution-failure", false}}) {
     SCOPED_TRACE(entry.name);

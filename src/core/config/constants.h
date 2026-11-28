@@ -94,7 +94,7 @@ namespace Constants {
 
   // Standalone GPU memory-bandwidth mode. The calibration values are aliases
   // of the shared bandwidth policy; the dispatch, payload, and grid limits are
-  // methodology guardrails serialized by GPU schema v1.
+  // methodology guardrails serialized by GPU schema 2.
   constexpr unsigned long GPU_DEFAULT_BUFFER_SIZE_MB =
       DEFAULT_BUFFER_SIZE_MB;
   constexpr unsigned long GPU_MIN_BUFFER_SIZE_MB = 64;
@@ -115,14 +115,34 @@ namespace Constants {
   constexpr size_t GPU_VECTOR_WIDTH_BYTES = 16;
   constexpr size_t GPU_THREADS_PER_THREADGROUP_CAP = 256;
   constexpr size_t GPU_MAX_THREADGROUPS_PER_GRID = 8192;
+  // Maximum timed measurements in one GPU run. Every loop times one read, one
+  // write, and one copy measurement, so --count is bounded by this value
+  // divided by the operation count. The runner builds the complete measurement
+  // schedule in memory once a run is admitted to resource allocation and
+  // publishes it only when that allocation succeeds. The independent
+  // GPU verifier rejects more measurements than this, and its input-size and
+  // JSON-node limits are reached at far smaller loop counts.
+  constexpr size_t GPU_MAX_MEASUREMENTS = 100000;
+  // Largest accepted GPU --count: the last loop count whose read, write, and
+  // copy measurements all fit GPU_MAX_MEASUREMENTS.
+  constexpr size_t GPU_MAX_LOOP_COUNT = GPU_MAX_MEASUREMENTS / 3;
   constexpr size_t GPU_AUXILIARY_BUFFER_BYTES = 4096;
   constexpr double GPU_STREAMING_CV_WARNING_PCT = 5.0;
-  constexpr int GPU_JSON_SCHEMA_VERSION = 1;
+  constexpr int GPU_JSON_SCHEMA_VERSION = 2;
   constexpr const char* GPU_JSON_MODE_NAME = "gpu_bandwidth";
   constexpr const char* GPU_METHODOLOGY_VERSION =
-      "gpu-bandwidth-v1-private-runtime-single-cmdbuf-calibrated-balanced";
+      "gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited";
   constexpr const char* GPU_WORK_PLAN_IDENTITY_VERSION =
       "gpu-work-plan-v1";
+  constexpr const char* GPU_COMPONENT_IDENTITY_VERSION =
+      "gpu-bandwidth-components-v1";
+  constexpr const char* GPU_MSL_LANGUAGE_VERSION = "2.3";
+  constexpr const char* GPU_TIMED_ACCUMULATOR_ALGORITHM =
+      "gpu-dual-mod32-v2";
+  constexpr const char* GPU_FINAL_CHECKSUM_ALGORITHM =
+      "gpu-dual-mod32-v1";
+  constexpr const char* GPU_RUN_POLICY_VERSION =
+      "bounded-loop-snapshots-v1";
 
   // Standalone LLM memory profile. Calibration aliases intentionally share
   // the established bandwidth duration policy, while work-unit and accounted-
@@ -282,9 +302,17 @@ namespace Constants {
   constexpr double CORE_TO_CORE_HEADLINE_MAX_SECONDS = 0.300;  // Intended headline duration upper bound
   constexpr double CORE_TO_CORE_SAMPLE_TARGET_SECONDS = 0.001;  // Comparable sampled-window duration target
   constexpr double CORE_TO_CORE_CV_WARNING_PCT = 7.5;  // Repeatability diagnostic threshold
-  constexpr int CORE_TO_CORE_JSON_SCHEMA_VERSION = 2;
+  constexpr int CORE_TO_CORE_JSON_SCHEMA_VERSION = 3;
   constexpr const char* CORE_TO_CORE_METHODOLOGY_VERSION =
-      "core2core-v3-calibrated-balanced-auditable-128b-isolation";
+      "core2core-v4-arm64-calibrated-balanced-128b-audited";
+  constexpr const char* CORE_TO_CORE_COMPONENT_IDENTITY_VERSION =
+      "core2core-components-v1";
+  constexpr const char* CORE_TO_CORE_ASM_PROTOCOL_VERSION =
+      "core2core-arm64-ldar-stlr-128b-v1";
+  constexpr const char* CORE_TO_CORE_SCHEDULE_POLICY =
+      "cyclic-latin-square-across-count-loops";
+  constexpr const char* CORE_TO_CORE_RUN_POLICY_VERSION =
+      "bounded-loop-snapshots-v1";
   constexpr int CORE_TO_CORE_READY_THREADS_TARGET = 2;  // Required thread count before benchmark start signal
   constexpr uint32_t CORE_TO_CORE_INITIATOR_TURN_VALUE = 0;  // Turn token value for initiator thread ownership
   constexpr uint32_t CORE_TO_CORE_RESPONDER_TURN_VALUE = 1;  // Turn token value for responder thread ownership

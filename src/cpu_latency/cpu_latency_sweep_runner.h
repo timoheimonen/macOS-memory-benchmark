@@ -24,7 +24,7 @@
 #include <cstddef>
 #include <vector>
 
-#include "benchmark/sweep_runner.h"
+#include "core/sweep/sweep_runner.h"
 #include "cpu_latency/cpu_latency.h"
 #include "cpu_latency/cpu_latency_work_plan.h"
 #include "output/json/json_output/json_output_session.h"
