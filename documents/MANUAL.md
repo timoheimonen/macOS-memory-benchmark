@@ -534,9 +534,16 @@ leading, middle, and trailing items.
   (balancing both when `count % num_targets == 0` and `count % 3 == 0`). In `--patterns`, 2-axis cyclic Latin-square
   scheduling rotates active patterns (`loop % active_patterns.size()`) and operations (`loop % 3`). In `--cpu-latency`,
   cyclic scheduling rotates active targets (`target_order_balance_complete` when `count % num_targets == 0`)
-- Positive integer: up to `2^53 - 1` (`9,007,199,254,740,991`) in `--cpu-bandwidth`, `--cpu-latency`, and `--patterns`,
-  `INT_MAX` (`2,147,483,647`) for core-to-core and GPU modes, and `floor((2^53 - 1) / 3)` (`3,002,399,751,580,330`)
-  for `--llm-memory`
+- Positive integer: up to `100000` in `--cpu-bandwidth`, `--cpu-latency`, and `--patterns` (the per-run measurement
+  limit; every loop owns at least one measurement, so a larger loop count could never be planned), up to `33333` in
+  `--gpu-bandwidth` (three measurements per loop under the 100,000-measurement guardrail), `INT_MAX`
+  (`2,147,483,647`) for core-to-core mode, and `floor((2^53 - 1) / 3)` (`3,002,399,751,580,330`) for `--llm-memory`.
+  Outside `--llm-memory`, a larger value is rejected by the parser with
+  `Invalid value for <option>: <value> (must be between 1 and <max>)` before any planning, allocation, or JSON output;
+  `<option>` is `--count`, except that `--gpu-bandwidth` names the spelling that was typed (`-r` or `--count`).
+  `--llm-memory` reports `reason_code=json-integer-out-of-range` instead
+- In `--cpu-bandwidth`, `--cpu-latency`, and `--patterns` the work plan additionally rejects a run whose
+  `count * active targets (or patterns) * operations` exceeds `100000` with `measurement-limit-exceeded`
 - Use `5` to `10` for stable statistics
 
 #### `--threads <count>`
@@ -601,9 +608,9 @@ leading, middle, and trailing items.
 - Runs the standalone audited CPU access-pattern benchmark (`-P`/`--patterns`, schema 1, `mode: "patterns"`,
   methodology `patterns-v1-arm64-phase-calibrated-seeded-balanced`)
 - Exact 11-option whitelist: `-P/--patterns`, `-b/--buffer-size` (`1..2^53 - 1`, `0` rejected), `-t/--threads`
-  (`1..UINT32_MAX`), `-i/--iterations` (`1..1,000,000,000`), `-r/--count` (default `3`), `--seed` (long-only),
-  `-u/--non-cacheable`, `-o/--output`, `-S/--sweep` (`buffer-size`, `threads`), `-X/--sweep-max-runs` (default `256`),
-  and `-h/--help`
+  (`1..UINT32_MAX`), `-i/--iterations` (`1..1,000,000,000`), `-r/--count` (`1..100000`, default `3`), `--seed`
+  (long-only), `-u/--non-cacheable`, `-o/--output`, `-S/--sweep` (`buffer-size`, `threads`), `-X/--sweep-max-runs`
+  (default `256`), and `-h/--help`
 - Evaluates `sequential_forward`, `sequential_reverse`, `strided_64`, `strided_4096`, `strided_16384`, `strided_2mb`,
   and `random` (`strided_2mb` is `status: "skipped"` with `buffer-too-small-for-stride-transition` when
   `buffer_bytes < 2 MiB + 32 B`)
@@ -626,6 +633,8 @@ leading, middle, and trailing items.
 - May be combined only with `-b`/`--buffer-size`, `-i`/`--iterations`, `-r`/`--count`, `--seed`,
   `-o`/`--output`, and `-h`/`--help`; every other option and every other mode flag is rejected
 - Defaults to 512 MB per private buffer, three loops, generated seed, and automatic per-operation calibration
+- `--count` accepts `1..33333`: every loop times one read, one write, and one copy measurement, and one run is limited
+  to 100,000 measurements. A larger value is rejected during parsing, before Metal work and without result JSON
 - Requires at least 64 MB per buffer, unified memory, and `MTLGPUFamilyApple7` capability. Capability admission is not a
   throughput promise
 - Allocates two `private + tracked` data buffers for the full suite and one `shared + tracked` status buffer. On Apple
@@ -1880,6 +1889,18 @@ raw `configuration.output_file` (`"-"` on stdout, `""` inside nested sweeps), an
 `run_accepted` predicates. Consumers must require `schema_version == 1`, the expected `mode` and `methodology_version`,
 `status == "complete"`, `results_complete == true`, and `run_accepted == true`.
 
+If the work plan is rejected (`resolved_plan.valid == false`, for example `measurement-limit-exceeded`,
+`work-cap-exceeded`, or `memory-budget-exceeded`), a direct run still writes one `status: "failed"` artifact whose
+top-level `reason_code` equals `resolved_plan.reason_code`. It schedules no targets, so `resolved_plan.targets`,
+`resolved_plan.resources`, `resolved_plan.frozen_plan_refs`, `calibration.attempts`, and `aggregates.targets` are `{}`,
+`measurements` is `[]`, `counters.planned_measurements` is `0`, and `loop_records` holds `loop_count` entries with empty
+orders. The requested geometry stays in `configuration`. `memory_budget` reflects how far planning got: a plan rejected
+before budget evaluation (for example `measurement-limit-exceeded`) keeps the unevaluated default (`valid: false`,
+`reason_code: "memory-budget-overflow"`, zero byte fields), a memory-budget rejection carries the failing verdict, and
+a plan rejected after admission (the explicit `--iterations` `work-cap-exceeded` check) keeps the admitted verdict
+(`valid: true`, `reason_code: "within-memory-budget"`). Always read the rejection reason from
+`resolved_plan.reason_code`. `--patterns` instead keeps all seven pattern entries with `status: "unavailable"`.
+
 The bundled `script-examples/` scripts accept compatible producer releases. Before reading CPU bandwidth or CPU latency
 metrics, they check `schema_version == 1`, `mode`, `methodology_version`, non-empty `software.version` (retained as
 provenance only), string `configuration.output_file`, `status == "complete"`, `results_complete == true`,
@@ -2106,11 +2127,12 @@ empty. The authoritative rules are:
 - Measurement status vocabulary is `not-run`, `measured`, `interrupted`, `invalid`, `failed`. Only `measured` has a
   finite positive `value_gb_s`; every other status serializes it as `null` with a stable `reason_code`.
 - `planned_loops` equals requested count. A loop is attempted when its first operation starts and completed only when all
-  three operations are measured. `planned_measurements = planned_loops × 3`; attempted starts at operation warmup;
+  three operations are measured. `planned_measurements = planned_loops × 3` when the schedule is published
+  (`backend.allocation.status` is `success`) and `0` otherwise; attempted starts at operation warmup;
   terminal counts every non-`not-run` slot; completed requires a completed timed command and terminal validation;
   validated counts only measured values.
-- `operation_order_balance_complete` requires all planned measurements to be validated and the completed-loop count to
-  be divisible by three; it is computed independently of top-level `status`. A one- or two-loop run can have valid
+- `operation_order_balance_complete` requires at least one planned measurement, all planned measurements to be
+  validated, and the completed-loop count to be divisible by three; it is computed independently of top-level `status`. A one- or two-loop run can have valid
   values while correctly reporting incomplete order balance. A stop first observed at the final checkpoint can leave
   order balance true even when top-level completeness is false.
 - Each work plan records exact requested/effective bytes, passes, payload multiplier, bytes per pass, exact payload,
@@ -2137,7 +2159,8 @@ empty. The authoritative rules are:
 GPU file checkpoints use bounded completed-loop snapshots (`K=max(1,ceil(count/8))`) with the shared atomic writer: an
 atomic `"progress"` snapshot is written after every `K`-th fully completed loop when `(loop_index + 1) < count` (at most
 eight progress writes; abrupt-loss bound `3K` completed measurements), followed by a single post-release `"terminal"`
-snapshot (and one `"terminal"` snapshot for auditable post-parse pre-run failures). A checkpoint failure sets
+snapshot (and one `"terminal"` snapshot for auditable post-parse pre-run failures, which carries no schedule when the
+run ended without allocated suite resources). A checkpoint failure sets
 `checkpoint_failed: true`, `status: "failed"`, `reason_code: "checkpoint-write-failed"`, `run_accepted: false`, and is
 never retried (leaving `results_complete: true` if all measurements validated before a terminal write failure). Exact
 `--output -` skips intermediate snapshot preparation lazily (`prior_file_writer_attempts: 0`), preserving task- and
@@ -2151,7 +2174,11 @@ loop. Completion of the current task wins; completeness never does.
 
 GPU retains the raw output token in `configuration.output_file` and captures exact `argv`; therefore a stdout payload
 records `"-"` while `--output ./-` remains an ordinary file. Initialized `unsupported` or failed results are serialized
-and retain their non-zero process status. A parser/config failure or backend-factory failure before result initialization
+and retain their non-zero process status. The loop schedule is published only when `backend.allocation.status` is
+`success`: a result for a run that ended earlier (`unsupported`, or `failed` with for example
+`max-buffer-length-exceeded` or `memory-budget-exceeded`) has `measurements: []`, `loop_records: []`,
+`counters.planned_measurements: 0`, and three `unavailable` aggregates, while `counters.planned_loops` keeps the
+requested count. See [API.md](API.md#result-schemas-and-completion). A parser/config failure or backend-factory failure before result initialization
 leaves stdout empty. An observable terminal stdout write or flush failure returns failure without rewriting the already
 computed measurement status.
 
@@ -3324,6 +3351,16 @@ automatically selects the largest `1024/512/256 MiB` candidate whose predicted p
 budget (`min(30% available, available - 1024 MiB)` or `384 MiB` fallback) via `tlb_runtime_policy` rather than accepting
 `--buffer-size`.
 
+### `--count` rejected or `measurement-limit-exceeded`
+
+`--cpu-bandwidth`, `--cpu-latency`, and `--patterns` accept `--count 1..100000`, and `--gpu-bandwidth` accepts
+`1..33333`. A larger value fails during parsing (`Invalid value for <option>: <value> (must be between 1 and <max>)`)
+with empty stdout and no JSON. An in-range count can still exceed the 100,000-measurement limit of one run once it is
+multiplied by the measurements per loop (`active targets * 3` in `--cpu-bandwidth`, `active targets` in `--cpu-latency`,
+`active patterns * 3` in `--patterns`). That work plan is rejected with `reason_code: "measurement-limit-exceeded"`, a
+non-zero exit status, and a `failed` document when JSON output is enabled. Lower `--count`, or reduce the active targets
+with `--buffer-size 0` or `--cache-size 0` where supported.
+
 ### GPU mode reports unsupported
 
 GPU schema 2 requires `MTLCreateSystemDefaultDevice`, `hasUnifiedMemory`, and Apple7-family capability. With a real
@@ -3332,6 +3369,12 @@ GPU schema 2 requires `MTLCreateSystemDefaultDevice`, `hasUnifiedMemory`, and Ap
 is different from a CLI validation or backend-factory error before result initialization, which does not create result
 JSON and leaves stdout empty. Passing the capability check means the kernel contract is admitted; it does not make an
 unvalidated device a performance baseline.
+
+The `unsupported` document carries no measurement schedule: `measurements` and `loop_records` are empty arrays and
+`counters.planned_measurements` is `0`, while `counters.planned_loops` keeps the requested `--count`. The same shape
+applies to any `failed` result that ended without allocated suite resources (`max-buffer-length-exceeded`,
+`memory-budget-exceeded`, or a failed allocation), so read the top-level `status` and `reason_code` together with
+`backend` and `memory_budget` instead of looking for per-measurement rows.
 
 ### GPU result is incomplete or interrupted
 

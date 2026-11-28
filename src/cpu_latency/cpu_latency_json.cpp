@@ -212,7 +212,7 @@ OrderedJson resolved_plan_json(const CpuLatencyWorkPlan& work_plan,
   OrderedJson targets_json = OrderedJson::object();
   OrderedJson resources_json = OrderedJson::object();
   OrderedJson chain_identities_json = OrderedJson::object();
-  for (CpuLatencyTarget target : work_plan.active_targets) {
+  for (CpuLatencyTarget target : work_plan.scheduled_targets()) {
     const size_t t_idx = cpu_latency_target_index(target);
     const CpuLatencyTargetPlan& tplan = work_plan.targets[t_idx];
     const char* tname = cpu_latency_target_to_string(target);
@@ -255,7 +255,7 @@ OrderedJson resolved_plan_json(const CpuLatencyWorkPlan& work_plan,
   }
 
   OrderedJson frozen_refs = OrderedJson::object();
-  for (CpuLatencyTarget target : work_plan.active_targets) {
+  for (CpuLatencyTarget target : work_plan.scheduled_targets()) {
     const size_t t_idx = cpu_latency_target_index(target);
     const auto& ref = result.frozen_plan_refs[t_idx];
     frozen_refs[cpu_latency_target_to_string(target)] =
@@ -298,7 +298,7 @@ OrderedJson memory_budget_json(const CpuLatencyMemoryBudget& budget) {
 OrderedJson calibration_json(const CpuLatencyWorkPlan& work_plan,
                              const CpuLatencyResult& result) {
   OrderedJson attempts_by_target = OrderedJson::object();
-  for (CpuLatencyTarget target : work_plan.active_targets) {
+  for (CpuLatencyTarget target : work_plan.scheduled_targets()) {
     const size_t t_idx = cpu_latency_target_index(target);
     OrderedJson arr = OrderedJson::array();
     for (const auto& att : result.calibration_attempts[t_idx]) {
@@ -458,7 +458,7 @@ OrderedJson aggregates_json(const CpuLatencyConfig& config,
                             const CpuLatencyWorkPlan& work_plan,
                             const CpuLatencyResult& result) {
   OrderedJson targets_json = OrderedJson::object();
-  for (CpuLatencyTarget target : work_plan.active_targets) {
+  for (CpuLatencyTarget target : work_plan.scheduled_targets()) {
     const size_t t_idx = cpu_latency_target_index(target);
     const auto& agg = result.aggregates[t_idx];
     const bool available = !agg.accepted_measurement_ids.empty();
@@ -530,12 +530,14 @@ OrderedJson interpretation_json(const CpuLatencyConfig& config) {
 OrderedJson seeds_json(const CpuLatencyConfig& config,
                        const CpuLatencyWorkPlan& work_plan) {
   OrderedJson domain_seeds = OrderedJson::object();
-  for (CpuLatencyTarget target : work_plan.active_targets) {
+  for (CpuLatencyTarget target : work_plan.scheduled_targets()) {
     const size_t t_idx = cpu_latency_target_index(target);
     domain_seeds[cpu_latency_target_to_string(target)] =
         decimal_string(work_plan.targets[t_idx].chain_seed);
   }
-  if (work_plan.compare_locality) {
+  // A rejected plan schedules no comparison rounds, so it publishes no
+  // locality seeds regardless of how far planning got before the rejection.
+  if (work_plan.valid && work_plan.compare_locality) {
     if (work_plan.locality_16k_plan.has_value()) {
       domain_seeds["locality_16k"] =
           decimal_string(work_plan.locality_16k_plan->chain_seed);
@@ -674,7 +676,7 @@ std::vector<std::string> collect_cpu_latency_quality_warning_tokens(
   }
   if (config.non_cacheable) {
     bool madvise_missed = false;
-    for (CpuLatencyTarget target : work_plan.active_targets) {
+    for (CpuLatencyTarget target : work_plan.scheduled_targets()) {
       const auto& tbuf = resources.targets[cpu_latency_target_index(target)];
       if (tbuf.active && !tbuf.buffer.madvise_applied) {
         madvise_missed = true;
@@ -699,7 +701,7 @@ std::vector<std::string> collect_cpu_latency_quality_warning_tokens(
       }
     }
   }
-  for (CpuLatencyTarget target : work_plan.active_targets) {
+  for (CpuLatencyTarget target : work_plan.scheduled_targets()) {
     const auto& agg = result.aggregates[cpu_latency_target_index(target)];
     if (agg.cv_warning) {
       append_unique_warning(

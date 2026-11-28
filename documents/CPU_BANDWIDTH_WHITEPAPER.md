@@ -57,7 +57,7 @@ The standalone primary mode is `-B` / `--cpu-bandwidth`, mutually exclusive with
 -k, --cache-size <KB>         Custom cache buffer size in KB (16-1048576, 0 to omit caches)
 -t, --threads <n>             Requested worker thread count (default: logical cores for main, 1 for cache)
 -i, --iterations <n>          Fixed pass count per operation (1-1000000000; default: auto-calibrate)
--r, --count <n>               Number of benchmark loops (default: 3)
+-r, --count <n>               Number of benchmark loops (1-100000; default: 3)
     --seed <uint64>           Explicit 64-bit base seed (0 allowed)
 -u, --non-cacheable           Best-effort madvise(MADV_RANDOM) allocation hint
 -o, --output <target>         Write schema-1 JSON to file, or '-' for stdout JSON
@@ -74,7 +74,7 @@ The standalone primary mode is `-B` / `--cpu-bandwidth`, mutually exclusive with
    - `--cache-size`: `0` or `16 .. 1048576` KiB (`16 KiB .. 1 GiB`).
    - `--threads`: `1 .. 4294967295` (`UINT32_MAX`).
    - `--iterations`: `1 .. 1000000000` (`10^9`).
-   - `--count`: `1 .. 2^53 - 1`, default `3`.
+   - `--count`: `1 .. 100000` (`kCpuBandwidthMaxMeasurements`; every loop owns at least one measurement), default `3`.
    - `--seed`: `0 .. 18446744073709551615` (`UINT64_MAX`); omitted generates one nonzero 64-bit seed per command.
    - `--sweep-max-runs`: `1 .. 2^53 - 1`, default `256`.
 3. **Target activation and selective omission**:
@@ -146,8 +146,8 @@ Every interior cut `boundaries[rank]` (`rank > 0` when `aligned_lo <= aligned_hi
 |---|---|---|
 | `kCpuBandwidthMaxPasses` | `1,000,000,000` (`10^9`) | CLI `--iterations`, `build_cpu_bandwidth_operation_plan`, verifier |
 | `kCpuBandwidthMaxExactPayloadBytes` | `68,719,476,736` (`64 GiB`) per operation task | `build_cpu_bandwidth_operation_plan`, calibration cap, verifier |
-| `kCpuBandwidthMaxMeasurements` | `100,000` (`loop_count * active_targets.size() * 3`) | `build_cpu_bandwidth_work_plan`, verifier |
-| `LLM_JSON_MAX_SAFE_INTEGER` | `9,007,199,254,740,991` (`2^53 - 1`) | Numeric CLI options, sweep counts |
+| `kCpuBandwidthMaxMeasurements` | `100,000` (`loop_count * active_targets.size() * 3`) | CLI `--count` upper bound, `build_cpu_bandwidth_work_plan`, verifier |
+| `LLM_JSON_MAX_SAFE_INTEGER` | `9,007,199,254,740,991` (`2^53 - 1`) | CLI `--buffer-size`, `buffer-size` sweep values, `--sweep-max-runs` |
 | Verifier `operation_plans` cap | `4,096` entries | `verify_cpu_bandwidth_result.py` |
 | `kCpuBandwidthCvWarningPct` | `5.0%` (`CV > 5.0` with `n >= 3`) | `aggregates` quality warning |
 
@@ -462,6 +462,7 @@ seeds, counters, checkpoint_lifecycle, loop_records, environment,
 quality_warnings
 ```
 
+- **Rejected work plan (`!work_plan.valid`)**: When `build_cpu_bandwidth_work_plan` rejects the request (for example `measurement-limit-exceeded`, `work-cap-exceeded`, or `memory-budget-exceeded`), a direct run writes one terminal `status: "failed"` document whose top-level `reason_code` equals `resolved_plan.reason_code`. The plan keeps its target geometry internally but schedules no targets (`scheduled_targets()` is empty): `resolved_plan.targets`, `resolved_plan.resources`, `resolved_plan.frozen_plan_refs`, `calibration.attempts`, and `aggregates.targets` are `{}`, `resolved_plan.operation_plans` and `measurements` are `[]`, `counters.planned_measurements` is `0`, `seeds.buffer_domain_seeds` carries only `pre_copy_sentinel_uint64_decimal`, and `loop_records` keeps `loop_count` entries with empty `planned_order`, `realized_order`, and `measurement_indexes`. `resolved_plan.plan_identity` is `cpu-bandwidth-work-plan-v1|invalid` when the rejection precedes identity construction (for example `measurement-limit-exceeded`) and the resolved identity for later rejections (for example `memory-budget-exceeded`). The failure document therefore grows with `loop_count` only, and `--count` is bounded by the parser.
 - **Integer encoding**: Bounded small counts (`loop_count`, `passes`, `plan_ref`, `measurement_id`, `effective_workers`, `timebase_numer`, `timebase_denom`) are JSON integers `<= 2^53 - 1`; byte counts, 64-bit seeds, checksum states, Mach ticks, `planned_passes`, `completed_passes`, and payload totals are canonical unsigned decimal strings (`0` or `[1-9][0-9]*`).
 - **`build_manifest` v1**: Captures `git_commit`, `git_dirty`, `compiler`, `compile_flags`, `link_flags`, `target_arch`, `sdk`, `min_os`, and once-per-command `binary_sha256` (`status` `"available"`, `"partial"`, or `"unavailable"`).
 - **Schema-1 Sweep Envelope**: `--sweep` emits `configuration.mode == "sweep"`, `configuration.base_mode == "cpu_bandwidth"`, `configuration.sweep_schema_version == 1`, `configuration.sweep_parameters` (`buffer-size`, `cache-size`, `threads`), `planned_runs`, `attempted_runs`, `completed_runs`, `status`, `status_reason`, `conclusions_valid`, `execution_time_sec`, `timestamp`, `version`, and `runs[]` (each embedding a full schema-1 artifact with `configuration.output_file == ""` or `null` if aborted during preparation). The first incomplete nested run stops further sweep runs.

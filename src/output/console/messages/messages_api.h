@@ -130,7 +130,6 @@ std::string error_gpu_iterations_exceed_limit(size_t requested,
 std::string error_gpu_run_failed(const std::string& reason_code);
 const std::string& gpu_reason_positive_integer();
 const std::string& gpu_reason_nonnegative_unsigned_long();
-const std::string& gpu_reason_loop_count_out_of_range();
 const std::string& error_llm_memory_must_be_used_alone();
 std::string error_llm_memory_missing_required_option(
     const std::string& option);

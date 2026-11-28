@@ -642,6 +642,18 @@ TEST(ExecutableCliIntegrationTest, InvalidCommandsFailBeforeOutputAcrossModesInt
       {{"--gpu-bandwidth", "--buffer-size", "63", "--output", "-"},
        Messages::error_gpu_buffer_size_below_minimum(63, Constants::GPU_MIN_BUFFER_SIZE_MB),
        true},
+      {{"--cpu-bandwidth", "--count", "100001", "--output", "-"},
+       Messages::error_invalid_value("--count", "100001", Messages::reason_positive_int_range(100000)),
+       true},
+      {{"--cpu-latency", "-r", "100001", "--output", "-"},
+       Messages::error_invalid_value("--count", "100001", Messages::reason_positive_int_range(100000)),
+       true},
+      {{"--patterns", "--count", "100001", "--output", "-"},
+       Messages::error_invalid_value("--count", "100001", Messages::reason_positive_int_range(100000)),
+       true},
+      {{"--gpu-bandwidth", "-r", "33334", "--output", "-"},
+       Messages::error_invalid_value("-r", "33334", Messages::reason_positive_int_range(33333)),
+       true},
       {{"--patterns", "--output", "-", "--not-a-real-option"},
        Messages::error_option_not_allowed_in_mode(
            "--not-a-real-option",
@@ -1085,12 +1097,14 @@ TEST(ExecutableCliIntegrationTest, GpuBandwidthFileAndStdoutSchemaV2Integration)
       EXPECT_EQ(json["configuration"]["work_policy"], "automatic-calibration");
     }
     EXPECT_EQ(json["counters"]["planned_loops"], loop_count);
-    EXPECT_EQ(json["counters"]["planned_measurements"], measurement_count);
-    ASSERT_EQ(json["measurements"].size(), measurement_count);
 
     const std::string status = json["status"].get<std::string>();
     if (status == "complete") {
       EXPECT_EQ(result.exit_code, EXIT_SUCCESS) << result.output;
+      EXPECT_EQ(json["backend"]["allocation"]["status"], "success");
+      EXPECT_EQ(json["counters"]["planned_measurements"], measurement_count);
+      ASSERT_EQ(json["measurements"].size(), measurement_count);
+      ASSERT_EQ(json["loop_records"].size(), loop_count);
       EXPECT_TRUE(json["results_complete"].get<bool>());
       EXPECT_TRUE(json["run_accepted"].get<bool>());
       EXPECT_EQ(json["counters"]["completed_loops"], loop_count);
@@ -1130,6 +1144,12 @@ TEST(ExecutableCliIntegrationTest, GpuBandwidthFileAndStdoutSchemaV2Integration)
       ASSERT_FALSE(json["reason_code"].get<std::string>().empty());
       EXPECT_EQ(json["backend"]["initialization_status"], "unsupported");
       EXPECT_EQ(json["backend"]["reason_code"], json["reason_code"]);
+      // No resource allocation was attempted, so the document carries no schedule.
+      EXPECT_EQ(json["backend"]["allocation"]["status"], "failed");
+      EXPECT_EQ(json["backend"]["allocation"]["reason_code"], "allocation-not-attempted");
+      EXPECT_EQ(json["counters"]["planned_measurements"], 0u);
+      EXPECT_EQ(json["measurements"], nlohmann::json::array());
+      EXPECT_EQ(json["loop_records"], nlohmann::json::array());
     } else {
       FAIL() << "GPU integration returned unexpected status: " << status << '\n' << result.stderr_output;
     }

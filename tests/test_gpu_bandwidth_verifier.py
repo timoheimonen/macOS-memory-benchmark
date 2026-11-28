@@ -351,6 +351,30 @@ def _make_unstarted_validation():
     return out
 
 
+def _attach_unstarted_schedule(doc):
+    """Give doc the fixture's 3-loop schedule as never-attempted slots bound to doc's plans and backend."""
+    template = load_fixture()
+    doc["measurements"] = template["measurements"]
+    doc["loop_records"] = template["loop_records"]
+    for m in doc["measurements"]:
+        plan = doc["work_plans"][verifier.OPERATIONS.index(m["operation"])]
+        m["status"] = "not-run"
+        m["reason_code"] = "not-run"
+        m["value_gb_s"] = None
+        m["work_plan"] = copy.deepcopy(plan)
+        m["work_policy"] = "automatic-frozen-work" if plan["valid"] else "not-resolved"
+        m["duration_quality"] = "not-run"
+        m["warmup"] = _make_unstarted_phase()
+        m["precondition"] = _make_unstarted_phase()
+        m["timed"] = _make_unstarted_timed()
+        m["validation"] = _make_unstarted_validation()
+        for rk in ("buffer_a", "buffer_b", "status_buffer"):
+            m["resources"][rk] = copy.deepcopy(doc["backend"]["allocation"][rk])
+        m["kernel_revision"] = doc["backend"]["compilation"]["kernel_revision"]
+        m["kernel_source_sha256"] = doc["backend"]["compilation"]["kernel_source_sha256"]
+    _rebuild_aggregates_counters_and_warnings(doc)
+
+
 def make_truncated(mode):
     """Derive a valid partial/interrupted/failed/checkpoint-failed/unsupported Schema-2 doc."""
     doc = load_fixture()
@@ -497,23 +521,9 @@ def make_truncated(mode):
             wp["plan_identity"] = ""
         for op in verifier.OPERATIONS:
             doc["excluded_calibration_attempts"][op] = []
-        for m in doc["measurements"]:
-            m["status"] = "not-run"
-            m["reason_code"] = "not-run"
-            m["value_gb_s"] = None
-            m["work_policy"] = "not-resolved"
-            m["duration_quality"] = "not-run"
-            m["work_plan"]["valid"] = False
-            m["work_plan"]["reason_code"] = "not-resolved"
-            m["work_plan"]["plan_identity"] = ""
-            m["warmup"] = _make_unstarted_phase()
-            m["precondition"] = _make_unstarted_phase()
-            m["timed"] = _make_unstarted_timed()
-            m["validation"] = _make_unstarted_validation()
-            for rk in ("buffer_a", "buffer_b", "status_buffer"):
-                m["resources"][rk] = copy.deepcopy(doc["backend"]["allocation"][rk])
-            m["kernel_revision"] = ""
-            m["kernel_source_sha256"] = ""
+        # A run that ends before a successful resource allocation publishes no schedule.
+        doc["measurements"] = []
+        doc["loop_records"] = []
         doc["checkpoint_lifecycle"].update(
             current_request="terminal",
             prior_file_writer_attempts=0,
@@ -773,19 +783,31 @@ class GpuBandwidthVerifierTests(unittest.TestCase):
                     require_gpu_timing=True,
                 )
 
-        # Planned measurement count overflow pre-run failure
-        overflow = make_truncated("unsupported")
-        overflow["status"] = "failed"
-        overflow["reason_code"] = "planned-measurement-count-overflow"
-        overflow["backend"]["initialization_status"] = "not-run"
-        overflow["backend"]["reason_code"] = "not-run"
-        overflow["measurements"] = []
-        overflow["loop_records"] = []
-        overflow["counters"].update(planned_measurements=0, planned_loops=3)
-        overflow["aggregates"]["read"]["status"] = "unavailable"
-        overflow["aggregates"]["write"]["status"] = "unavailable"
-        overflow["aggregates"]["copy"]["status"] = "unavailable"
-        self.assertFalse(verifier.verify(overflow)["run_accepted"])
+        # Failure before backend initialization (runner exception while capturing provenance): the backend keeps
+        # its default failed / backend-not-initialized state, the build manifest is unavailable, and no schedule
+        # is published.
+        pre_init = make_truncated("unsupported")
+        pre_init["status"] = "failed"
+        pre_init["reason_code"] = "runner-exception"
+        pre_init["backend"]["initialization_status"] = "failed"
+        pre_init["backend"]["reason_code"] = "backend-not-initialized"
+        pre_init["build_manifest"] = {
+            "manifest_version": 1,
+            "status": "unavailable",
+            "reason_code": "build-provenance-not-provided",
+            "binary_sha256": None,
+            "git_commit": None,
+            "git_dirty": None,
+            "compiler": None,
+            "compile_flags": None,
+            "link_flags": None,
+            "target_arch": None,
+            "sdk": None,
+            "min_os": None,
+        }
+        pre_init_verdict = verifier.verify(pre_init)
+        self.assertTrue(pre_init_verdict["artifact_consistent"])
+        self.assertFalse(pre_init_verdict["run_accepted"])
 
     def test_max_work_budget_and_sweep_rejection(self):
         doc = load_fixture()
@@ -947,11 +969,25 @@ class GpuBandwidthVerifierTests(unittest.TestCase):
         max_buf_fail["backend"]["initialization_status"] = "success"
         max_buf_fail["backend"]["reason_code"] = "success"
         max_buf_fail["backend"]["compilation"] = copy.deepcopy(base["backend"]["compilation"])
-        for m in max_buf_fail["measurements"]:
-            m["kernel_revision"] = max_buf_fail["backend"]["compilation"]["kernel_revision"]
-            m["kernel_source_sha256"] = max_buf_fail["backend"]["compilation"]["kernel_source_sha256"]
-        _rebuild_aggregates_counters_and_warnings(max_buf_fail)
-        self.assertFalse(verifier.verify(max_buf_fail)["run_accepted"])
+        max_buf_verdict = verifier.verify(max_buf_fail)
+        self.assertTrue(max_buf_verdict["artifact_consistent"])
+        self.assertFalse(max_buf_verdict["run_accepted"])
+
+        # 1c. Memory budget rejected before allocation (allocation-not-attempted): two 64 MB buffers plus the
+        # auxiliary buffer exceed the budget derived from 128 MB of available memory
+        budget_fail = copy.deepcopy(max_buf_fail)
+        budget_fail["reason_code"] = "memory-budget-exceeded"
+        budget_fail["backend"]["device"]["available_memory_bytes"] = "134217728"
+        budget_fail["memory_budget"] = copy.deepcopy(base["memory_budget"])
+        budget_fail["memory_budget"].update(
+            valid=False,
+            reason_code="memory-budget-exceeded",
+            available_memory_bytes="134217728",
+            memory_budget_bytes="107374182",
+        )
+        budget_verdict = verifier.verify(budget_fail)
+        self.assertTrue(budget_verdict["artifact_consistent"])
+        self.assertFalse(budget_verdict["run_accepted"])
 
         # 1. Pre-calibration allocation failure
         alloc_fail = make_truncated("unsupported")
@@ -964,13 +1000,9 @@ class GpuBandwidthVerifierTests(unittest.TestCase):
         alloc_fail["backend"]["allocation"]["buffer_b"] = _make_empty_resource()
         alloc_fail["backend"]["allocation"]["status_buffer"] = _make_empty_resource()
         alloc_fail["memory_budget"] = copy.deepcopy(base["memory_budget"])
-        for m in alloc_fail["measurements"]:
-            for rk in ("buffer_a", "buffer_b", "status_buffer"):
-                m["resources"][rk] = _make_empty_resource()
-            m["kernel_revision"] = alloc_fail["backend"]["compilation"]["kernel_revision"]
-            m["kernel_source_sha256"] = alloc_fail["backend"]["compilation"]["kernel_source_sha256"]
-        _rebuild_aggregates_counters_and_warnings(alloc_fail)
-        self.assertFalse(verifier.verify(alloc_fail)["run_accepted"])
+        alloc_fail_verdict = verifier.verify(alloc_fail)
+        self.assertTrue(alloc_fail_verdict["artifact_consistent"])
+        self.assertFalse(alloc_fail_verdict["run_accepted"])
 
         # 2. Interrupted mid-calibration after read calibration finished
         cal_int = copy.deepcopy(alloc_fail)
@@ -982,14 +1014,11 @@ class GpuBandwidthVerifierTests(unittest.TestCase):
         cal_int["excluded_calibration_attempts"]["read"] = copy.deepcopy(
             base["excluded_calibration_attempts"]["read"]
         )
+        # The allocation succeeded, so this run carries its complete schedule.
+        _attach_unstarted_schedule(cal_int)
         for m in cal_int["measurements"]:
             m["status"] = "interrupted"
             m["reason_code"] = "interruption-before-task"
-            for rk in ("buffer_a", "buffer_b", "status_buffer"):
-                m["resources"][rk] = copy.deepcopy(base["backend"]["allocation"][rk])
-            if m["operation"] == "read":
-                m["work_plan"] = copy.deepcopy(cal_int["work_plans"][0])
-                m["work_policy"] = "automatic-frozen-work"
         _rebuild_aggregates_counters_and_warnings(cal_int)
         self.assertFalse(verifier.verify(cal_int)["run_accepted"])
 
@@ -1016,6 +1045,53 @@ class GpuBandwidthVerifierTests(unittest.TestCase):
             m["reason_code"] = "not-run-after-runtime-failure"
         _rebuild_aggregates_counters_and_warnings(cal_fail)
         self.assertFalse(verifier.verify(cal_fail)["run_accepted"])
+
+        # 3b. The schedule exists if and only if backend.allocation.status is success
+        for label, src in (
+            ("unsupported", make_truncated("unsupported")),
+            ("max-buffer-length-exceeded", max_buf_fail),
+            ("memory-budget-exceeded", budget_fail),
+            ("allocation-failed", alloc_fail),
+        ):
+            with self.subTest(rows_without_allocation=label):
+                forged = copy.deepcopy(src)
+                _attach_unstarted_schedule(forged)
+                self.assert_reason(forged, "measurement-count-mismatch")
+
+        donor = make_truncated("unsupported")
+        _attach_unstarted_schedule(donor)
+        loops_only = make_truncated("unsupported")
+        loops_only["loop_records"] = donor["loop_records"]
+        self.assert_reason(loops_only, "loop-record-count-mismatch")
+
+        stale_counter = make_truncated("unsupported")
+        stale_counter["counters"]["planned_measurements"] = 9
+        self.assert_reason(stale_counter, "counter-mismatch")
+
+        # The requested count stays in planned_loops at the --count bound while no schedule is published
+        capped = make_truncated("unsupported")
+        capped["configuration"]["loop_count"] = 33333
+        capped_argv = capped["configuration"]["argv"]
+        capped_argv[capped_argv.index("-r") + 1] = "33333"
+        capped["checkpoint_lifecycle"]["snapshot_interval_loops"] = 4167
+        _rebuild_aggregates_counters_and_warnings(capped)
+        self.assertEqual(capped["counters"]["planned_loops"], 33333)
+        self.assertEqual(capped["counters"]["planned_measurements"], 0)
+        capped_verdict = verifier.verify(capped)
+        self.assertTrue(capped_verdict["artifact_consistent"])
+        self.assertFalse(capped_verdict["run_accepted"])
+        capped["counters"]["planned_loops"] = 0
+        self.assert_reason(capped, "counter-mismatch")
+
+        no_rows = copy.deepcopy(cal_fail)
+        no_rows["measurements"] = []
+        no_rows["loop_records"] = []
+        _rebuild_aggregates_counters_and_warnings(no_rows)
+        self.assert_reason(no_rows, "measurement-count-mismatch")
+
+        no_loops = copy.deepcopy(cal_fail)
+        no_loops["loop_records"] = []
+        self.assert_reason(no_loops, "loop-record-count-mismatch")
 
         # 4. Valid auto-calibration with correction-trial-1 after below-target-window
         with_corr = copy.deepcopy(base)
@@ -1086,7 +1162,13 @@ class GpuBandwidthVerifierTests(unittest.TestCase):
         hunt1["backend"]["allocation"]["status"] = "failed"
         hunt1["backend"]["allocation"]["reason_code"] = "forged"
         _propagate_shared_storage(hunt1)
-        self.assert_reason(hunt1, "allocation-invalid", require_gpu_timing=True)
+        self.assert_reason(hunt1, "measurement-count-mismatch", require_gpu_timing=True)
+        # The same forgery with its schedule removed still cannot carry calibration evidence
+        hunt1_stripped = copy.deepcopy(hunt1)
+        hunt1_stripped["measurements"] = []
+        hunt1_stripped["loop_records"] = []
+        _rebuild_aggregates_counters_and_warnings(hunt1_stripped)
+        self.assert_reason(hunt1_stripped, "allocation-invalid", require_gpu_timing=True)
 
         # Allocation memory_budget_bytes desync from memory_budget
         alloc_desync = load_fixture()

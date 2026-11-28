@@ -105,7 +105,11 @@ uint64_t allocate_copy_sentinel(CpuBandwidthResult& result,
 void populate_loop_schedule(const CpuBandwidthConfig& config,
                             const CpuBandwidthWorkPlan& work_plan,
                             CpuBandwidthResult& result) {
-  const size_t num_targets = work_plan.active_targets.size();
+  // A rejected plan schedules no targets, so its failure result carries loop
+  // records only and never grows with targets * operations * loop_count.
+  const std::vector<CpuBandwidthTarget>& scheduled =
+      work_plan.scheduled_targets();
+  const size_t num_targets = scheduled.size();
   const size_t per_loop = num_targets * kCpuBandwidthOperationCount;
   result.counters.planned_loops = config.loop_count;
   result.counters.planned_measurements = config.loop_count * per_loop;
@@ -121,7 +125,7 @@ void populate_loop_schedule(const CpuBandwidthConfig& config,
         build_cyclic_order(kCpuBandwidthOperationCount, loop_idx);
 
     for (size_t t_pos = 0; t_pos < num_targets; ++t_pos) {
-      const CpuBandwidthTarget target = work_plan.active_targets[t_order[t_pos]];
+      const CpuBandwidthTarget target = scheduled[t_order[t_pos]];
       for (size_t o_pos = 0; o_pos < kCpuBandwidthOperationCount; ++o_pos) {
         const CpuBandwidthOperation op = kOperations[o_order[o_pos]];
         loop_rec.planned_order.push_back({target, op});
@@ -201,7 +205,7 @@ void finalize_remaining_rows(CpuBandwidthResult& result,
 void recompute_aggregates_and_completion(const CpuBandwidthConfig& config,
                                          const CpuBandwidthWorkPlan& work_plan,
                                          CpuBandwidthResult& result) {
-  for (CpuBandwidthTarget target : work_plan.active_targets) {
+  for (CpuBandwidthTarget target : work_plan.scheduled_targets()) {
     const size_t t_idx = cpu_bandwidth_target_index(target);
     for (size_t op_i = 0; op_i < kCpuBandwidthOperationCount; ++op_i) {
       const auto op = static_cast<CpuBandwidthOperation>(op_i);
@@ -260,7 +264,7 @@ void recompute_aggregates_and_completion(const CpuBandwidthConfig& config,
       result.counters.planned_measurements > 0 &&
       result.counters.measured_measurements ==
           result.counters.planned_measurements;
-  const size_t num_targets = work_plan.active_targets.size();
+  const size_t num_targets = work_plan.scheduled_targets().size();
   result.operation_order_balance_complete =
       result.results_complete &&
       (config.loop_count % kCpuBandwidthOperationCount == 0);

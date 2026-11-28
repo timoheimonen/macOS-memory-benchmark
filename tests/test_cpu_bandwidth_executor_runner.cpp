@@ -480,6 +480,27 @@ TEST_F(CpuBandwidthExecutorRunnerTest,
     EXPECT_EQ(runner_fail.status, CpuBandwidthRunStatus::Failed);
     EXPECT_EQ(runner_fail.reason_code, "memory-budget-exceeded");
 
+    // A plan rejected after its geometry is resolved still schedules nothing
+    // when it reaches the suite entry point.
+    auto rejected_cfg = cfg;
+    rejected_cfg.buffer_size_mb = 999999999ULL;
+    rejected_cfg.loop_count = 1;
+    const auto rejected_plan =
+        build_cpu_bandwidth_work_plan(rejected_cfg, make_sys_info());
+    ASSERT_FALSE(rejected_plan.valid);
+    ASSERT_EQ(rejected_plan.reason_code, "memory-budget-exceeded");
+    ASSERT_FALSE(rejected_plan.active_targets.empty());
+    CpuBandwidthResourceSet no_resources;
+    CpuBandwidthResult rejected_res;
+    EXPECT_EQ(run_cpu_bandwidth_suite(rejected_cfg, rejected_plan, no_resources,
+                                      rejected_res, {}),
+              EXIT_FAILURE);
+    EXPECT_EQ(rejected_res.reason_code, "memory-budget-exceeded");
+    EXPECT_TRUE(rejected_res.measurements.empty());
+    EXPECT_EQ(rejected_res.counters.planned_measurements, 0u);
+    ASSERT_EQ(rejected_res.loops.size(), 1u);
+    EXPECT_TRUE(rejected_res.loops.front().planned_order.empty());
+
     TimerSystemCalls bad_timer;
     bad_timer.timebase_info = bw_fail_timebase_info;
     set_timer_system_calls_for_testing(bad_timer);

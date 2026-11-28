@@ -657,7 +657,7 @@ class Tier3GpuBandwidthNegativeAndPreflightTests(E2EAcceptanceTestCase):
                 ["-G", "-i", "0"],
                 ["-G", "-b", "64", "-i", "513"],
                 ["-G", "-r", "0"],
-                ["-G", "-r", "2147483648"],
+                ["-G", "-r", "33334"],
                 ["-G", "--seed", "-1"],
                 ["-G", "-b", "64", "--seed", "abc"],
             ]
@@ -691,24 +691,40 @@ class Tier3GpuBandwidthNegativeAndPreflightTests(E2EAcceptanceTestCase):
             )
             self.assert_run_rejected(proc_dir_target, "output path is directory")
 
-            # Preflight max-buffer-length / memory-budget failure writes consistent failed JSON
-            oversized_out = cwd / "oversized.json"
-            proc_big = self.run_binary(
-                ["-G", "-b", "1048576", "-r", "1", "-o", str(oversized_out)],
-                cwd=cwd,
-            )
-            self.assert_run_rejected(proc_big, "oversized buffer preflight failure")
-            big_doc = self.assert_atomic_json_file(oversized_out)
-            self.assertEqual(big_doc["status"], "failed")
-            self.assertIn(big_doc["reason_code"], ("max-buffer-length-exceeded", "memory-budget-exceeded"))
-            self.assertIs(big_doc["run_accepted"], False)
-            self.verify_gpu_json(
-                oversized_out,
-                expected_exit=1,
-                expected_consistent=True,
-                expected_accepted=False,
-                require_gpu_timing=False,
-            )
+            # Preflight max-buffer-length / memory-budget failure writes consistent failed JSON. The run ends
+            # before resource allocation, so it publishes no schedule and its size does not follow --count.
+            preflight_sizes = {}
+            for loop_count in (1, 33333):
+                with self.subTest(preflight_failure_loop_count=loop_count):
+                    oversized_out = cwd / f"oversized_{loop_count}.json"
+                    proc_big = self.run_binary(
+                        ["-G", "-b", "1048576", "-r", str(loop_count), "-o", str(oversized_out)],
+                        cwd=cwd,
+                    )
+                    self.assert_run_rejected(proc_big, "oversized buffer preflight failure")
+                    big_doc = self.assert_atomic_json_file(oversized_out)
+                    self.assertEqual(big_doc["status"], "failed")
+                    self.assertIn(
+                        big_doc["reason_code"], ("max-buffer-length-exceeded", "memory-budget-exceeded")
+                    )
+                    self.assertIs(big_doc["run_accepted"], False)
+                    self.assertEqual(big_doc["backend"]["allocation"]["status"], "failed")
+                    self.assertEqual(big_doc["backend"]["allocation"]["reason_code"], "allocation-not-attempted")
+                    self.assertEqual(big_doc["measurements"], [])
+                    self.assertEqual(big_doc["loop_records"], [])
+                    self.assertEqual(big_doc["counters"]["planned_loops"], loop_count)
+                    self.assertEqual(big_doc["counters"]["planned_measurements"], 0)
+                    for operation in ("read", "write", "copy"):
+                        self.assertEqual(big_doc["aggregates"][operation]["status"], "unavailable")
+                    self.verify_gpu_json(
+                        oversized_out,
+                        expected_exit=1,
+                        expected_consistent=True,
+                        expected_accepted=False,
+                        require_gpu_timing=False,
+                    )
+                    preflight_sizes[loop_count] = oversized_out.stat().st_size
+            self.assertLess(abs(preflight_sizes[33333] - preflight_sizes[1]), 1024)
 
 
 class Tier4GpuBandwidthFaultToleranceAndTamperTests(E2EAcceptanceTestCase):

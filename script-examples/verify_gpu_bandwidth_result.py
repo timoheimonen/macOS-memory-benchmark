@@ -1810,11 +1810,21 @@ def verify(
     if len(measurements) > 100_000:
         raise Rejected("unsupported-measurement-limit", True)
 
-    is_overflow = doc["reason_code"] == "planned-measurement-count-overflow"
+    # The producer publishes the loop schedule only for a run whose resource
+    # allocation succeeded. A run that ended earlier (for example an
+    # unsupported or failed backend, a buffer above the device limit, a
+    # rejected memory budget, a failed allocation,
+    # planned-measurement-count-overflow, or a runner exception before
+    # allocation) carries no loop records and no measurement rows.
+    schedule_materialized = backend_info["alloc_status"] == "success"
     planned_loops = cfg["loop_count"]
-    expected_planned_measurements = 0 if is_overflow else planned_loops * 3
+    expected_planned_measurements = planned_loops * 3 if schedule_materialized else 0
     equal(len(measurements), expected_planned_measurements, "measurement-count-mismatch")
-    equal(len(loop_records), 0 if is_overflow else planned_loops, "loop-record-count-mismatch")
+    equal(
+        len(loop_records),
+        planned_loops if schedule_materialized else 0,
+        "loop-record-count-mismatch",
+    )
 
     seen_non_measured = False
     attempted_count = 0

@@ -67,7 +67,11 @@ size_t register_target_plan(CpuLatencyResult& result,
 void populate_loop_schedule(const CpuLatencyConfig& config,
                             const CpuLatencyWorkPlan& work_plan,
                             CpuLatencyResult& result) {
-  const size_t num_targets = work_plan.active_targets.size();
+  // A rejected plan schedules no targets, so its failure result carries loop
+  // records only and never grows with targets * loop_count.
+  const std::vector<CpuLatencyTarget>& scheduled =
+      work_plan.scheduled_targets();
+  const size_t num_targets = scheduled.size();
   result.counters.planned_loops = config.loop_count;
   result.counters.planned_measurements = config.loop_count * num_targets;
   result.loops.reserve(config.loop_count);
@@ -82,7 +86,7 @@ void populate_loop_schedule(const CpuLatencyConfig& config,
         build_cyclic_order(num_targets, loop_idx);
 
     for (size_t t_pos = 0; t_pos < num_targets; ++t_pos) {
-      const CpuLatencyTarget target = work_plan.active_targets[t_order[t_pos]];
+      const CpuLatencyTarget target = scheduled[t_order[t_pos]];
       loop_rec.planned_order.push_back(target);
 
       CpuLatencyMeasurementRow row;
@@ -146,7 +150,7 @@ void finalize_remaining_rows(CpuLatencyResult& result,
 void recompute_aggregates_and_completion(const CpuLatencyConfig& config,
                                          const CpuLatencyWorkPlan& work_plan,
                                          CpuLatencyResult& result) {
-  for (CpuLatencyTarget target : work_plan.active_targets) {
+  for (CpuLatencyTarget target : work_plan.scheduled_targets()) {
     const size_t t_idx = cpu_latency_target_index(target);
     CpuLatencyTargetAggregate& agg = result.aggregates[t_idx];
     agg = CpuLatencyTargetAggregate{};
@@ -252,7 +256,7 @@ void recompute_aggregates_and_completion(const CpuLatencyConfig& config,
       result.counters.measured_measurements ==
           result.counters.planned_measurements;
 
-  const size_t num_targets = work_plan.active_targets.size();
+  const size_t num_targets = work_plan.scheduled_targets().size();
   result.target_order_balance_complete =
       result.results_complete && num_targets > 0 &&
       (config.loop_count % num_targets == 0);

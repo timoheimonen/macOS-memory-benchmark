@@ -222,7 +222,15 @@ const char* cpu_latency_run_status_to_string(
 std::string classify_cpu_latency_duration_quality(
     double elapsed_seconds, bool timing_valid) noexcept;
 
-/** Initialize empty failed/interrupted result for setup failure serialization. */
+/**
+ * Initialize a failed or interrupted result for setup failure serialization.
+ *
+ * A rejected plan (`!work_plan.valid`) schedules no targets, so the result
+ * holds `config.loop_count` empty loop records and no measurement rows. A valid
+ * plan keeps every scheduled row and marks it terminal. `config.loop_count` is
+ * expected to be the parser-validated value: one loop record is allocated per
+ * loop.
+ */
 void initialize_cpu_latency_setup_failure_result(
     const CpuLatencyConfig& config,
     const CpuLatencyWorkPlan& work_plan,

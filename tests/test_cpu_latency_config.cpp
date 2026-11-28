@@ -31,6 +31,7 @@
 #include "cpu_latency/cpu_latency_output.h"
 #include "cpu_latency/cpu_latency_runner.h"
 #include "cpu_latency/cpu_latency_work_plan.h"
+#include "output/console/messages/messages_api.h"
 
 namespace {
 
@@ -231,6 +232,34 @@ TEST_F(CpuLatencyConfigTest, RejectsInvalidSyntaxCrossModeBoundsAndLocality) {
   }
 }
 
+TEST_F(CpuLatencyConfigTest, CountIsBoundedByMeasurementLimit) {
+  // Every loop owns at least one measurement, so --count shares the
+  // 100000-measurement limit as its inclusive upper bound.
+  ASSERT_EQ(kCpuLatencyMaxMeasurements, 100000u);
+
+  {
+    ArgvBuilder args({"memory_benchmark", "-L", "-r", "100000"});
+    CpuLatencyCliOptions opts;
+    StreamCapture cap;
+    EXPECT_EQ(parse_cpu_latency_cli(args.argc(), args.argv(), opts), EXIT_SUCCESS);
+    EXPECT_EQ(opts.loop_count, 100000u);
+    EXPECT_TRUE(cap.err.str().empty());
+  }
+
+  for (const char* spelling : {"-r", "--count"}) {
+    ArgvBuilder args({"memory_benchmark", "-L", spelling, "100001"});
+    CpuLatencyCliOptions opts;
+    StreamCapture cap;
+    EXPECT_EQ(parse_cpu_latency_cli(args.argc(), args.argv(), opts), EXIT_FAILURE);
+    EXPECT_EQ(cap.err.str(),
+              Messages::error_prefix() +
+                  Messages::error_invalid_value(
+                      "--count", "100001",
+                      Messages::reason_positive_int_range(100000)) +
+                  "\n");
+  }
+}
+
 TEST_F(CpuLatencyConfigTest, BuildConfigRejectsNonPageMultipleLocality) {
   CpuLatencyParserTestHooks hooks;
   hooks.page_size_bytes = 16384;
@@ -335,6 +364,13 @@ TEST_F(CpuLatencyConfigTest, InvalidWorkPlanEmitsInspectableFailedJson) {
     EXPECT_FALSE(doc["run_accepted"].get<bool>());
     EXPECT_FALSE(doc["resolved_plan"]["valid"].get<bool>());
     EXPECT_FALSE(doc["memory_budget"]["valid"].get<bool>());
+    // The rejected plan schedules nothing: one empty loop record, no rows.
+    EXPECT_TRUE(doc["measurements"].empty());
+    EXPECT_TRUE(doc["resolved_plan"]["targets"].empty());
+    EXPECT_TRUE(doc["aggregates"]["targets"].empty());
+    EXPECT_EQ(doc["counters"]["planned_measurements"], 0u);
+    ASSERT_EQ(doc["loop_records"].size(), 1u);
+    EXPECT_TRUE(doc["loop_records"][0]["planned_order"].empty());
   }
 
   // 2. Direct stdout output (`-o -`) on !work_plan.valid emits JSON to stdout.
@@ -365,6 +401,33 @@ TEST_F(CpuLatencyConfigTest, InvalidWorkPlanEmitsInspectableFailedJson) {
     EXPECT_EQ(reason, "work-cap-exceeded");
     EXPECT_EQ(collected["status"], "failed");
     EXPECT_FALSE(collected["run_accepted"].get<bool>());
+  }
+
+  // 4. A plan rejected after its geometry is resolved (the explicit --iterations
+  //    work cap, checked once the memory budget is admitted) still schedules no
+  //    targets, although the planner had already configured two of them.
+  {
+    CpuLatencyConfig cfg;
+    cfg.buffer_size_mb = 1;
+    cfg.custom_cache_size_kb = 16;
+    cfg.iterations = 1000000000ULL;
+    cfg.user_specified_iterations = true;
+    cfg.loop_count = 1;
+    cfg.collect_json_for_sweep = true;
+    nlohmann::ordered_json collected;
+    std::string reason;
+    StreamCapture cap;
+    EXPECT_EQ(run_cpu_latency_collect(cfg, collected, &reason), EXIT_FAILURE);
+    EXPECT_EQ(reason, "work-cap-exceeded");
+    EXPECT_EQ(collected["status"], "failed");
+    EXPECT_FALSE(collected["resolved_plan"]["valid"].get<bool>());
+    EXPECT_TRUE(collected["memory_budget"]["valid"].get<bool>());
+    EXPECT_TRUE(collected["resolved_plan"]["targets"].empty());
+    EXPECT_TRUE(collected["measurements"].empty());
+    EXPECT_TRUE(collected["aggregates"]["targets"].empty());
+    EXPECT_EQ(collected["counters"]["planned_measurements"], 0u);
+    ASSERT_EQ(collected["loop_records"].size(), 1u);
+    EXPECT_TRUE(collected["loop_records"][0]["planned_order"].empty());
   }
 }
 
@@ -532,6 +595,9 @@ TEST_F(CpuLatencyConfigTest, ConsoleOutputRendersConfigSummaryAndWarnings) {
   std::ostringstream help_os;
   print_cpu_latency_help(nullptr, help_os);
   EXPECT_NE(help_os.str().find("memory_benchmark -L"), std::string::npos);
+  EXPECT_NE(help_os.str().find(
+                "Number of benchmark loops (1-100000; default: 3)"),
+            std::string::npos);
 
   StreamCapture cap;
   print_cpu_latency_configuration(cfg, plan, meta);

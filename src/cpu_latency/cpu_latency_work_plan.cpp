@@ -178,6 +178,12 @@ const CpuLatencyTargetPlan* CpuLatencyWorkPlan::find_target(
   return &targets[idx];
 }
 
+const std::vector<CpuLatencyTarget>&
+CpuLatencyWorkPlan::scheduled_targets() const noexcept {
+  static const std::vector<CpuLatencyTarget> no_targets;
+  return valid ? active_targets : no_targets;
+}
+
 const char* cpu_latency_target_to_string(CpuLatencyTarget target) noexcept {
   switch (target) {
     case CpuLatencyTarget::L1:

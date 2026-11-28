@@ -570,7 +570,7 @@ nlohmann::ordered_json build_gpu_bandwidth_json(
   for (const GpuMeasurement& measurement : result.measurements) {
     measurements.push_back(measurement_json(measurement, result));
   }
-  output["measurements"] = measurements;
+  output["measurements"] = std::move(measurements);
 
   OrderedJson loops = OrderedJson::array();
   for (const GpuLoopRecord& loop : result.loops) {

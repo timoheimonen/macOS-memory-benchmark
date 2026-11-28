@@ -133,6 +133,9 @@ synchronous pipeline (mirroring LLM's audit and checkpoint discipline):
    runtime `build_manifest` (`src/core/audit/build_manifest.*`), apply best-effort `QOS_CLASS_USER_INTERACTIVE`, and
    enter `BenchmarkSignalMaskGuard`.
 5. Build `CpuBandwidthWorkPlan` / `CpuLatencyWorkPlan` / `PatternsWorkPlan` with strict `memory_budget` preflight (no silent truncation).
+   A rejected plan (`valid == false`) ends a direct run with a terminal `status: "failed"` document that schedules
+   nothing: `-B` and `-L` publish no per-target entries and no measurement rows, while `-P` keeps all seven pattern
+   entries as `unavailable`.
 6. Prepare persistent `mprotect(PROT_READ)` source buffers (`-B`, `-P`) or Hamiltonian-prevalidated `mprotect(PROT_READ)`
    pointer chains (`-L`), run excluded calibration and frozen-plan warmups, execute balanced cyclic loops with bounded
    `K=max(1,ceil(count/8))` atomic file checkpoints (`stdout` skips intermediate serialization), render console summary
@@ -153,7 +156,10 @@ GPU mode follows its own synchronous pipeline:
 4. Create the pure-C++ `GpuBackend` factory product, initialize the private Metal backend, and capture the initial `environment` snapshot (`capture_host_environment()`).
 5. Verify default device, unified memory, Apple7 family, runtime MSL compilation/pipelines, `maxBufferLength`, and
    two-buffer memory budget.
-6. Allocate two private/tracked data buffers plus one shared/tracked status buffer for the suite lifetime.
+6. Build the loop schedule (three measurement slots per loop) for the admitted run and allocate two private/tracked
+   data buffers plus one shared/tracked status buffer for the suite lifetime. The schedule is published only when this
+   allocation succeeds; a failed backend initialization in step 4 or a failure in step 5 or 6 ends the run with a
+   terminal document that has empty `measurements` and `loop_records`. A backend-factory failure produces no JSON.
 7. Resolve excluded automatic calibration or exact explicit work, then freeze read/write/copy plans.
 8. Execute cyclic operation tasks. Each logical task is warmup → precondition → one timed command buffer → required
    validation, followed by status/counter/aggregate update and `has_remaining_work`-gated stop checks. For non-empty file
@@ -248,7 +254,7 @@ All seven primary modes (`-B`/`--cpu-bandwidth`, `-L`/`--cpu-latency`, `-P`/`--p
   and exact `argv`.
 - `--patterns` is pre-routed in `main.cpp` and uses `PatternsConfig`: positive buffer size MB (`1..2^53 - 1`, default `512`),
   requested workers (`1..UINT32_MAX`, default logical cores, preserving `requested_workers` and clamping `effective_workers`
-  per pattern), optional fixed passes (`1..1,000,000,000`), loop count (default `3`, max `2^53 - 1`), non-cacheable hint,
+  per pattern), optional fixed passes (`1..1,000,000,000`), loop count (default `3`, max `100000`), non-cacheable hint,
   seed, raw output target, sweep controls (`buffer-size`, `threads`, `--sweep-max-runs` default `256`, max `2^53 - 1`),
   and exact `argv`.
 - `--analyze-tlb` is routed in `main.cpp` and uses `TlbAnalysisConfig` (`src/tlb_analysis/tlb_analysis.h`): exact
@@ -336,21 +342,23 @@ All seven primary modes (`-B`/`--cpu-bandwidth`, `-L`/`--cpu-latency`, `-P`/`--p
 - `--cpu-bandwidth` (`src/cpu_bandwidth/cpu_bandwidth.cpp`) uses an exact 12-option whitelist (`-B/--cpu-bandwidth`,
   `-b/--buffer-size`, `-k/--cache-size`, `-t/--threads`, `-i/--iterations`, `-r/--count`, `--seed`, `-u/--non-cacheable`,
   `-o/--output`, `-S/--sweep`, `-X/--sweep-max-runs`, `-h/--help`). Strict unsigned parsing rejects negative/malformed
-  tokens (`-i`: `1..1,000,000,000`; `-b`: `0..2^53 - 1`; `-k`: `0` or `16..1048576`; `-t`: `1..UINT32_MAX`; `-r`/`-X`:
-  `1..2^53 - 1`), rejects `--buffer-size 0 --cache-size 0`, supports sweeps over `buffer-size`, `cache-size`, and
-  `threads`, and rejects conflicting direct+sweep flags.
+  tokens (`-i`: `1..1,000,000,000`; `-b`: `0..2^53 - 1`; `-k`: `0` or `16..1048576`; `-t`: `1..UINT32_MAX`; `-r`:
+  `1..100000`, the measurement limit; `-X`: `1..2^53 - 1`), rejects `--buffer-size 0 --cache-size 0`, supports sweeps
+  over `buffer-size`, `cache-size`, and `threads`, and rejects conflicting direct+sweep flags.
 - `--cpu-latency` (`src/cpu_latency/cpu_latency.cpp`) uses an exact 16-option whitelist (`-L/--cpu-latency`,
   `-b/--buffer-size`, `-k/--cache-size`, `-i/--iterations`, `-r/--count`, `-n/--latency-samples`,
   `-s/--latency-stride-bytes`, `-m/--latency-chain-mode`, `-l/--latency-tlb-locality-kb`, `--compare-locality`, `--seed`,
   `-u/--non-cacheable`, `-o/--output`, `-S/--sweep`, `-X/--sweep-max-runs`, `-h/--help`). Enforces `-i`:
-  `1..1,000,000,000`, `-n`: `0..INT_MAX`, `-s`: `8..UINT32_MAX` (8-byte aligned), `-l`: `0..2^53 - 1` (page-aligned
+  `1..1,000,000,000`, `-r`: `1..100000` (the measurement limit), `-n`: `0..INT_MAX`, `-s`: `8..UINT32_MAX` (8-byte
+  aligned), `-l`: `0..2^53 - 1` (page-aligned
   when non-zero in locality modes), `--buffer-size 0 --cache-size 0` rejection, `--compare-locality` eligibility
   (`--buffer-size > 0` and `--latency-stride-bytes <= 8192`), and sweeps over `buffer-size`, `cache-size`,
   `latency-tlb-locality-kb`, `latency-stride-bytes`, and `latency-chain-mode`.
 - `--patterns` (`src/pattern_benchmark/patterns.cpp`) uses an exact 11-option whitelist (`-P/--patterns`,
   `-b/--buffer-size`, `-t/--threads`, `-i/--iterations`, `-r/--count`, `--seed`, `-u/--non-cacheable`, `-o/--output`,
   `-S/--sweep`, `-X/--sweep-max-runs`, `-h/--help`). Enforces `-b`: `1..2^53 - 1` (`0` rejected), `-t`: `1..UINT32_MAX`,
-  `-i`: `1..1,000,000,000`, `-r`/`-X`: `1..2^53 - 1` (defaults `-b 512`, `-r 3`, `-X 256`), `--seed` long-only
+  `-i`: `1..1,000,000,000`, `-r`: `1..100000` (the measurement limit), `-X`: `1..2^53 - 1` (defaults `-b 512`, `-r 3`,
+  `-X 256`), `--seed` long-only
   `0..UINT64_MAX`, sweeps over `buffer-size` and `threads` with conflicting direct+sweep rejection and full
   `preflight_patterns_sweep` validation before run `0`.
 - `--latency-chain-mode` accepts string values and resolves to `LatencyChainMode` enum.
@@ -384,11 +392,12 @@ All seven primary modes (`-B`/`--cpu-bandwidth`, `-L`/`--cpu-latency`, `-P`/`--p
 - `--gpu-bandwidth` uses a dedicated parser built on `cli_parser.h`. It accepts only
   `-G`/`--gpu-bandwidth`, `-b`/`--buffer-size`, `-i`/`--iterations`, `-r`/`--count`, `--seed`, `-o`/`--output`, and
   `-h`/`--help`. Duplicates, unknown/incompatible options (named explicitly), unexpected inline values, missing values,
-  partial numeric tokens, non-positive iterations/count, and signed seeds fail before Metal work. Defaults are 512 MB
-  per buffer, three loops, generated seed, and automatic passes. `--buffer-size` uses LP64-safe `[0, ULONG_MAX]` range
-  parsing before enforcing the 64 MB minimum, checked MB→bytes overflow, and explicit work guardrails before backend
-  creation. Copy's 2× payload makes its pass limit the strict CLI ceiling shared by all three operations. GPU schema 2
-  rejects sweep options.
+  partial numeric tokens, non-positive iterations/count, a count above `33333` (`Constants::GPU_MAX_LOOP_COUNT`, three
+  measurements per loop under the 100,000-measurement guardrail), and signed seeds fail before Metal work. Defaults are
+  512 MB per buffer, three loops, generated seed, and automatic passes. `--buffer-size` uses LP64-safe `[0, ULONG_MAX]`
+  range parsing before enforcing the 64 MB minimum, checked MB→bytes overflow, and explicit work guardrails before
+  backend creation. Copy's 2× payload makes its pass limit the strict CLI ceiling shared by all three operations. GPU
+  schema 2 rejects sweep options.
 - `--llm-memory` uses a dedicated parser built on `cli_parser.h`. It accepts only
   `-M`/`--llm-memory`, optional `--llm-memory-backend <cpu|metal>`, the five
   required weight/layer/head inputs, phase and its context or prompt/tile geometry, optional KV width, batch,
@@ -818,9 +827,11 @@ between warmup, precondition, timed command, and required validation. Once start
 normal error short-circuiting. A valid current result stays measured even if SIGINT/SIGTERM arrived during it; no next
 task starts. A genuine command/timer/validation/checkpoint failure has priority over interruption.
 
-Every planned loop has three pre-created measurement slots. Interruption finalization preserves terminal slots and turns
+Once the suite resources are allocated, every planned loop has three pre-created measurement slots; a run that ends
+earlier publishes none. Interruption finalization preserves terminal slots and turns
 every remaining `not-run` slot into `interrupted`, `value_gb_s: null`, reason `interruption-before-task`. Such slots do
-not increment attempted/completed counters. `results_complete` is `all_validated && !interruption_requested`, and
+not increment attempted/completed counters. `results_complete` is `all_validated && !interruption_requested`, where
+`all_validated` also requires at least one planned measurement, and
 `run_accepted` additionally requires `status == "complete" && !checkpoint_failed` (so a post-release terminal checkpoint
 failure after all measurements validate keeps `results_complete: true` while setting `status: "failed"`,
 `reason_code: "checkpoint-write-failed"`, and `run_accepted: false`). A graceful interrupt returns `EXIT_SUCCESS` but
@@ -829,7 +840,7 @@ serializes `status: "interrupted"`, `results_complete: false`, and `run_accepted
 With output enabled, the runner uses bounded loop checkpoints (`K=max(1,ceil(loop_count/8))`): for real files, it writes
 an atomic `"progress"` snapshot at the end of every non-terminal `K`-th fully completed loop, plus a single post-release
 `"terminal"` snapshot (and one `"terminal"` snapshot on initialized calibration or pre-run backend/capability/compile/
-allocation/work-plan failures). Stop is checked before each task and after its terminal result (gated by
+allocation/work-plan failures; a failure that leaves the suite resources unallocated publishes no schedule). Stop is checked before each task and after its terminal result (gated by
 `has_remaining_work`), plus once immediately after a persisted `"progress"` snapshot. Stdout sessions invoke no
 intermediate payload builder or serializer (`prior_file_writer_attempts: 0`) while preserving task- and loop-boundary
 stop reads, then emit one terminal schema 2 payload at the command boundary. CLI/config errors, including a buffer below
@@ -1402,6 +1413,7 @@ comparison policy must assess those separately and match frozen work, seeds, com
 - `resolved_plan.operation_plans[]`: `plan_ref`, `target`, `operation`, `passes`, `exact_payload_bytes`, `op_seed_uint64_decimal`, `expected_checksum`.
 - `measurements[]`: `plan_ref`, `bandwidth_gb_s`, `completed_passes`, `completed_exact_payload_bytes`, `execution.timing.cpu_raw`, `execution.write_pattern_uint64_decimal`, `execution.checksum`, `execution.validation.checks[]` (`post-validation-structure`, `read-checksum`, `write-final-full-buffer`, `copy-final-full-buffer`, `src-readonly-protection`).
 - `aggregates.targets.<target>.<op>`: `accepted_measurement_ids`, `value` (median GB/s), `statistics` (11 keys), `quality`.
+- Rejected plan (`resolved_plan.valid == false`): `status: "failed"`, `reason_code == resolved_plan.reason_code`, empty `resolved_plan.targets`, `resolved_plan.resources`, `resolved_plan.frozen_plan_refs`, `calibration.attempts`, `aggregates.targets`, and `measurements`; `loop_records` keeps `loop_count` empty entries.
 
 ### 18.2 CPU Latency (`-L`) Schema 1 Highlights
 
@@ -1412,6 +1424,7 @@ comparison policy must assess those separately and match frozen work, seeds, com
 - `measurements[]`: `plan_ref`, `latency_ns`, `completed_accesses`, `completed_chain_cycles`, `final_pointer_verification` (`expected_node: 0`, `actual_node`, `valid`), `sample_windows` (`timebase`, `sample_count`, `sample_delta_ticks`, `samples_ns`, `validation.end_node_indices`), `execution.timing.cpu_raw`, `execution.validation.checks[]`.
 - `locality_comparison`: `null` unless `--compare-locality`, else `rounds[]` (`locality_16k`, `locality_global` per round).
 - `aggregates.targets.<target>`: `accepted_measurement_ids`, `value` (median ns), `statistics`, `quality`, `pooled_sample_distribution`; `aggregates.locality_comparison`: `locality_16k_latency_ns`, `global_random_latency_ns`, `locality_latency_delta_ns` (`median(global) - median(16k)`).
+- Rejected plan (`resolved_plan.valid == false`): `status: "failed"`, `reason_code == resolved_plan.reason_code`, empty `resolved_plan.targets`, `resolved_plan.resources`, `resolved_plan.chain_identities`, `resolved_plan.frozen_plan_refs`, `calibration.attempts`, `aggregates.targets`, and `measurements`; `loop_records` keeps `loop_count` empty entries, and the `--compare-locality` blocks stay objects without rounds.
 
 ### 18.2.1 Patterns (`-P`) Schema 1 Highlights
 
@@ -1493,9 +1506,13 @@ comparison policy must assess those separately and match frozen work, seeds, com
   `not-run`, `measured`, `interrupted`, `invalid`, `failed`. Only measured has finite positive `value_gb_s`; unavailable
   state is `null` plus reason.
 - Exact counters distinguish planned/attempted/completed loops and planned/attempted/terminal/completed/validated
-  measurements. `results_complete` requires every planned measurement validated without interruption, while
-  `run_accepted` additionally requires `status == "complete"` and `!checkpoint_failed`; order balance additionally requires
-  a multiple of three completed loops.
+  measurements. `results_complete` requires at least one planned measurement and every planned measurement validated
+  without interruption, while `run_accepted` additionally requires `status == "complete"` and `!checkpoint_failed`;
+  order balance additionally requires a multiple of three completed loops.
+- `measurements` (`3 * loop_count` slots) and `loop_records` (`loop_count` entries) are published if and only if
+  `backend.allocation.status` is `success`. A run that ends without allocated suite resources serializes both as `[]`
+  with `counters.planned_measurements: 0` and `unavailable` aggregates; `counters.planned_loops` remains the requested
+  count.
 - Payload semantics, copy 2× semantics, `dram_residency: "unverified"`, exact argv/configuration/seed, environment,
   device/capabilities, compilation provenance, allocation/budget, work plans, excluded calibration attempts,
   status-bearing measurements, planned/realized loop records, aggregates, and warnings are all explicit.

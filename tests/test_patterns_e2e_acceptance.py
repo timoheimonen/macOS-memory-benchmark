@@ -1766,6 +1766,7 @@ class Tier3PatternsPairwiseNegativeTests(E2EAcceptanceTestCase):
             ["-P", "-i", "0"],
             ["-P", "-i", "1000000001"],
             ["-P", "-r", "0"],
+            ["-P", "-r", "100001"],
             ["-P", "--seed", "-1"],
             ["-P", "--seed", "+1"],
             ["-P", "--seed", "18446744073709551616"],

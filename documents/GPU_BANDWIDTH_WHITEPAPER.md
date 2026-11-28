@@ -90,9 +90,9 @@ shared descriptor-driven CLI parser (`src/core/config/cli_parser.h` / `.cpp`): v
 space-separated (`--buffer-size 512`, `--output -`) and inline (`--buffer-size=512`, `--output=-`, `--output=`) syntax,
 while inline values on boolean/mode flags (`--gpu-bandwidth=1`, `--help=1`) and single-dash inline forms (`-b=512`) are
 rejected. Duplicate single-occurrence options (including `-G`/`--gpu-bandwidth` and `-h`/`--help`), unknown options,
-missing values, partial decimal tokens, signed seeds, overflow, and non-positive iterations/count are rejected before
-Metal work, and `--buffer-size` uses LP64-safe `[0, ULONG_MAX]` range parsing before applying the 64 MB minimum and
-byte-multiplication overflow checks.
+missing values, partial decimal tokens, signed seeds, overflow, non-positive iterations/count, and a count above `33333`
+are rejected before Metal work, and `--buffer-size` uses LP64-safe `[0, ULONG_MAX]` range parsing before applying the
+64 MB minimum and byte-multiplication overflow checks.
 
 Defaults and limits:
 
@@ -101,7 +101,7 @@ Defaults and limits:
 | Buffer size | 512 MB per private data buffer |
 | Minimum buffer | 64 MB per private data buffer |
 | Data-buffer count | Two, retained for the whole suite |
-| Count | Three loops |
+| Count | Three loops; accepted range `1..33333` (`Constants::GPU_MAX_LOOP_COUNT`: three measurements per loop under the 100,000-measurement guardrail). The guardrail bounds the schedule that is built once a run is admitted to resource allocation and published only when that allocation succeeds; a run that ends earlier publishes no schedule, so its document does not grow with `--count`. For runs that do publish a schedule, the bundled verifier's 64 MiB and 1,000,000-node input limits are reached at far smaller loop counts |
 | Iterations omitted | Automatic per-operation duration calibration |
 | Seed omitted | One generated base seed for the command |
 | Output omitted or empty | Console only; JSON output is disabled for the direct command |
@@ -109,7 +109,8 @@ Defaults and limits:
 `--buffer-size` uses the project MB convention of 1,048,576 bytes. The requested value is never silently reduced. A
 value below 64 MB fails before Metal initialization and produces no result JSON. After valid parsing and result
 initialization, Metal capability, compilation, `maxBufferLength`, suite memory budget, and actual allocation can still
-fail with an auditable schema result when a non-empty `--output` target enables JSON.
+fail with an auditable schema result when a non-empty `--output` target enables JSON. Each of these failures ends the
+run without allocated suite resources, so the result carries no measurement rows and no loop records (Section 12).
 
 The raw target is classified after the dedicated parser and human help path. Exact `--output -` reserves stdout for one
 terminal schema 2 document and routes the runtime banner, progress, results, warnings, and errors to stderr. Exact
@@ -356,8 +357,8 @@ The planned loop order rotates:
 3. copy → read → write
 
 Every loop records planned and realized order; every measurement records its order position.
-`operation_order_balance_complete` is true when every planned measurement is validated and the completed-loop count is
-divisible by three. This field is computed independently of the top-level run status: an interruption first observed at
+`operation_order_balance_complete` is true when at least one measurement is planned, every planned measurement is
+validated, and the completed-loop count is divisible by three. This field is computed independently of the top-level run status: an interruption first observed at
 the final checkpoint boundary can leave all measurements validated and the order balanced while run completeness remains
 false.
 
@@ -395,16 +396,25 @@ Counter definitions:
 
 | Counter | Definition |
 |---|---|
-| `planned_loops` | Requested count |
+| `planned_loops` | Requested count, also when no schedule is published |
 | `attempted_loops` | Loops whose first operation warmup started |
 | `completed_loops` | Loops whose three operations are all measured |
-| `planned_measurements` | `planned_loops × 3` |
+| `planned_measurements` | `planned_loops × 3` when the schedule is published (`backend.allocation.status` is `success`); `0` for a run that ended without allocated suite resources |
 | `attempted_measurements` | Operations whose warmup started |
 | `terminal_measurements` | Slots whose status is no longer `not-run` |
 | `completed_measurements` | Attempts with completed timed command and terminal validation, even if later invalid |
 | `validated_measurements` | Measurements whose final status is `measured` |
 
-`results_complete` is true when every planned measurement is validated and `!interruption_requested`; `run_accepted` additionally requires top-level `status == "complete"` and `!checkpoint_lifecycle.checkpoint_failed`. Thus, if the post-release terminal checkpoint write fails after all planned measurements validated, `results_complete` remains `true` while `status` becomes `"failed"`, `reason_code` becomes `"checkpoint-write-failed"`, and `run_accepted` is `false`. Full completed/validated counters can also coexist with false completeness if interruption is first observed at a checkpoint boundary. Consumers must use `status`, `results_complete`, and `run_accepted`, not infer completeness from counts or process exit code alone.
+The planned schedule exists only for a run whose suite resources were allocated: `measurements` contains
+`planned_loops × 3` slots and `loop_records` contains `planned_loops` entries if and only if
+`backend.allocation.status` is `success`. A run that stops earlier (for example an `unsupported` or failed backend
+initialization, `max-buffer-length-exceeded`, a rejected memory budget, a failed allocation, or a `runner-exception`
+raised before allocation) serializes `measurements: []`, `loop_records: []`, `planned_measurements: 0`, and three
+`unavailable` aggregates, while `planned_loops` still reports the requested count. Such a terminal document does not
+grow with `--count`, and it carries no `not-run` placeholder rows for work that could never start. When allocation was never reached, `backend.allocation` keeps
+`status: "failed"` with `reason_code: "allocation-not-attempted"`; the top-level `reason_code` names the actual cause.
+
+`results_complete` is true when at least one measurement is planned, every planned measurement is validated, and `!interruption_requested`; `run_accepted` additionally requires top-level `status == "complete"` and `!checkpoint_lifecycle.checkpoint_failed`. Thus, if the post-release terminal checkpoint write fails after all planned measurements validated, `results_complete` remains `true` while `status` becomes `"failed"`, `reason_code` becomes `"checkpoint-write-failed"`, and `run_accepted` is `false`. Full completed/validated counters can also coexist with false completeness if interruption is first observed at a checkpoint boundary. Consumers must use `status`, `results_complete`, and `run_accepted`, not infer completeness from counts or process exit code alone.
 
 ## 13. Interruption and Atomic Checkpoints
 
@@ -434,13 +444,14 @@ Existing measured/invalid/failed slots are not rewritten. A real command, timer,
 priority over interruption. Graceful interruption returns `EXIT_SUCCESS` for orderly shutdown but serializes
 `status: "interrupted"`, `results_complete: false`, and `run_accepted: false`.
 
-Without a pending interruption, a runtime failure finalizes every later not-started planned slot as `failed`/null with
-`reason_code: "not-run-after-runtime-failure"`; the current real failure and top-level status remain failed. If the same
+Without a pending interruption, a runtime failure after resource allocation finalizes every later not-started planned
+slot as `failed`/null with `reason_code: "not-run-after-runtime-failure"`; the current real failure and top-level status
+remain failed. A failure before resource allocation has no slots to finalize. If the same
 failure coincides with a pending signal, the current real failure still wins, `interruption_requested` remains true, and
 the not-started tail uses the interruption finalization above. This distinction preserves both failure precedence and an
 accurate record of why later work did not start.
 
-GPU Schema 2 uses bounded loop snapshots (`run_policy_version: "bounded-loop-snapshots-v1"`, via `src/core/audit/checkpoint_policy.h`). For a non-empty file `--output` target with `N = planned_loops`, `K = max(1, ceil(N / 8))`: an atomic `"progress"` snapshot is written at the end of every `K`-th fully completed loop when `(loop_index + 1) < N` (at most eight progress writes; abrupt-termination loss bound is `3K` completed measurements). On completion, graceful interruption, runtime failure, or exception, the runner releases Metal resources and writes one post-release `"terminal"` snapshot (unless a prior `"progress"` snapshot already failed); auditable post-parse initialized device, capability, compilation, allocation, or work-plan failures also write one `"terminal"` snapshot. Stop is checked before each task and after its terminal result (plus once immediately after any persisted `"progress"` snapshot). Any failed checkpoint sets `checkpoint_failed: true`, `status: "failed"`, `reason_code: "checkpoint-write-failed"`, `run_accepted: false`, and is never retried (a `"progress"` checkpoint failure finalizes remaining unstarted slots as `interrupted` when a stop is pending, else `failed`/`not-run-after-runtime-failure`; disk may still retain the preceding successful atomic snapshot). `checkpoint_lifecycle` records `checkpoint_failed`, `observation_point: "before-current-snapshot-preparation"`, `prior_file_writer_attempts`, `prior_successful_file_writes`, `current_request` (`"progress"` or `"terminal"`), `current_persistence_success: null`, `snapshot_interval_loops` (`K`), `checkpoint_policy: "bounded-loop-snapshots"`, `file_checkpoint_failure_is_terminal_and_not_retried: true`, and `stdout_intermediate_checkpoints_are_lazy: true`.
+GPU Schema 2 uses bounded loop snapshots (`run_policy_version: "bounded-loop-snapshots-v1"`, via `src/core/audit/checkpoint_policy.h`). For a non-empty file `--output` target with `N = planned_loops`, `K = max(1, ceil(N / 8))`: an atomic `"progress"` snapshot is written at the end of every `K`-th fully completed loop when `(loop_index + 1) < N` (at most eight progress writes; abrupt-termination loss bound is `3K` completed measurements). On completion, graceful interruption, runtime failure, or exception, the runner releases Metal resources and writes one post-release `"terminal"` snapshot (unless a prior `"progress"` snapshot already failed); auditable post-parse initialized device, capability, compilation, allocation, or work-plan failures also write one `"terminal"` snapshot (without a schedule when the run ended without allocated suite resources). Stop is checked before each task and after its terminal result (plus once immediately after any persisted `"progress"` snapshot). Any failed checkpoint sets `checkpoint_failed: true`, `status: "failed"`, `reason_code: "checkpoint-write-failed"`, `run_accepted: false`, and is never retried (a `"progress"` checkpoint failure finalizes remaining unstarted slots as `interrupted` when a stop is pending, else `failed`/`not-run-after-runtime-failure`; disk may still retain the preceding successful atomic snapshot). `checkpoint_lifecycle` records `checkpoint_failed`, `observation_point: "before-current-snapshot-preparation"`, `prior_file_writer_attempts`, `prior_successful_file_writes`, `current_request` (`"progress"` or `"terminal"`), `current_persistence_success: null`, `snapshot_interval_loops` (`K`), `checkpoint_policy: "bounded-loop-snapshots"`, `file_checkpoint_failure_is_terminal_and_not_retried: true`, and `stdout_intermediate_checkpoints_are_lazy: true`.
 
 For exact `--output -`, every intermediate checkpoint is a lazy successful persistence no-op (`prior_file_writer_attempts: 0`, `prior_successful_file_writes: 0`): its payload builder is not invoked and no intermediate JSON is serialized, while task- and loop-boundary stop observations remain identical to the file path. After resource release and human reporting, the command boundary writes exactly one terminal schema 2 document with two-space indentation and one trailing newline. Initialized `unsupported`, interrupted, partial, or failed state remains in that payload; unsupported and failures retain a non-zero process status, while graceful interruption retains its established successful process status. Parser/config and backend-factory failures before result initialization produce only the stderr diagnostic and process failure. A terminal stdout write/flush failure returns failure without changing the already-computed measurement state.
 
@@ -497,8 +508,11 @@ description is never a decision key.
 
 - `work_plans`: frozen operation plans and guardrails
 - `excluded_calibration_attempts`: arrays keyed by read/write/copy
-- `measurements`: flat planned slots, including not-run/pre-run failure state
-- `loop_records`: loop index, planned/realized order, and the loop's measurement audit records
+- `measurements`: flat planned slots, three per loop, present only when `backend.allocation.status` is `success`; `[]`
+  for a run that ended without allocated suite resources. `not-run` is the initial state of a slot whose task has not
+  started
+- `loop_records`: loop index, planned/realized order, and the loop's measurement audit records; `[]` under the same
+  condition
 
 Every measurement contains status/reason/value/units, operation/loop/order, work policy and duration quality, full work
 plan, warmup/precondition/timed/validation records, before/after environment, resource metadata, and kernel provenance.

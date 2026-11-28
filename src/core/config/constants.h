@@ -115,6 +115,17 @@ namespace Constants {
   constexpr size_t GPU_VECTOR_WIDTH_BYTES = 16;
   constexpr size_t GPU_THREADS_PER_THREADGROUP_CAP = 256;
   constexpr size_t GPU_MAX_THREADGROUPS_PER_GRID = 8192;
+  // Maximum timed measurements in one GPU run. Every loop times one read, one
+  // write, and one copy measurement, so --count is bounded by this value
+  // divided by the operation count. The runner builds the complete measurement
+  // schedule in memory once a run is admitted to resource allocation and
+  // publishes it only when that allocation succeeds. The independent
+  // GPU verifier rejects more measurements than this, and its input-size and
+  // JSON-node limits are reached at far smaller loop counts.
+  constexpr size_t GPU_MAX_MEASUREMENTS = 100000;
+  // Largest accepted GPU --count: the last loop count whose read, write, and
+  // copy measurements all fit GPU_MAX_MEASUREMENTS.
+  constexpr size_t GPU_MAX_LOOP_COUNT = GPU_MAX_MEASUREMENTS / 3;
   constexpr size_t GPU_AUXILIARY_BUFFER_BYTES = 4096;
   constexpr double GPU_STREAMING_CV_WARNING_PCT = 5.0;
   constexpr int GPU_JSON_SCHEMA_VERSION = 2;

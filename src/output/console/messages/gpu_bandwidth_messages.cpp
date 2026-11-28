@@ -59,11 +59,6 @@ const std::string& gpu_reason_nonnegative_unsigned_long() {
   return reason;
 }
 
-const std::string& gpu_reason_loop_count_out_of_range() {
-  static const std::string reason = "out of range for loop count";
-  return reason;
-}
-
 const std::string& msg_running_gpu_bandwidth() {
   static const std::string message = "Running GPU memory bandwidth benchmark...";
   return message;
@@ -86,7 +81,8 @@ std::string gpu_usage_options(const std::string& prog_name) {
         << "  -i, --iterations <count>\n"
         << "                        Exact full-buffer pass count. When omitted, each operation\n"
         << "                        calibrates toward 150 ms in a 100-250 ms window.\n"
-        << "  -r, --count <count>   Number of balanced read/write/copy loops (default: "
+        << "  -r, --count <count>   Number of balanced read/write/copy loops (1-"
+        << Constants::GPU_MAX_LOOP_COUNT << "; default: "
         << Constants::GPU_DEFAULT_LOOP_COUNT << ").\n"
         << "      --seed <uint64>   Reproducible base seed; generated once when omitted.\n"
         << "  -o, --output <target> JSON output target; exact - writes one final schema 2 document\n"

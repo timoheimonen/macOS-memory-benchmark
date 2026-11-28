@@ -181,6 +181,11 @@ struct CpuLatencyWorkPlan {
   size_t effective_tlb_locality_kb = 0;
   size_t locality_nodes = 0;
   std::array<CpuLatencyTargetPlan, kCpuLatencyMaxTargets> targets;
+  /**
+   * Targets with resolved geometry, in canonical order. Populated even when
+   * the plan is rejected; scheduling and serialization use
+   * `scheduled_targets()`.
+   */
   std::vector<CpuLatencyTarget> active_targets;
   bool compare_locality = false;
   std::optional<CpuLatencyTargetPlan> locality_16k_plan;
@@ -190,6 +195,20 @@ struct CpuLatencyWorkPlan {
 
   const CpuLatencyTargetPlan* find_target(
       CpuLatencyTarget target) const noexcept;
+
+  /**
+   * @brief Targets that own schedule rows and per-target artifact entries.
+   *
+   * A valid plan schedules every entry of `active_targets`. A rejected plan
+   * (`!valid`) schedules nothing: it keeps `active_targets` and the per-target
+   * geometry for diagnostics, but runners build no measurement rows and JSON
+   * builders emit no per-target entries for it. The failure artifact of a
+   * rejected plan is therefore bounded by the loop count alone.
+   *
+   * @return `active_targets` when `valid`, otherwise an empty vector. The
+   *         reference is valid for as long as this plan is alive.
+   */
+  const std::vector<CpuLatencyTarget>& scheduled_targets() const noexcept;
 };
 
 /** Return canonical lowercase token for a target. */

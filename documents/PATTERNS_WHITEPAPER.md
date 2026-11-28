@@ -60,7 +60,7 @@ The standalone primary mode is `-P` / `--patterns`, mutually exclusive with the 
 -b, --buffer-size <MB>        Buffer size in MB (1-9007199254740991, default: 512)
 -t, --threads <n>             Requested worker thread count (default: logical cores)
 -i, --iterations <n>          Fixed pass count per operation (1-1000000000; default: auto-calibrate)
--r, --count <n>               Number of benchmark loops (default: 3)
+-r, --count <n>               Number of benchmark loops (1-100000; default: 3)
     --seed <uint64>           Explicit 64-bit base seed (0 allowed)
 -u, --non-cacheable           Best-effort madvise(MADV_RANDOM) allocation hint
 -o, --output <target>         Write schema-1 JSON to file, or '-' for stdout JSON
@@ -76,7 +76,7 @@ The standalone primary mode is `-P` / `--patterns`, mutually exclusive with the 
    - `-b, --buffer-size`: `1 .. 9007199254740991` (`1 .. 2^53 - 1`), default `512` MiB. **`0` is explicitly rejected.**
    - `-t, --threads`: `1 .. 4294967295` (`1 .. UINT32_MAX`), default `available_workers` (detected logical CPU cores). Explicit values above detected cores are preserved in `configuration.requested_workers` and clamped per pattern in `resolved_plan.patterns.<kind>.effective_workers` (never globally truncated during CLI validation).
    - `-i, --iterations`: `1 .. 1000000000` (`1 .. 10^9`, `kPatternMaxPasses`), default omitted (automatic calibration).
-   - `-r, --count`: `1 .. 9007199254740991` (`1 .. 2^53 - 1`), default `3`.
+   - `-r, --count`: `1 .. 100000` (`kPatternMaxMeasurements`; every loop owns at least one measurement), default `3`.
    - `--seed`: `0 .. 18446744073709551615` (`0 .. UINT64_MAX`), default omitted (generates one nonzero 64-bit seed once per command via `SeedUtils::generate_seed()`).
    - `-X, --sweep-max-runs`: `1 .. 9007199254740991` (`1 .. 2^53 - 1`), default `256`.
 3. **Primary-mode conflict detection**: `select_primary_benchmark_mode` (`src/core/config/mode_selector.cpp`) pre-scans all seven primary mode flags while skipping one opaque value token for every known space-separated value-taking option (so `-o -G` or `--output -G` does not trigger a false conflict). Combining `-P` / `--patterns` with any sibling primary mode returns `PrimaryBenchmarkMode::Conflict` and exits `1`.
@@ -180,8 +180,8 @@ Every interior cut `boundaries[rank]` (`rank > 0` when `aligned_lo <= aligned_hi
 |---|---|---|
 | `kPatternMaxPasses` | `1,000,000,000` (`10^9`) | CLI `--iterations`, `build_patterns_operation_plan`, verifier |
 | `kPatternMaxExactPayloadBytes` | `68,719,476,736` (`64 GiB`) per operation task | `build_patterns_operation_plan`, calibration cap, verifier |
-| `kPatternMaxMeasurements` | `100,000` (`loop_count * active_patterns.size() * 3`) | `build_patterns_work_plan`, verifier |
-| `LLM_JSON_MAX_SAFE_INTEGER` | `9,007,199,254,740,991` (`2^53 - 1`) | Numeric CLI options, sweep counts |
+| `kPatternMaxMeasurements` | `100,000` (`loop_count * active_patterns.size() * 3`) | CLI `--count` upper bound, `build_patterns_work_plan`, verifier |
+| `LLM_JSON_MAX_SAFE_INTEGER` | `9,007,199,254,740,991` (`2^53 - 1`) | CLI `--buffer-size`, `buffer-size` sweep values, `--sweep-max-runs` |
 | Verifier `operation_plans` cap | `4,096` entries | `verify_patterns_result.py` |
 | Verifier random-index cap | `1,000,000` (`--max-random-indices` default) | `verify_patterns_result.py` |
 | Verifier shared input/DOM/work limits | `64 MiB` UTF-8 JSON, depth `64`, `1,000,000` nodes, `1,000,000` oracle work steps | `cpu_verify_common.py`, `verify_patterns_result.py` |

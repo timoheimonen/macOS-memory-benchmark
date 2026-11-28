@@ -143,6 +143,12 @@ struct GpuRunResult {
   GpuEnvironmentSnapshot environment_end;
   std::array<GpuWorkPlan, 3> work_plans;
   std::array<std::vector<GpuCalibrationAttempt>, 3> calibration_attempts;
+  /**
+   * Balanced schedule: `counters.planned_loops` loop records and three
+   * measurement slots per loop. Populated only for a run whose
+   * `allocation.status` is success; a run that ends earlier keeps both
+   * vectors empty and `counters.planned_measurements` at zero.
+   */
   std::vector<GpuLoopRecord> loops;
   std::vector<GpuMeasurement> measurements;
   std::array<GpuOperationAggregate, 3> aggregates;

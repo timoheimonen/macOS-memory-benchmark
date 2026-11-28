@@ -317,7 +317,8 @@ TEST(MessagesErrorTest, GpuMessagesHaveExactMethodologyOutput) {
       "  -i, --iterations <count>\n"
       "                        Exact full-buffer pass count. When omitted, each operation\n"
       "                        calibrates toward 150 ms in a 100-250 ms window.\n"
-      "  -r, --count <count>   Number of balanced read/write/copy loops (default: " +
+      "  -r, --count <count>   Number of balanced read/write/copy loops (1-" +
+      std::to_string(Constants::GPU_MAX_LOOP_COUNT) + "; default: " +
       std::to_string(Constants::GPU_DEFAULT_LOOP_COUNT) +
       ").\n"
       "      --seed <uint64>   Reproducible base seed; generated once when omitted.\n"

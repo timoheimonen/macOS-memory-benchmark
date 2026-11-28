@@ -536,11 +536,17 @@ int parse_cpu_latency_cli(int argc, char* argv[],
         break;
       }
       case OPT_COUNT: {
+        // Every loop owns at least one measurement, so a loop count above the
+        // measurement limit can never be planned. Bounding it here keeps the
+        // loop schedule of a rejected plan small.
         uint64_t val = 0;
         if (!parse_strict_uint64_bounded(
                 opt.canonical_name, opt.value, 1,
-                Constants::LLM_JSON_MAX_SAFE_INTEGER,
-                "must be between 1 and 9007199254740991", val)) {
+                static_cast<uint64_t>(kCpuLatencyMaxMeasurements),
+                Messages::reason_positive_int_range(
+                    static_cast<long long>(kCpuLatencyMaxMeasurements))
+                    .c_str(),
+                val)) {
           return EXIT_FAILURE;
         }
         options.loop_count = static_cast<size_t>(val);

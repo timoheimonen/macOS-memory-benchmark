@@ -175,9 +175,21 @@ AttemptExecution execute_backend_attempt(GpuBackend& backend,
   return execution;
 }
 
+/**
+ * @brief Reset `result` and record the run header.
+ *
+ * The loop and measurement schedule is not built here: it is materialized
+ * by `materialize_schedule()` once the run is admitted to resource
+ * allocation, so `result.loops` and `result.measurements` stay empty and
+ * `counters.planned_measurements` stays zero for a run that ends earlier.
+ *
+ * @param planned_measurements Receives `loop_count * kGpuOperationCount`.
+ * @return false when that product overflows `size_t`.
+ */
 bool initialize_result(const GpuBandwidthConfig& config,
                        GpuRunResult& result,
-                       const GpuRunnerTestHooks& hooks) {
+                       const GpuRunnerTestHooks& hooks,
+                       size_t& planned_measurements) {
   const MainThreadQosResult qos = result.main_thread_qos;
   result = GpuRunResult{};
   result.main_thread_qos = qos;
@@ -185,27 +197,44 @@ bool initialize_result(const GpuBandwidthConfig& config,
   result.snapshot_interval_loops =
       calculate_bounded_snapshot_interval_loops(config.loop_count);
   result.snapshot_request = "terminal";
-  const std::string binary_sha256 =
-      hooks.build_manifest ? std::string{} : capture_binary_sha256();
-  result.build_manifest =
-      hooks.build_manifest
-          ? hooks.build_manifest()
-          : build_runtime_provenance_manifest_json(binary_sha256);
+  // Set before provenance capture so a document written after a capture
+  // failure still names the requested loops and the three operations.
   result.counters.planned_loops = config.loop_count;
   for (GpuOperation operation : kGpuOperations) {
     const size_t index = operation_index(operation);
     result.work_plans[index].operation = operation;
     result.aggregates[index].operation = operation;
   }
+  const std::string binary_sha256 =
+      hooks.build_manifest ? std::string{} : capture_binary_sha256();
+  result.build_manifest =
+      hooks.build_manifest
+          ? hooks.build_manifest()
+          : build_runtime_provenance_manifest_json(binary_sha256);
 
-  if (!NumericUtils::checked_multiply(
-          config.loop_count, kGpuOperationCount,
-          result.counters.planned_measurements)) {
-    return false;
-  }
+  planned_measurements = 0;
+  return NumericUtils::checked_multiply(config.loop_count, kGpuOperationCount,
+                                        planned_measurements);
+}
 
-  result.loops.reserve(config.loop_count);
-  result.measurements.reserve(result.counters.planned_measurements);
+/**
+ * @brief Build the balanced loop schedule and its measurement slots.
+ *
+ * Every loop owns one slot per operation in cyclic Latin-square order. The
+ * schedule is assembled in local containers and committed together, so an
+ * allocation failure while building it leaves `result` without a partial
+ * schedule.
+ *
+ * @param planned_measurements The overflow-checked product returned by
+ *        `initialize_result()`.
+ */
+void materialize_schedule(const GpuBandwidthConfig& config,
+                          GpuRunResult& result,
+                          size_t planned_measurements) {
+  std::vector<GpuLoopRecord> loops;
+  std::vector<GpuMeasurement> measurements;
+  loops.reserve(config.loop_count);
+  measurements.reserve(planned_measurements);
   for (size_t loop_index = 0; loop_index < config.loop_count; ++loop_index) {
     GpuLoopRecord loop;
     loop.loop_index = loop_index;
@@ -218,12 +247,26 @@ bool initialize_result(const GpuBandwidthConfig& config,
       measurement.work_plan.operation = measurement.operation;
       measurement.loop_index = loop_index;
       measurement.operation_order_position = position;
-      loop.measurement_indexes[position] = result.measurements.size();
-      result.measurements.push_back(std::move(measurement));
+      loop.measurement_indexes[position] = measurements.size();
+      measurements.push_back(std::move(measurement));
     }
-    result.loops.push_back(std::move(loop));
+    loops.push_back(std::move(loop));
   }
-  return true;
+  result.loops = std::move(loops);
+  result.measurements = std::move(measurements);
+  result.counters.planned_measurements = planned_measurements;
+}
+
+/**
+ * @brief Remove the schedule of a run whose resource allocation failed.
+ *
+ * Keeps the published contract: loop records and measurement rows exist only
+ * when `allocation.status` is success. The storage is released as well.
+ */
+void drop_schedule(GpuRunResult& result) noexcept {
+  std::vector<GpuLoopRecord>().swap(result.loops);
+  std::vector<GpuMeasurement>().swap(result.measurements);
+  result.counters.planned_measurements = 0;
 }
 
 void recompute_counters(GpuRunResult& result) {
@@ -749,7 +792,8 @@ int run_gpu_bandwidth_suite_impl(
   };
 
   try {
-    if (!initialize_result(config, result, hooks)) {
+    size_t planned_measurements = 0;
+    if (!initialize_result(config, result, hooks, planned_measurements)) {
       result.status = GpuRunStatus::Failed;
       result.reason_code = "planned-measurement-count-overflow";
       return finish_pre_run_failure();
@@ -786,6 +830,15 @@ int run_gpu_bandwidth_suite_impl(
       return finish_pre_run_failure();
     }
 
+    // The run is admitted: build the schedule now, so a document written for
+    // any earlier failure carries no loop records and no measurement rows and
+    // its size does not grow with --count. Building it before the allocation
+    // call means a schedule that cannot be built (std::bad_alloc) fails while
+    // no GPU resource exists and `allocation.status` is not success. The
+    // backend calls are noexcept, so nothing can throw between this point and
+    // the allocation result.
+    materialize_schedule(config, result, planned_measurements);
+
     GpuAllocationRequest allocation_request;
     allocation_request.buffer_size_bytes = config.buffer_size_bytes;
     allocation_request.auxiliary_bytes =
@@ -794,6 +847,7 @@ int run_gpu_bandwidth_suite_impl(
         result.memory_budget.memory_budget_bytes;
     result.allocation = backend.allocate_resources(allocation_request);
     if (result.allocation.status != GpuBackendStatus::Success) {
+      drop_schedule(result);
       result.status = GpuRunStatus::Failed;
       result.reason_code = result.allocation.reason_code;
       return finish_pre_run_failure();

@@ -132,6 +132,16 @@ TEST_F(CpuLatencyExecutorRunnerTest, ExecutorFaultAndPointerCorruptionInjection)
       build_cpu_latency_target_execution_plan(custom_tplan, 2, true);
   ASSERT_TRUE(exec_plan.valid);
 
+  // Every block below asserts an exact executor reason code, and the executor reports invalid-elapsed-time before
+  // any pointer failure. An override that returns immediately can read as zero mach ticks on the real clock, so the
+  // mock clock advances a fixed step per read; the fixture TearDown restores the real timer calls.
+  g_mock_ticks.store(1000000ULL, std::memory_order_relaxed);
+  g_mock_step_ticks = 1000ULL;
+  TimerSystemCalls timer_calls;
+  timer_calls.absolute_time = mock_absolute_time;
+  timer_calls.timebase_info = mock_timebase_info;
+  set_timer_system_calls_for_testing(timer_calls);
+
   auto timer_opt = HighResTimer::create();
   ASSERT_TRUE(timer_opt.has_value());
 
@@ -185,15 +195,6 @@ TEST_F(CpuLatencyExecutorRunnerTest, ExecutorFaultAndPointerCorruptionInjection)
 
   // 5. Sample-window end-pointer corruption detected cleanly while main passes.
   {
-    g_mock_ticks.store(1000000ULL, std::memory_order_relaxed);
-    g_mock_step_ticks = 1000ULL;
-    TimerSystemCalls timer_calls;
-    timer_calls.absolute_time = mock_absolute_time;
-    timer_calls.timebase_info = mock_timebase_info;
-    set_timer_system_calls_for_testing(timer_calls);
-    auto mock_timer_opt = HighResTimer::create();
-    ASSERT_TRUE(mock_timer_opt.has_value());
-
     int call_num = 0;
     CpuLatencyExecutorTestControl ctrl;
     ctrl.chase_override = [&](uintptr_t* ptr, size_t steps) -> uintptr_t* {
@@ -209,8 +210,7 @@ TEST_F(CpuLatencyExecutorRunnerTest, ExecutorFaultAndPointerCorruptionInjection)
       return ptr;
     };
     const auto ex = execute_cpu_latency_attempt(
-        custom_tplan, exec_plan, custom_buf, *mock_timer_opt, 3, &ctrl);
-    reset_timer_system_calls_for_testing();
+        custom_tplan, exec_plan, custom_buf, *timer_opt, 3, &ctrl);
     EXPECT_FALSE(ex.valid);
     EXPECT_EQ(ex.reason_code,
               CpuLatencyExecutorReason::SAMPLE_WINDOW_END_POINTER_FAILED);
@@ -370,6 +370,18 @@ TEST_F(CpuLatencyExecutorRunnerTest, AutoCalibrationScalesAndFreezesBeforeLoopZe
 }
 
 TEST_F(CpuLatencyExecutorRunnerTest, InterruptionAndBoundedCheckpointFailureBehavior) {
+  // Both runs below assert exact measured-row counts and the second also counts progress checkpoints, so every
+  // measurement must report a positive elapsed time. A one-cycle pass over the 64-node custom chain lasts about one
+  // mach tick and can read as zero ticks on the real clock, which the executor reports as invalid-elapsed-time and
+  // the runner turns into a failed run. The mock clock advances a fixed step per read; the fixture TearDown
+  // restores the real timer calls.
+  g_mock_ticks.store(1000000ULL, std::memory_order_relaxed);
+  g_mock_step_ticks = 1000ULL;
+  TimerSystemCalls timer_calls;
+  timer_calls.absolute_time = mock_absolute_time;
+  timer_calls.timebase_info = mock_timebase_info;
+  set_timer_system_calls_for_testing(timer_calls);
+
   // 1. Mid-run interruption cleanly stops prefix and marks remaining rows interrupted.
   {
     const auto cfg = make_small_config(2, 4, 2, false);
@@ -428,6 +440,8 @@ TEST_F(CpuLatencyExecutorRunnerTest, InterruptionAndBoundedCheckpointFailureBeha
 
     const int rc = run_cpu_latency_suite(cfg, plan, res, result, hooks);
     EXPECT_EQ(rc, EXIT_FAILURE);
+    // All ten loops ran: two targets per loop, every row measured.
+    EXPECT_EQ(result.counters.measured_measurements, 20u);
     // Intermediate loops 1,3,5,7 -> 4 progress snapshots (loop 9 is terminal).
     EXPECT_EQ(progress_calls, 4);
     EXPECT_EQ(terminal_calls, 1);

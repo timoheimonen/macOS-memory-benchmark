@@ -287,27 +287,34 @@ class CpuBandwidthVerifierTests(unittest.TestCase):
         self.assertFalse(verdict["run_accepted"])
 
         # Preflight !work_plan.valid failed artifact (empty targets/resources) is consistent & not accepted.
-        preflight_fail = load_fixture()
-        preflight_fail["resolved_plan"].update(
+        pf_verdict = verifier.verify(self._make_rejected_plan_doc("target-bytes-overflow"))
+        self.assertTrue(pf_verdict["artifact_consistent"])
+        self.assertFalse(pf_verdict["run_accepted"])
+
+    @staticmethod
+    def _make_rejected_plan_doc(reason_code):
+        """Build the zero-target failed document that a rejected work plan produces."""
+        doc = load_fixture()
+        doc["resolved_plan"].update(
             valid=False,
-            reason_code="target-bytes-overflow",
+            reason_code=reason_code,
             targets={},
             resources={},
             operation_plans=[],
             frozen_plan_refs={},
         )
-        preflight_fail["memory_budget"]["valid"] = False
-        preflight_fail["memory_budget"]["reason_code"] = "memory-budget-overflow"
-        preflight_fail["calibration"]["attempts"] = {}
-        preflight_fail["measurements"] = []
-        preflight_fail["aggregates"]["targets"] = {}
-        preflight_fail["status"] = "failed"
-        preflight_fail["reason_code"] = "target-bytes-overflow"
-        preflight_fail["results_complete"] = False
-        preflight_fail["run_accepted"] = False
-        preflight_fail["operation_order_balance_complete"] = False
-        preflight_fail["target_order_balance_complete"] = False
-        preflight_fail["counters"].update(
+        doc["memory_budget"]["valid"] = False
+        doc["memory_budget"]["reason_code"] = "memory-budget-overflow"
+        doc["calibration"]["attempts"] = {}
+        doc["measurements"] = []
+        doc["aggregates"]["targets"] = {}
+        doc["status"] = "failed"
+        doc["reason_code"] = reason_code
+        doc["results_complete"] = False
+        doc["run_accepted"] = False
+        doc["operation_order_balance_complete"] = False
+        doc["target_order_balance_complete"] = False
+        doc["counters"].update(
             attempted_loops=0,
             completed_loops=0,
             planned_measurements=0,
@@ -319,14 +326,83 @@ class CpuBandwidthVerifierTests(unittest.TestCase):
             planned_exact_payload_bytes="0",
             completed_exact_payload_bytes="0",
         )
-        for rec in preflight_fail["loop_records"]:
+        for rec in doc["loop_records"]:
             rec["planned_order"] = []
             rec["realized_order"] = []
             rec["realized_order_count"] = 0
             rec["measurement_indexes"] = []
-        pf_verdict = verifier.verify(preflight_fail)
-        self.assertTrue(pf_verdict["artifact_consistent"])
-        self.assertFalse(pf_verdict["run_accepted"])
+        return doc
+
+    def test_rejected_plan_zero_target_shape_and_half_applied_mutations(self):
+        # A rejected plan schedules no targets wherever planning stopped. The
+        # rows are the three document forms the producer writes: the plan
+        # identity and the memory budget record how far planning got.
+        complete = load_fixture()
+        resolved_identity = complete["resolved_plan"]["plan_identity"]
+        sentinel = complete["seeds"]["buffer_domain_seeds"]["pre_copy_sentinel_uint64_decimal"]
+        for reason, identity, budget_valid, budget_reason in (
+            # Rejected before the identity and the budget are evaluated.
+            ("measurement-limit-exceeded", "cpu-bandwidth-work-plan-v1|invalid", False, "memory-budget-overflow"),
+            # Rejected by the budget.
+            ("memory-budget-exceeded", resolved_identity, False, "memory-budget-exceeded"),
+            # Rejected by the explicit --iterations work cap after the budget was admitted.
+            ("work-cap-exceeded", resolved_identity, True, "within-memory-budget"),
+        ):
+            with self.subTest(reason=reason):
+                doc = self._make_rejected_plan_doc(reason)
+                doc["resolved_plan"]["plan_identity"] = identity
+                doc["seeds"]["buffer_domain_seeds"] = {"pre_copy_sentinel_uint64_decimal": sentinel}
+                budget = doc["memory_budget"]
+                budget.update(valid=budget_valid, reason_code=budget_reason)
+                if budget_reason == "memory-budget-overflow":
+                    for key in budget:
+                        if key.endswith("_bytes"):
+                            budget[key] = "0"
+                verdict = verifier.verify(doc)
+                self.assertTrue(verdict["artifact_consistent"])
+                self.assertFalse(verdict["run_accepted"])
+                self.assertEqual(verdict["reason_code"], "run-not-accepted")
+
+        # A document that keeps any scheduled-target evidence next to a rejected
+        # plan is inconsistent.
+        def keep_measurement_row(doc):
+            doc["measurements"] = complete["measurements"][:1]
+
+        def keep_aggregates(doc):
+            doc["aggregates"]["targets"] = complete["aggregates"]["targets"]
+
+        def keep_targets(doc):
+            doc["resolved_plan"]["targets"] = complete["resolved_plan"]["targets"]
+
+        def keep_resources(doc):
+            doc["resolved_plan"]["resources"] = complete["resolved_plan"]["resources"]
+
+        def keep_calibration(doc):
+            doc["calibration"]["attempts"] = complete["calibration"]["attempts"]
+
+        def keep_planned_order(doc):
+            doc["loop_records"][0]["planned_order"] = complete["loop_records"][0]["planned_order"]
+
+        def keep_planned_count(doc):
+            doc["counters"]["planned_measurements"] = complete["counters"]["planned_measurements"]
+
+        def drop_loop_record(doc):
+            doc["loop_records"].pop()
+
+        for mutate, expected in (
+            (keep_measurement_row, "plan-invalid"),
+            (keep_aggregates, "aggregate-population-mismatch"),
+            (keep_targets, "plan-reference"),
+            (keep_resources, "resource-evidence-invalid"),
+            (keep_calibration, "calibration-invalid"),
+            (keep_planned_order, "loop-order-mismatch"),
+            (keep_planned_count, "counter-mismatch"),
+            (drop_loop_record, "loop-count-mismatch"),
+        ):
+            with self.subTest(mutation=mutate.__name__):
+                doc = self._make_rejected_plan_doc("measurement-limit-exceeded")
+                mutate(doc)
+                self.assert_reason(doc, expected)
 
     def test_execution_prefix_and_missing_raw_timing(self):
         doc = make_truncated("interrupted")
