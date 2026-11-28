@@ -11,16 +11,12 @@
 #include <unistd.h>
 
 #include <array>
-#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <vector>
 
 #include "asm/asm_functions.h"
-#include "benchmark/benchmark_tests.h"
-#include "benchmark/parallel_test_framework.h"
-#include "benchmark/benchmark_work_plan.h"
-#include "core/memory/memory_utils.h"
+#include "core/config/constants.h"
 #include "core/timing/timer.h"
 
 extern "C" uint64_t verify_pattern_callee_saved_registers_asm(
@@ -117,25 +113,7 @@ uint64_t expected_random_checksum(const unsigned char* data,
 }
 
 using ReadKernel = uint64_t (*)(const void*, size_t);
-using WriteKernel = void (*)(void*, size_t);
 using CopyKernel = void (*)(void*, const void*, size_t);
-
-std::atomic<size_t> fake_read_bytes{0};
-std::atomic<size_t> fake_read_calls{0};
-std::atomic<size_t> fake_copy_bytes{0};
-std::atomic<size_t> fake_copy_calls{0};
-
-uint64_t fake_read_kernel(const void*, size_t size) {
-  fake_read_bytes.fetch_add(size, std::memory_order_relaxed);
-  fake_read_calls.fetch_add(1, std::memory_order_relaxed);
-  return static_cast<uint64_t>(size);
-}
-
-void fake_copy_kernel(void* destination, const void* source, size_t size) {
-  std::memcpy(destination, source, size);
-  fake_copy_bytes.fetch_add(size, std::memory_order_relaxed);
-  fake_copy_calls.fetch_add(1, std::memory_order_relaxed);
-}
 
 void verify_read_kernel_boundaries(ReadKernel kernel) {
   for (size_t size : kTailSizes) {
@@ -152,19 +130,6 @@ void verify_read_kernel_boundaries(ReadKernel kernel) {
         << "size=" << size;
     EXPECT_TRUE(std::equal(before.begin(), before.end(), source.payload()))
         << "size=" << size;
-  }
-}
-
-void verify_write_kernel_boundaries(WriteKernel kernel) {
-  for (size_t size : kTailSizes) {
-    GuardedMapping destination(size);
-    ASSERT_TRUE(destination.valid());
-    std::memset(destination.payload(), 0xa5, size);
-    kernel(destination.payload(), size);
-    for (size_t index = 0; index < size; ++index) {
-      EXPECT_EQ(destination.payload()[index], 0u)
-          << "size=" << size << " index=" << index;
-    }
   }
 }
 
@@ -214,28 +179,6 @@ void verify_reverse_read_kernel_boundaries(ReadKernel kernel) {
     EXPECT_TRUE(std::equal(payload_before.begin(), payload_before.end(),
                            source.payload()))
         << "size=" << size;
-  }
-}
-
-void verify_reverse_write_kernel_boundaries(WriteKernel kernel) {
-  for (size_t size : kTailSizes) {
-    GuardedMapping destination(size);
-    ASSERT_TRUE(destination.valid());
-    std::memset(destination.accessible_begin(), 0xd3,
-                destination.prefix_size());
-    std::memset(destination.payload(), 0xa5, size);
-    const std::vector<unsigned char> prefix_before(
-        destination.accessible_begin(), destination.payload());
-
-    kernel(destination.payload(), size);
-
-    EXPECT_TRUE(std::equal(prefix_before.begin(), prefix_before.end(),
-                           destination.accessible_begin()))
-        << "size=" << size;
-    for (size_t index = 0; index < size; ++index) {
-      EXPECT_EQ(destination.payload()[index], 0u)
-          << "size=" << size << " index=" << index;
-    }
   }
 }
 
@@ -292,10 +235,6 @@ TEST(PatternKernelIntegrationTest, ReverseReadHonorsTailsGuardsAndChecksum) {
   verify_reverse_read_kernel_boundaries(memory_read_reverse_loop_asm);
 }
 
-TEST(PatternKernelIntegrationTest, ReverseWriteHonorsExactGuardedBoundaries) {
-  verify_reverse_write_kernel_boundaries(memory_write_reverse_loop_asm);
-}
-
 TEST(PatternKernelIntegrationTest, ReverseCopyHonorsExactGuardedBoundaries) {
   verify_reverse_copy_kernel_boundaries(memory_copy_reverse_loop_asm);
 }
@@ -324,30 +263,6 @@ TEST(PatternKernelIntegrationTest, RandomReadHonorsIndicesLastAccessAndChecksum)
                          source.payload()));
   EXPECT_EQ(memory_read_random_loop_asm(source.payload(), indices.data(), 0),
             0u);
-}
-
-TEST(PatternKernelIntegrationTest, RandomWriteTouchesOnlySelectedAccesses) {
-  constexpr size_t kPayloadSize = 160;
-  const std::vector<size_t> indices = {0, 64, 128};
-  GuardedMapping destination(kPayloadSize);
-  ASSERT_TRUE(destination.valid());
-  std::memset(destination.accessible_begin(), 0xd3,
-              destination.prefix_size());
-  std::memset(destination.payload(), 0xa5, kPayloadSize);
-  const std::vector<unsigned char> prefix_before(
-      destination.accessible_begin(), destination.payload());
-
-  memory_write_random_loop_asm(destination.payload(), indices.data(),
-                               indices.size());
-
-  EXPECT_TRUE(std::equal(prefix_before.begin(), prefix_before.end(),
-                         destination.accessible_begin()));
-  for (size_t index = 0; index < kPayloadSize; ++index) {
-    const bool selected = index < 32 || (index >= 64 && index < 96) ||
-                          (index >= 128 && index < 160);
-    EXPECT_EQ(destination.payload()[index], selected ? 0u : 0xa5u)
-        << "index=" << index;
-  }
 }
 
 TEST(PatternKernelIntegrationTest, RandomCopyTouchesOnlySelectedAccesses) {
@@ -392,11 +307,6 @@ TEST(PatternKernelIntegrationTest, RandomCopyTouchesOnlySelectedAccesses) {
   }
 }
 
-TEST(StandardKernelIntegrationTest, MainAndCacheWritesHonorExactBoundaries) {
-  verify_write_kernel_boundaries(memory_write_loop_asm);
-  verify_write_kernel_boundaries(memory_write_cache_loop_asm);
-}
-
 TEST(StandardKernelIntegrationTest, MainAndCacheCopiesHonorExactBoundaries) {
   verify_copy_kernel_boundaries(memory_copy_loop_asm);
   verify_copy_kernel_boundaries(memory_copy_cache_loop_asm);
@@ -421,20 +331,14 @@ TEST(StandardKernelIntegrationTest, StandardAndPatternKernelsPreserveCalleeSaved
   };
   std::vector<KernelCase> cases = {
       {"read", reinterpret_cast<uintptr_t>(memory_read_loop_asm), {src, kSize, 0, 0, 0, 0}},
-      {"write", reinterpret_cast<uintptr_t>(memory_write_loop_asm), {dst, kSize, 0, 0, 0, 0}},
       {"copy", reinterpret_cast<uintptr_t>(memory_copy_loop_asm), {dst, src, kSize, 0, 0, 0}},
       {"read_cache", reinterpret_cast<uintptr_t>(memory_read_cache_loop_asm), {src, kSize, 0, 0, 0, 0}},
-      {"write_cache", reinterpret_cast<uintptr_t>(memory_write_cache_loop_asm), {dst, kSize, 0, 0, 0, 0}},
       {"copy_cache", reinterpret_cast<uintptr_t>(memory_copy_cache_loop_asm), {dst, src, kSize, 0, 0, 0}},
       {"read_reverse", reinterpret_cast<uintptr_t>(memory_read_reverse_loop_asm), {src, kSize, 0, 0, 0, 0}},
-      {"write_reverse", reinterpret_cast<uintptr_t>(memory_write_reverse_loop_asm), {dst, kSize, 0, 0, 0, 0}},
       {"copy_reverse", reinterpret_cast<uintptr_t>(memory_copy_reverse_loop_asm), {dst, src, kSize, 0, 0, 0}},
       {"read_random",
        reinterpret_cast<uintptr_t>(memory_read_random_loop_asm),
        {src, index_data, indices.size(), 0, 0, 0}},
-      {"write_random",
-       reinterpret_cast<uintptr_t>(memory_write_random_loop_asm),
-       {dst, index_data, indices.size(), 0, 0, 0}},
       {"copy_random",
        reinterpret_cast<uintptr_t>(memory_copy_random_loop_asm),
        {dst, src, index_data, indices.size(), 0, 0}},
@@ -445,9 +349,6 @@ TEST(StandardKernelIntegrationTest, StandardAndPatternKernelsPreserveCalleeSaved
     cases.push_back({"read_strided",
                      reinterpret_cast<uintptr_t>(memory_read_strided_phased_loop_asm),
                      {src, span, stride, 2, 0, 0}});
-    cases.push_back({"write_strided",
-                     reinterpret_cast<uintptr_t>(memory_write_strided_phased_loop_asm),
-                     {dst, span, stride, 2, 0, 0}});
     cases.push_back({"copy_strided",
                      reinterpret_cast<uintptr_t>(memory_copy_strided_phased_loop_asm),
                      {dst, src, span, stride, 2, 0}});
@@ -460,76 +361,14 @@ TEST(StandardKernelIntegrationTest, StandardAndPatternKernelsPreserveCalleeSaved
         verify_pattern_callee_saved_registers_asm(entry.function, args[0], args[1], args[2], args[3], args[4], args[5]),
         1u);
   }
-  ASSERT_EQ(setup_latency_chain(source.data(), 1024, 256, 0, LatencyChainMode::GlobalRandom, 12345), EXIT_SUCCESS);
+  constexpr size_t kChainStride = 256;
+  constexpr size_t kChainNodeCount = 4;
+  for (size_t i = 0; i < kChainNodeCount; ++i) {
+    const size_t next_index = (i + 1) % kChainNodeCount;
+    const uintptr_t next_addr = src + next_index * kChainStride;
+    std::memcpy(source.data() + i * kChainStride, &next_addr, sizeof(next_addr));
+  }
   EXPECT_EQ(verify_pattern_callee_saved_registers_asm(reinterpret_cast<uintptr_t>(memory_latency_chase_asm), src, 16, 0,
                                                       0, 0, 0),
             1u);
-}
-
-TEST(StandardKernelIntegrationTest, ExecutorConsumesPlannerAccountingExactly) {
-  constexpr size_t kSize = 513;
-  constexpr size_t kPasses = 3;
-  alignas(64) std::array<unsigned char, kSize> source{};
-  alignas(64) std::array<unsigned char, kSize> destination{};
-  auto timer = HighResTimer::create();
-  ASSERT_TRUE(timer.has_value());
-
-  BenchmarkWorkPlan read_plan = build_benchmark_bandwidth_work_plan(
-      kSize, 4, kPasses, BenchmarkTarget::MainMemory,
-      BenchmarkOperation::Read);
-  ASSERT_EQ(read_plan.status, BenchmarkMeasurementStatus::Measured);
-  fake_read_bytes.store(0, std::memory_order_relaxed);
-  fake_read_calls.store(0, std::memory_order_relaxed);
-  uint64_t checksum = 0;
-  ParallelExecutionMetadata read_metadata;
-  EXPECT_GT(run_read_test_with_plan(source.data(), read_plan, checksum, *timer,
-                                    fake_read_kernel, &read_metadata),
-            0.0);
-  EXPECT_EQ(fake_read_bytes.load(std::memory_order_relaxed),
-            read_plan.total_payload_bytes);
-  EXPECT_EQ(fake_read_calls.load(std::memory_order_relaxed) / kPasses,
-            static_cast<size_t>(read_plan.effective_threads));
-  EXPECT_EQ(read_metadata.created_workers, read_plan.effective_threads);
-  EXPECT_EQ(read_metadata.qos_successful_workers +
-                read_metadata.qos_failed_workers,
-            static_cast<size_t>(read_plan.effective_threads));
-  EXPECT_FALSE(read_metadata.worker_startup_failed);
-
-  BenchmarkWorkPlan copy_plan = build_benchmark_bandwidth_work_plan(
-      kSize, 4, kPasses, BenchmarkTarget::MainMemory,
-      BenchmarkOperation::Copy);
-  ASSERT_EQ(copy_plan.status, BenchmarkMeasurementStatus::Measured);
-  fake_copy_bytes.store(0, std::memory_order_relaxed);
-  fake_copy_calls.store(0, std::memory_order_relaxed);
-  ParallelExecutionMetadata copy_metadata;
-  EXPECT_GT(run_copy_test_with_plan(destination.data(), source.data(), copy_plan,
-                                    *timer, fake_copy_kernel, &copy_metadata),
-            0.0);
-  EXPECT_EQ(fake_copy_bytes.load(std::memory_order_relaxed) * 2,
-            copy_plan.total_payload_bytes);
-  EXPECT_EQ(fake_copy_calls.load(std::memory_order_relaxed) / kPasses,
-            static_cast<size_t>(copy_plan.effective_threads));
-  EXPECT_EQ(copy_metadata.created_workers, copy_plan.effective_threads);
-}
-
-TEST(StandardKernelIntegrationTest, WorkerStartupFailureIsDeterministicAndNotMeasured) {
-  alignas(64) std::array<unsigned char, 4096> buffer{};
-  auto timer = HighResTimer::create();
-  ASSERT_TRUE(timer.has_value());
-  ParallelExecutionMetadata metadata;
-  ParallelExecutionTestControl control;
-  control.fail_before_worker_index = 1;
-  auto make_work = [](size_t, size_t, int, size_t) {
-    return [] {};
-  };
-
-  const double elapsed = run_parallel_test_common(
-      buffer.data(), buffer.size(), 1, 2, *timer, "startup-injection",
-      make_work, nullptr, &metadata, &control);
-
-  EXPECT_EQ(elapsed, 0.0);
-  EXPECT_TRUE(metadata.worker_startup_failed);
-  EXPECT_EQ(metadata.requested_workers, 2);
-  EXPECT_EQ(metadata.created_workers, 1);
-  EXPECT_EQ(metadata.qos_successful_workers + metadata.qos_failed_workers, 1u);
 }

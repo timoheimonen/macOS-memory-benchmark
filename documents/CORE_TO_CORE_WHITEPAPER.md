@@ -12,18 +12,21 @@
 protocol between two POSIX threads. The result includes the complete polling and handoff loop plus coherence and
 scheduler effects; it is not an isolated measurement of one physical cache-line migration or the coherence fabric.
 Software version 0.58.0 introduced the change from fixed work in a fixed scenario order to the auditable
-v2 calibrated/balanced design. Version 0.61.1 introduced distinct 128-byte token and control blocks and the current
-methodology identity. The current implementation retains that design as
-`core2core-v3-calibrated-balanced-auditable-128b-isolation`:
+v2 calibrated/balanced design. Version 0.61.1 introduced distinct 128-byte token and control blocks (`core2core-v3`).
+The current implementation upgrades the audited protocol to unified top-level JSON schema 3 and methodology
+`core2core-v4-arm64-calibrated-balanced-128b-audited`:
 
 - every scheduler-hint scenario receives its own excluded pilot after a long calibration warmup;
 - final warmup, continuous headline, and separate sample windows use pilot-derived duration targets with fixed minimum
-  work;
+  work (`--latency-samples 0` disables sample windows);
 - scenario order rotates across repeated loops;
-- core-to-core mode defaults to three measured loops, without changing other modes' one-loop default;
+- core-to-core mode defaults to three measured loops;
 - the scenario headline is the median P50 of completed continuous loop measurements;
 - CV and MAD describe repeatability, with a diagnostic warning above 7.5% headline CV;
-- JSON schema 2 records the work plan, every attempted loop, completion state, and observed thread hints;
+- unified top-level JSON schema 3 records the work plan, Mach raw-tick timing evidence (`calibration_cpu_raw`,
+  `headline_cpu_raw`, `sample_window_delta_ticks[]`), `build_manifest`, `environment`, bounded loop
+  `checkpoint_lifecycle`, every attempted loop, completion state, `results_complete`, `run_accepted`, and observed
+  thread hints, and is independently verifiable via `script-examples/verify_core_to_core_result.py`;
 - unavailable measurements are status-bearing `null` values, never numeric latency zeroes.
 
 The benchmark still cannot hard-pin threads to exact macOS core IDs. Its results describe a scheduler-influenced token
@@ -160,7 +163,7 @@ For one scenario in one loop:
 4. release the start gate;
 5. execute the calibrated final warmup without timing;
 6. time one continuous calibrated headline window;
-7. time `--latency-samples` separate calibrated sample windows;
+7. time `--latency-samples` separate calibrated sample windows (`0` disables sample windows);
 8. join both workers and validate the headline and all requested sample-window elapsed values as one record.
 
 The responder is given the exact combined number of warmup, headline, and sample-window handoffs, with overflow checks.
@@ -248,13 +251,16 @@ and what each API call reported:
 - `affinity_applied` and raw `affinity_code`;
 - `affinity_tag`.
 
-Schema 2 stores these fields in every loop record, because repeated thread creation can produce different observed
-outcomes. The scenario-level `thread_hints` object retains the first measured loop's values as a compact compatibility
-summary; loop records are authoritative for audit.
+Schema 3 stores these fields in every loop record (`loop_records[].thread_hints.{initiator,responder}`), because repeated
+thread creation can produce different observed outcomes. The scenario-level `thread_hints` object summarizes the
+scenario policy and all-measured-loop outcomes (`qos_requested`, `affinity_requested`, `initiator_affinity_tag`,
+`responder_affinity_tag`, `all_measured_initiator_qos_applied`, `all_measured_responder_qos_applied`,
+`all_measured_initiator_affinity_applied`, `all_measured_responder_affinity_applied`); loop records remain authoritative
+for per-attempt audit.
 
-`affinity_hint_comparison_interpretable` is true only when:
+`interpretation.affinity_hint_comparison_interpretable` is true only when:
 
-1. the command status is `complete`;
+1. the command is accepted (`run_accepted == true`, meaning `status == "complete" && results_complete && !checkpoint_failed`);
 2. at least one measured record requested affinity; and
 3. both workers reported successful affinity-tag API calls in every measured record that requested affinity.
 
@@ -266,16 +272,20 @@ false, differences between affinity scenarios must not be presented as evidence 
 
 ## 7. Completion and Failure Semantics
 
-Measurement status values are `not-run`, `measured`, `interrupted`, `invalid`, and `failed`. A status reason accompanies
+Measurement status values are `not_run`, `measured`, `interrupted`, `invalid`, and `failed`. A status reason accompanies
 non-successful paths. Examples include timer creation failure, invalid/overflowing work, allocation failure, worker
 startup failure, and invalid elapsed time.
 
-The JSON command payload records:
+The unified top-level JSON payload records:
 
-- `status`: `complete`, `interrupted`, or `failed`;
-- `planned_measurements`: scenarios multiplied by requested loops;
-- `completed_measurements`: valid measured loops;
-- `measurements_complete`: true only when the complete command realized every planned measurement.
+- `status`: `complete`, `partial`, `interrupted`, or `failed`;
+- `reason_code`: stable completion or failure reason token;
+- `results_complete`: true only when the complete command realized every planned measurement;
+- `run_accepted`: true only when `status == "complete" && results_complete && !checkpoint_failed`;
+- `counters`: `planned_scenarios`, `completed_scenarios`, `planned_loops`, `attempted_loops`, `completed_loops`,
+  `planned_measurements`, `attempted_measurements`, `terminal_measurements`, `measured_measurements`,
+  `planned_round_trips` (decimal string), and `completed_round_trips` (decimal string);
+- `scenario_order_balance_complete`: true only when `results_complete == true` and `loop_count % 3 == 0`.
 
 Each scenario separately records planned/completed loops and status/reason. Aggregate value arrays include only measured
 values. When no valid continuous headline exists, `headline_round_trip_ns` is `null`. Failed, invalid, interrupted, and
@@ -287,36 +297,58 @@ values.
 
 When a non-empty `--output` target is set, direct execution writes the in-memory audit payload even after a measurement
 failure or graceful interruption, provided a payload was built. An empty direct value disables JSON. Consumers should
-use completion fields rather than treating output presence or process success alone as proof of a complete comparison.
-Parse/preflight or output-target initialization failures occur before the result state exists and leave a requested
-stdout target empty.
+require `results_complete` and `run_accepted` rather than treating output presence or process success alone as proof of a
+complete comparison. Parse/preflight or output-target initialization failures occur before the result state exists and
+leave a requested stdout target empty.
 
-An ordinary direct file target receives one atomic terminal write. Exact target `--output -` emits the same schema-2
-object once to stdout and routes the runtime banner, progress, report, and diagnostics to stderr. Every other non-empty
-value is a file target, including `./-` and flag-shaped names such as `-G`.
+For ordinary direct file targets, `snapshot_interval_loops = K = max(1, ceil(loop_count / 8))`: atomic `"progress"`
+snapshots are written after every `K`th completed loop when `loop_index + 1 < loop_count` (at most eight progress
+writes), followed by one `"terminal"` snapshot (`checkpoint_lifecycle`, `run_policy_version: "bounded-loop-snapshots-v1"`).
+A file checkpoint failure is terminal and never retried (`checkpoint_failed = true`, `reason_code = "checkpoint-write-failed"`,
+`run_accepted = false`, `EXIT_FAILURE`). Exact target `--output -` skips intermediate snapshot serialization
+(`stdout_intermediate_checkpoints_are_lazy: true`) and emits the same schema-3 object once to stdout while routing the
+runtime banner, progress, report, and diagnostics to stderr. Every other non-empty value is a file target, including
+`./-` and flag-shaped names such as `-G`.
 
 ---
 
-## 8. JSON Schema 2
+## 8. JSON Schema 3
 
-The mode identifier remains `analyze_core2core`. The methodology contract is identified independently. The following is
-an abbreviated structural excerpt: scenario entries, loop records, sample-array members, and statistical/hint fields are
-intentionally omitted. Count fields describe the corresponding unabridged payload; the displayed continuous round-trip
-and one-way arrays are complete for the illustrated scenario.
+The mode identifier is top-level `mode: "analyze_core2core"` with `schema_version: 3` and
+`methodology_version: "core2core-v4-arm64-calibrated-balanced-128b-audited"`. The following is an abbreviated structural
+excerpt showing all 22 top-level keys in exact serialized order; remaining scenario entries, loop records, sample-array
+members, and detailed environment/statistical fields are abbreviated.
 
 ```json
 {
+  "schema_version": 3,
+  "mode": "analyze_core2core",
+  "methodology_version": "core2core-v4-arm64-calibrated-balanced-128b-audited",
+  "component_identities": {
+    "version": "core2core-components-v1",
+    "asm_protocol_version": "core2core-arm64-ldar-stlr-128b-v1",
+    "schedule_policy": "cyclic-latin-square-across-count-loops",
+    "run_policy_version": "bounded-loop-snapshots-v1"
+  },
+  "software": {
+    "version": "<software-version>",
+    "timestamp": "YYYY-MM-DDTHH:MM:SSZ"
+  },
+  "build_manifest": {
+    "manifest_version": 1,
+    "status": "available",
+    "reason_code": "valid",
+    "binary_sha256": "<64-hex-sha256>"
+  },
   "configuration": {
-    "mode": "analyze_core2core",
-    "schema_version": 2,
-    "methodology_version": "core2core-v3-calibrated-balanced-auditable-128b-isolation",
     "loop_count": 3,
-    "latency_sample_count": 2,
+    "latency_samples": 2,
     "minimum_warmup_round_trips": 20000,
     "minimum_headline_round_trips": 1000000,
     "minimum_sample_window_round_trips": 2000,
-    "calibration_round_trips": 100000,
+    "maximum_round_trips_per_phase": 100000000,
     "calibration_warmup_round_trips": 1000000,
+    "calibration_round_trips": 100000,
     "warmup_target_seconds": 0.025,
     "headline_target_seconds": 0.25,
     "headline_duration_window_seconds": {
@@ -326,99 +358,219 @@ and one-way arrays are complete for the illustrated scenario.
     "sample_window_target_seconds": 0.001,
     "scenario_schedule": "cyclic-latin-square-across-count-loops",
     "headline_aggregate": "median-p50",
-    "repeatability_cv_warning_pct": 7.5
+    "repeatability_cv_warning_pct": 7.5,
+    "output_file": "core2core.json",
+    "argv": ["./memory_benchmark", "-C", "--count", "3", "--latency-samples", "2", "-o", "core2core.json"],
+    "resolved_sources": {
+      "count": "explicit",
+      "latency_samples": "explicit"
+    }
   },
-  "core_to_core_latency": {
-    "status": "complete",
-    "planned_measurements": 9,
-    "completed_measurements": 9,
-    "measurements_complete": true,
-    "scenarios": [
-      {
-        "name": "no_affinity_hint",
-        "status": "measured",
-        "status_reason": null,
-        "planned_loops": 3,
-        "completed_loops": 3,
-        "work_plan": {
-          "automatic_calibration": true,
-          "calibration_excluded_from_results": true,
-          "calibration_round_trips": 100000,
-          "calibration_elapsed_seconds": 0.01,
-          "calibration_round_trip_ns": 100.0,
-          "warmup_round_trips": 250000,
-          "headline_round_trips": 2500000,
-          "sample_window_round_trips": 10000
-        },
-        "round_trip_ns": {
-          "values": [99.0, 100.0, 101.0],
-          "statistics": {
-            "median": 100.0,
-            "coefficient_of_variation_pct": 1.0,
-            "median_absolute_deviation": 1.0
-          }
-        },
-        "headline_round_trip_ns": 100.0,
-        "headline_statistic": "median-p50-across-completed-continuous-loops",
-        "one_way_estimate_ns": {
-          "values": [49.5, 50.0, 50.5]
-        },
-        "samples_ns": {
-          "values": [100.2, 99.8],
-          "statistics": {"median": 100.0}
-        },
-        "loop_records": [
-          {
-            "loop_index": 0,
-            "order_position": 0,
-            "status": "measured",
-            "status_reason": null,
-            "round_trip_ns": 99.0,
-            "one_way_estimate_ns": 49.5,
-            "headline_elapsed_seconds": 0.2475,
-            "duration_quality": "within-target-window",
-            "sample_window_range": {"start_index": 0, "count": 2},
-            "thread_hints": {
-              "initiator": {"qos_applied": true, "affinity_requested": false},
-              "responder": {"qos_applied": true, "affinity_requested": false}
+  "timing": {
+    "mach_timebase": {
+      "numer": 125,
+      "denom": 3
+    }
+  },
+  "scenarios": [
+    {
+      "name": "no_affinity_hint",
+      "status": "measured",
+      "status_reason": null,
+      "planned_loops": 3,
+      "completed_loops": 3,
+      "work_plan": {
+        "calibrated": true,
+        "calibration_warmup_round_trips": 1000000,
+        "calibration_round_trips": 100000,
+        "calibration_elapsed_seconds": 0.01,
+        "calibration_round_trip_ns": 100.0,
+        "warmup_round_trips": 250000,
+        "headline_round_trips": 2500000,
+        "sample_window_round_trips": 10000
+      },
+      "calibration_cpu_raw": {
+        "start_ticks": "100000",
+        "stop_ticks": "102400",
+        "delta_ticks": "2400",
+        "timebase_numer": 125,
+        "timebase_denom": 3
+      },
+      "round_trip_ns": {
+        "values": [99.0, 100.0, 101.0],
+        "statistics": {
+          "sample_count": 3,
+          "average": 100.0,
+          "min": 99.0,
+          "max": 101.0,
+          "median": 100.0,
+          "p90": 100.8,
+          "p95": 100.9,
+          "p99": 100.98,
+          "stddev": 1.0,
+          "coefficient_of_variation_pct": 1.0,
+          "median_absolute_deviation": 1.0
+        }
+      },
+      "headline_round_trip_ns": 100.0,
+      "headline_statistic": "median-p50",
+      "one_way_estimate_ns": {
+        "values": [49.5, 50.0, 50.5],
+        "statistics": {
+          "sample_count": 3,
+          "average": 50.0,
+          "min": 49.5,
+          "max": 50.5,
+          "median": 50.0,
+          "p90": 50.4,
+          "p95": 50.45,
+          "p99": 50.49,
+          "stddev": 0.5,
+          "coefficient_of_variation_pct": 1.0,
+          "median_absolute_deviation": 0.5
+        }
+      },
+      "samples_ns": {
+        "values": [100.2, 99.8],
+        "statistics": {"sample_count": 2, "median": 100.0}
+      },
+      "thread_hints": {
+        "qos_requested": true,
+        "affinity_requested": false,
+        "initiator_affinity_tag": 0,
+        "responder_affinity_tag": 0,
+        "all_measured_initiator_qos_applied": true,
+        "all_measured_responder_qos_applied": true,
+        "all_measured_initiator_affinity_applied": false,
+        "all_measured_responder_affinity_applied": false
+      },
+      "loop_records": [
+        {
+          "loop_index": 0,
+          "order_position": 0,
+          "status": "measured",
+          "status_reason": null,
+          "headline_elapsed_seconds": 0.2475,
+          "headline_cpu_raw": {
+            "start_ticks": "200000",
+            "stop_ticks": "6140000",
+            "delta_ticks": "5940000",
+            "timebase_numer": 125,
+            "timebase_denom": 3
+          },
+          "round_trip_ns": 99.0,
+          "one_way_estimate_ns": 49.5,
+          "duration_quality": "within-target-window",
+          "sample_window_range": {"start_index": 0, "count": 2},
+          "sample_window_delta_ticks": ["24048", "23952"],
+          "thread_hints": {
+            "initiator": {
+              "qos_applied": true,
+              "qos_code": 0,
+              "affinity_requested": false,
+              "affinity_applied": false,
+              "affinity_code": 0,
+              "affinity_tag": 0
+            },
+            "responder": {
+              "qos_applied": true,
+              "qos_code": 0,
+              "affinity_requested": false,
+              "affinity_applied": false,
+              "affinity_code": 0,
+              "affinity_tag": 0
             }
           }
-        ]
-      }
-    ],
+        }
+      ]
+    }
+  ],
+  "status": "complete",
+  "reason_code": "complete",
+  "results_complete": true,
+  "run_accepted": true,
+  "counters": {
+    "planned_scenarios": 3,
+    "completed_scenarios": 3,
+    "planned_loops": 3,
+    "attempted_loops": 3,
+    "completed_loops": 3,
+    "planned_measurements": 9,
+    "attempted_measurements": 9,
+    "terminal_measurements": 9,
+    "measured_measurements": 9,
+    "planned_round_trips": "34500000",
+    "completed_round_trips": "34500000"
+  },
+  "interruption_requested": false,
+  "scenario_order_balance_complete": true,
+  "diagnostic": null,
+  "interpretation": {
     "hard_pinning_supported": false,
     "affinity_tags_are_hints": true,
-    "affinity_hint_comparison_interpretable": false
+    "affinity_hint_comparison_interpretable": false,
+    "shared_state_isolation_bytes": 128,
+    "sample_windows_run_as_separate_pass_after_headline": true,
+    "comparability_requires": [
+      "same-methodology-version",
+      "same-asm-protocol-version",
+      "same-work-plan",
+      "same-software-version",
+      "sufficiently-similar-hardware",
+      "sufficiently-similar-thermal-and-power-state"
+    ]
   },
-  "execution_time_sec": 4.2,
-  "timestamp": "YYYY-MM-DDTHH:MM:SSZ",
-  "version": "<software-version>"
+  "checkpoint_lifecycle": {
+    "checkpoint_failed": false,
+    "observation_point": "before-current-snapshot-preparation",
+    "prior_file_writer_attempts": 2,
+    "prior_successful_file_writes": 2,
+    "current_request": "terminal",
+    "current_persistence_success": null,
+    "snapshot_interval_loops": 1,
+    "checkpoint_policy": "bounded-loop-snapshots",
+    "file_checkpoint_failure_is_terminal_and_not_retried": true,
+    "stdout_intermediate_checkpoints_are_lazy": true
+  },
+  "environment": {
+    "processor_name": "<processor-name>",
+    "macos_version": "<os-version>",
+    "logical_core_count": 10,
+    "start": {"thermal_state": "nominal"},
+    "end": {"thermal_state": "nominal"}
+  },
+  "quality_warnings": [],
+  "execution_time_sec": 4.2
 }
 ```
 
 The numbers are structural examples, not recorded performance results. Only the first of three scenario entries and its
-first loop record are shown, and the pooled sample array is truncated. Statistical and hint sub-objects are abbreviated
-as well. Actual `thread_hints` objects also contain raw QoS/affinity codes, the `*_applied` booleans, and the affinity tag.
-Statistics contain the full common statistics set when emitted.
+first loop record are shown, and `build_manifest`, `environment`, and `samples_ns.statistics` are abbreviated;
+`samples_ns.statistics` contains the full 11-key common statistics set whenever `values` is non-empty (and `null` when
+`latency_samples == 0` or no measured loops exist).
 
 ### 8.1 Work plan
 
-`work_plan` makes calibration auditable per scenario. `calibration_elapsed_seconds` and
-`calibration_round_trip_ns` describe the excluded pilot; the three resolved round-trip counts describe actual final
-work. A consumer should not assume all scenarios received equal work counts.
+`work_plan` (`calibrated`, `calibration_warmup_round_trips`, `calibration_round_trips`, `calibration_elapsed_seconds`,
+`calibration_round_trip_ns`, `warmup_round_trips`, `headline_round_trips`, `sample_window_round_trips`) makes
+calibration auditable per scenario alongside `calibration_cpu_raw`. A consumer should not assume all scenarios received
+equal work counts.
 
 ### 8.2 Loop records
 
-`loop_records` are the authoritative link between scenario schedule, measurement status, duration quality, pooled sample
-boundaries, and observed worker hints. A measured record's range identifies all sample-window means it contributed; a
-non-measured record contributes none and has range count zero. Nullable values distinguish unavailable results from real
-measured latency.
+`loop_records` are the authoritative link between scenario schedule, measurement status, Mach `headline_cpu_raw`,
+duration quality, pooled sample boundaries (`sample_window_range`), per-window Mach `sample_window_delta_ticks[]`, and
+observed worker hints. A measured record's range identifies all sample-window means it contributed; a non-measured record
+contributes none and has range count zero and an empty `sample_window_delta_ticks` array. Nullable values distinguish
+unavailable results from real measured latency.
 
 ### 8.3 Completion metadata
 
-For comparisons, require `core_to_core_latency.status: "complete"` and `measurements_complete: true`. For
-affinity-scenario interpretation, additionally require `affinity_hint_comparison_interpretable: true` and retain the
-caveat that no physical core IDs are controlled.
+For comparisons, require `schema_version == 3`, `mode == "analyze_core2core"`,
+`methodology_version == "core2core-v4-arm64-calibrated-balanced-128b-audited"`, `status == "complete"`,
+`results_complete == true`, and `run_accepted == true`. For affinity-scenario interpretation, additionally require
+`interpretation.affinity_hint_comparison_interpretable == true` and retain the caveat that no physical core IDs are
+controlled.
 
 ---
 
@@ -430,7 +582,7 @@ memory_benchmark --analyze-core2core [options]
 
 Options:
   -r, --count <n>             Measured loop count (core-to-core default: 3)
-  -n, --latency-samples <n>   Separate sample windows per scenario/loop (default: 1000)
+  -n, --latency-samples <n>   Separate sample windows per scenario/loop (`0` disables; default: 1000)
   -o, --output <target>       Exact - for final stdout JSON; empty disables direct JSON
   -S, --sweep <key=a,b>       Sweep count or latency-samples
   -X, --sweep-max-runs <n>    Generated-run guard (default: 256)
@@ -449,11 +601,12 @@ Cartesian product. Each sweep parameter key may appear only once (duplicates fai
 `sweep parameter specified more than once: <key>`), and combining a direct flag (`--count` or `--latency-samples`) with
 `--sweep` for the same key is rejected as a conflict (`Cannot specify both --<opt> and --sweep <key>`).
 
-The general benchmark loop default remains one; only core-to-core mode defaults to three. At the default 1,000 sample
-windows per scenario and loop, the 1 ms target represents about 9 seconds of sampling across three scenarios and three
-loops. Continuous headlines add about 2.25 seconds, and final warmups, per-scenario calibration, thread startup, and
-scheduler effects add further time. Bare `-C` therefore intentionally runs materially longer than the old single-loop
-default in exchange for an immediate loop median and CV/MAD repeatability evidence.
+Core-to-core mode defaults to three measured loops (matching the three-loop default across all count-supporting modes).
+At the default 1,000 sample windows per scenario and loop, the 1 ms target represents about 9 seconds of sampling
+across three scenarios and three loops. Continuous headlines add about 2.25 seconds, and final warmups, per-scenario
+calibration, thread startup, and scheduler effects add further time. Bare `-C` therefore intentionally runs longer
+for immediate loop median and CV/MAD repeatability evidence; pass `--latency-samples 0` to disable sample windows when
+only the continuous headline is needed.
 
 Examples:
 
@@ -476,12 +629,13 @@ performs the same logical checkpoint transitions without invoking the lazy check
 envelope. The envelope records `configuration.sweep_schema_version: 1`, `status`, `status_reason`, `planned_runs`,
 `attempted_runs`,
 `completed_runs`, and `conclusions_valid`. Every run entry has its own `status` and `status_reason`. Only entries whose
-nested `core_to_core_latency.status` is `complete` and `measurements_complete` is `true` increment `completed_runs`;
-partial, interrupted, and failed entries remain auditable but do not. An interruption or later failure therefore does
-not erase previously checkpointed runs. The authoritative schema-1 sweep acceptance predicate is exactly
-`status == "complete" && conclusions_valid == true`. Producers maintain `completed_runs == planned_runs` for an
-envelope satisfying that predicate; consumers may check the equality separately as a defensive consistency check, but
-it is not an additional completeness condition.
+nested `mode == "analyze_core2core"`, `schema_version == 3`, `status == "complete"`, `results_complete == true`, and
+`run_accepted == true` increment `completed_runs` (`classify_core_to_core_completion` in
+`src/core/sweep/sweep_runner.cpp`); partial, interrupted, unsupported, and failed entries remain auditable but do not. An
+interruption or later failure therefore does not erase previously checkpointed runs. The authoritative schema-1 sweep
+acceptance predicate is exactly `status == "complete" && conclusions_valid == true`. Producers maintain
+`completed_runs == planned_runs` for an envelope satisfying that predicate; consumers may check the equality separately as
+a defensive consistency check, but it is not an additional completeness condition.
 
 ---
 
@@ -489,11 +643,13 @@ it is not an additional completeness condition.
 
 Archived 0.53.x/0.57.x core-to-core files used fixed 20,000/1,000,000/2,000 work and fixed scenario order. Versions
 0.58.0 through 0.61.0 used the calibrated/balanced v2 methodology with 64-byte token/control separation. Version 0.61.1
-advances the methodology identity to v3 for the corrected 128-byte isolation boundary while retaining JSON schema 2.
-The current methodology also uses duration-targeted work, a balanced schedule, a loop-median headline, and explicit
-completion semantics.
+advanced the methodology identity to v3 for the corrected 128-byte isolation boundary with JSON schema 2. The current
+implementation advances the methodology to `core2core-v4-arm64-calibrated-balanced-128b-audited` and unified top-level
+JSON schema 3, preserving the 128-byte isolation layout and ARM64 acquire/release kernels while adding `build_manifest`,
+start/end host `environment`, Mach `cpu_raw` timing (`calibration_cpu_raw`, `headline_cpu_raw`,
+`sample_window_delta_ticks[]`), bounded loop `checkpoint_lifecycle`, `run_accepted`, and `--latency-samples 0` support.
 
-JSON schema version and measurement methodology are separate contracts: schema 2 serializes the audit data but does not
+JSON schema version and measurement methodology are separate contracts: schema 3 serializes the audit data but does not
 itself calibrate work, identify the isolation layout, or define the measurement procedure. Use `methodology_version`,
 not schema version alone, to decide comparability, and do not merge populations with different methodology identifiers
 without explicitly labeling and justifying that difference.
@@ -509,15 +665,28 @@ Relevant deterministic coverage includes:
 
 - work-plan targets derived from an excluded pilot and exact duration-window boundary classification;
 - responder-work overflow rejection before thread startup;
-- scenario-order rotation;
-- loop-record sample ranges that count only samples appended to the pooled population;
-- CLI short/long options, `--option=value` syntax, duplicate flag rejection, supported sweeps, duplicate sweep-key and direct-vs-sweep conflict rejection, and run-count guards;
+- scenario-order rotation and `scenario_order_balance_complete`;
+- loop-record sample ranges (`sample_window_range`) and `sample_window_delta_ticks[]` aligned with `samples_ns`, plus
+  `--latency-samples 0` behavior;
+- CLI short/long options, `--option=value` syntax, duplicate flag rejection, supported sweeps (`count`, `latency-samples`),
+  duplicate sweep-key and direct-vs-sweep conflict rejection, and run-count guards;
 - calibrated console/audit messages;
-- schema-2 work plans, loop records, completion fields, nullable values, and affinity interpretability.
+- `CoreToCoreRunnerTestHooks`, Mach `cpu_raw` capture, bounded `K=max(1,ceil(loop_count/8))` checkpoints, checkpoint
+  failure (`checkpoint-write-failed` -> `run_accepted: false`), and graceful interruption handling;
+- schema-3 work plans, loop records, completion fields, nullable values, `run_accepted`, and affinity interpretability;
+- `SweepRunnerTest` (`tests/test_sweep_runner.cpp`) coverage of `classify_core_to_core_completion()`.
 
-The runner integration test checks responder cleanup when initiator startup fails. Executable CLI integration tests
-exercise the real two-thread ARM64 handoff and check calibrated JSON output, sweep completion metadata, and stdout
-routing. These paths are hardware/runtime-sensitive.
+The runner integration test checks responder cleanup when initiator startup fails and real two-thread execution with
+`--latency-samples 0` and positive sample counts. Executable CLI integration tests (`tests/test_executable_cli.cpp`) and
+the standalone Tier 1–4 acceptance suite (`tests/test_core_to_core_e2e_acceptance.py`) exercise the real two-thread ARM64
+handoff and verify calibrated schema-3 JSON output, bounded checkpoints, sweep completion metadata, stdout routing, and
+graceful `SIGINT`/`SIGTERM` interruption.
+
+Independent artifact verification is provided by `script-examples/verify_core_to_core_result.py` (with `--binary`,
+`--require-raw-timing`, and `--max-work`, default `1,000,000`), tested against the golden schema-3 fixture
+`tests/fixtures/core2core-schema-v3-complete-current.json` and semantic/tamper mutations in
+`tests/test_core_to_core_verifier.py` (`make test-core2core-verifier`, wired into `make test-all`). These paths cover
+both pure contract logic and hardware/runtime-sensitive behavior.
 
 For manual validation, prefer several loops and inspect:
 
@@ -567,8 +736,12 @@ For manual validation, prefer several loops and inspect:
 | `CORE_TO_CORE_SAMPLE_WINDOW_ROUND_TRIPS` | 2,000 | Sample-window minimum |
 | `CORE_TO_CORE_MAX_ROUND_TRIPS` | 100,000,000 | Independent cap for each resolved phase count |
 | `CORE_TO_CORE_CV_WARNING_PCT` | 7.5 | Headline repeatability warning threshold |
-| `CORE_TO_CORE_JSON_SCHEMA_VERSION` | 2 | Core-to-core schema version |
-| `CORE_TO_CORE_METHODOLOGY_VERSION` | `core2core-v3-calibrated-balanced-auditable-128b-isolation` | Methodology identifier |
+| `CORE_TO_CORE_JSON_SCHEMA_VERSION` | 3 | Core-to-core schema version |
+| `CORE_TO_CORE_METHODOLOGY_VERSION` | `core2core-v4-arm64-calibrated-balanced-128b-audited` | Methodology identifier |
+| `CORE_TO_CORE_COMPONENT_IDENTITY_VERSION` | `core2core-components-v1` | Component identity version |
+| `CORE_TO_CORE_ASM_PROTOCOL_VERSION` | `core2core-arm64-ldar-stlr-128b-v1` | ARM64 acquire/release 128B protocol version |
+| `CORE_TO_CORE_SCHEDULE_POLICY` | `cyclic-latin-square-across-count-loops` | Scenario order rotation policy |
+| `CORE_TO_CORE_RUN_POLICY_VERSION` | `bounded-loop-snapshots-v1` | Bounded completed-loop checkpoint policy |
 
 ---
 
@@ -576,21 +749,31 @@ For manual validation, prefer several loops and inspect:
 
 | File | Role |
 |---|---|
-| `src/benchmark/core_to_core_latency.h` | Public configuration, status, work-plan, loop-record, and result types |
-| `src/benchmark/core_to_core_latency_internal.h` | Planner/scheduler/runner testable interface |
-| `src/benchmark/core_to_core_latency_runner.cpp` | Calibration, worker execution, schedule, statistics, and console report |
-| `src/benchmark/core_to_core_latency_cli.cpp` | Descriptor-driven standalone parsing (`cli_parser.h`), sweep/conflict validation, exception containment, command output-session ownership, and signal-mask setup |
-| `src/benchmark/core_to_core_latency_json.cpp` | Schema 2 serialization and affinity interpretability |
-| `src/benchmark/core_to_core_sweep_runner.cpp` | Cartesian sweep execution, logical checkpoints, and final-envelope retention |
+| `src/core_to_core/core_to_core_latency.h` | Public configuration, status, work-plan, loop-record, and result types |
+| `src/core_to_core/core_to_core_latency_internal.h` | Planner/scheduler/runner testable interface (`CoreToCoreRunnerTestHooks`) |
+| `src/core_to_core/core_to_core_latency_runner.cpp` | Calibration, worker execution, schedule, bounded checkpoints, statistics, and console report |
+| `src/core_to_core/core_to_core_latency_cli.cpp` | Descriptor-driven standalone parsing (`cli_parser.h`), `--latency-samples 0` support, sweep/conflict validation, exception containment, command output-session ownership, and signal-mask setup |
+| `src/core_to_core/core_to_core_latency_json.h` / `.cpp` | Schema 3 serialization (22 top-level keys, `build_manifest`, `environment`, Mach `cpu_raw`, `checkpoint_lifecycle`, and affinity interpretability) |
+| `src/core_to_core/core_to_core_sweep_runner.h` / `.cpp` | Cartesian sweep execution, logical checkpoints, and final-envelope retention |
+| `src/core/audit/build_manifest.h` / `.cpp` | Runtime provenance manifest builder (`build_runtime_provenance_manifest_json`) |
+| `src/core/audit/checkpoint_policy.h` | Bounded loop checkpoint cadence (`K=max(1,ceil(N/8))`) and `checkpoint_lifecycle` builder |
+| `src/core/audit/host_environment.h` / `.mm` | Start/end `NSProcessInfo` thermal/power/memory snapshot and runtime executable SHA-256 |
 | `src/core/config/cli_parser.cpp` | Shared descriptor-driven CLI option parser and error formatter |
-| `src/core/config/constants.h` | Shared-state isolation and core-to-core methodology constants |
+| `src/core/config/constants.h` | Shared-state isolation and core-to-core methodology/schema-3 constants |
 | `src/core/config/sweep_utils.cpp` | Shared sweep-value parsing and Cartesian run-count validation |
+| `src/core/sweep/sweep_runner.cpp` | Shared sweep engine and Schema-3 `classify_core_to_core_completion()` |
 | `src/asm/core_to_core_latency.s` | ARM64 initiator/responder hot loops |
 | `src/output/console/messages/core_to_core_messages.cpp` | User-facing core-to-core messages |
 | `src/output/json/json_output/file_writer.cpp` | Shared atomic temporary-file-and-rename writer |
 | `src/output/json/json_output/json_output_session.cpp` | File/stdout target ownership, lazy checkpoint dispatch, and human-stream routing |
+| `script-examples/verify_core_to_core_result.py` | Independent Python schema-3 direct and schema-1 sweep artifact verifier |
+| `script-examples/cpu_verify_common.py` | Shared strict JSON, Mach timing, statistics, manifest, environment, and sweep checks |
 | `tests/test_cli_parser.cpp` | Shared CLI option parser and `--option=value` coverage |
-| `tests/test_core_to_core_cli.cpp` | CLI and sweep/conflict validation coverage |
+| `tests/test_core_to_core_cli.cpp` | CLI (`--latency-samples 0`) and sweep/conflict validation coverage |
 | `tests/test_core_to_core_messages.cpp` | Console message contract coverage |
-| `tests/test_core_to_core_runner.cpp` | Calibration, schedule, and hardware integration coverage |
-| `tests/test_json_schema.cpp` | Core-to-core schema and audit-trail coverage |
+| `tests/test_core_to_core_runner.cpp` | Calibration, schedule, `CoreToCoreRunnerTestHooks`, bounded checkpoints, and hardware integration coverage |
+| `tests/test_json_schema.cpp` | Core-to-core schema-3 and audit-trail coverage |
+| `tests/test_sweep_runner.cpp` | `classify_core_to_core_completion()` schema-3 coverage |
+| `tests/test_executable_cli.cpp` | Executable-level CLI and live `-C` direct/sweep integration coverage |
+| `tests/test_core_to_core_verifier.py` | Independent verifier unit, fixture, lifecycle, sweep, and tamper-mutation suite |
+| `tests/test_core_to_core_e2e_acceptance.py` | Standalone Tier 1–4 live-binary core-to-core E2E acceptance suite |

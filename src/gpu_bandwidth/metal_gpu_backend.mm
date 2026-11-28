@@ -1525,6 +1525,10 @@ std::unique_ptr<GpuBackend> create_metal_gpu_backend() {
   return std::make_unique<MetalGpuBackend>();
 }
 
+const char* canonical_gpu_kernel_revision() noexcept {
+  return GpuKernelContract::kRevision;
+}
+
 std::string canonical_gpu_kernel_source_sha256() {
   return HashUtils::sha256_hex(GpuKernelContract::kSource);
 }

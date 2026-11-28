@@ -24,7 +24,7 @@
 #include <cstddef>
 #include <vector>
 
-#include "benchmark/sweep_runner.h"
+#include "core/sweep/sweep_runner.h"
 #include "third_party/nlohmann/json.hpp"
 
 struct LlmMemoryConfig;

@@ -72,42 +72,76 @@ def load_tlb_json(path: Path):
   with path.open("r", encoding="utf-8") as handle:
     data = json.load(handle)
 
-  if data.get("mode") == "gpu_bandwidth" and data.get("schema_version") == 1:
-    raise RuntimeError(
-        "GPU bandwidth schema 1 is not supported by the analyze-TLB plotter.")
+  if not isinstance(data, dict):
+    raise RuntimeError("Top-level JSON value must be an object.")
 
-  config = data.get("configuration", {})
-  mode = config.get("mode")
-  if mode != "analyze_tlb":
+  if data.get("mode") == "gpu_bandwidth":
     raise RuntimeError(
-        f"Unsupported configuration.mode '{mode}'. Expected 'analyze_tlb'.")
+        f"GPU bandwidth schema {data.get('schema_version')} is not supported by the analyze-TLB plotter.")
 
-  schema_version = config.get("schema_version", 1)
-  if not isinstance(schema_version, int) or isinstance(schema_version, bool):
-    raise RuntimeError("configuration.schema_version must be an integer when present.")
-  if schema_version < 1 or schema_version > 4:
-    raise RuntimeError(
-        f"Unsupported analyze-TLB schema version {schema_version}; supported versions are 1-4.")
+  if "mode" in data or "schema_version" in data:
+    mode = data.get("mode")
+    if mode != "analyze_tlb":
+      raise RuntimeError(
+          f"Unsupported mode '{mode}'. Expected 'analyze_tlb'.")
+    schema_version = data.get("schema_version")
+    if not isinstance(schema_version, int) or isinstance(schema_version, bool):
+      raise RuntimeError("schema_version must be an integer when present.")
+    if schema_version != 5:
+      raise RuntimeError(
+          f"Unsupported analyze-TLB schema version {schema_version}; supported versions are 1-5.")
+    if (
+        data.get("status") != "complete"
+        or data.get("results_complete") is not True
+        or data.get("run_accepted") is not True
+        or data.get("conclusions_valid") is not True
+    ):
+      raise RuntimeError(
+          "Refusing to plot incomplete or unaccepted analyze-TLB schema-5 result "
+          f"(status={data.get('status')!r}, results_complete={data.get('results_complete')!r}, "
+          f"run_accepted={data.get('run_accepted')!r}, "
+          f"conclusions_valid={data.get('conclusions_valid')!r}).")
+    config = data.get("configuration")
+    if not isinstance(config, dict):
+      raise RuntimeError("Missing 'configuration' object in JSON.")
+    if not isinstance(data.get("environment"), dict):
+      raise RuntimeError("Missing 'environment' object in JSON.")
+    tlb = data
+  else:
+    config = data.get("configuration", {})
+    if not isinstance(config, dict):
+      raise RuntimeError("Missing 'configuration' object in JSON.")
+    mode = config.get("mode")
+    if mode != "analyze_tlb":
+      raise RuntimeError(
+          f"Unsupported configuration.mode '{mode}'. Expected 'analyze_tlb'.")
 
-  tlb = data.get("tlb_analysis")
-  if not isinstance(tlb, dict):
-    raise RuntimeError("Missing 'tlb_analysis' object in JSON.")
+    schema_version = config.get("schema_version", 1)
+    if not isinstance(schema_version, int) or isinstance(schema_version, bool):
+      raise RuntimeError("configuration.schema_version must be an integer when present.")
+    if schema_version < 1 or schema_version > 4:
+      raise RuntimeError(
+          f"Unsupported analyze-TLB schema version {schema_version}; supported versions are 1-5.")
+
+    tlb = data.get("tlb_analysis")
+    if not isinstance(tlb, dict):
+      raise RuntimeError("Missing 'tlb_analysis' object in JSON.")
 
   sweep = tlb.get("sweep")
   if not isinstance(sweep, list) or len(sweep) == 0:
-    raise RuntimeError("Missing or empty 'tlb_analysis.sweep' array.")
+    raise RuntimeError("Missing or empty 'sweep' array.")
 
   points = []
   for entry in sweep:
     locality_kb = int(entry["locality_kb"])
-    if schema_version == 4:
+    if schema_version >= 4:
       spread_value = entry.get("spread_p50_latency_ns")
       loop_values = entry.get("spread_loop_latencies_ns", [])
     else:
       spread_value = entry.get("spread_p50_latency_ns", entry.get("p50_latency_ns"))
       loop_values = entry.get("spread_loop_latencies_ns", entry.get("loop_latencies_ns", []))
     if spread_value is None:
-      required_field = "spread_p50_latency_ns" if schema_version == 4 else "a supported spread P50 field"
+      required_field = "spread_p50_latency_ns" if schema_version >= 4 else "a supported spread P50 field"
       raise RuntimeError(f"Sweep point is missing {required_field}.")
     spread_latency_ns = float(spread_value)
     packed_latency = entry.get("packed_p50_latency_ns")
@@ -225,10 +259,34 @@ def main():
     l2_kb = int(l2.get("boundary_locality_kb", 0))
     draw_vertical_marker(ax, l2_kb, f"L2 boundary ({format_kb(l2_kb)})", "#d97706", "--")
 
-  cpu_name = config.get("cpu_name", "Unknown CPU")
+  raw_top_schema = data.get("schema_version")
+  if isinstance(raw_top_schema, int) and not isinstance(raw_top_schema, bool):
+    schema_version = raw_top_schema
+  else:
+    schema_version = int(config.get("schema_version", 1))
+
+  if schema_version >= 5:
+    environment = data.get("environment", {})
+    cpu_name = environment.get("processor_name") or "Unknown CPU"
+    raw_page_size = environment.get("page_size_bytes", 0)
+    if isinstance(raw_page_size, bool):
+      page_size_bytes = 0
+    elif isinstance(raw_page_size, (int, float)):
+      page_size_bytes = int(raw_page_size)
+    elif isinstance(raw_page_size, str):
+      try:
+        page_size_bytes = int(raw_page_size)
+      except ValueError:
+        page_size_bytes = 0
+    else:
+      page_size_bytes = 0
+  else:
+    cpu_name = config.get("cpu_name", "Unknown CPU")
+    raw_page_size = config.get("page_size_bytes", 0)
+    page_size_bytes = int(raw_page_size) if isinstance(raw_page_size, (int, float)) and not isinstance(raw_page_size, bool) else 0
+
   stride_bytes = config.get("latency_stride_bytes", "?")
-  page_size_bytes = config.get("page_size_bytes", 0)
-  page_size_kb = int(round(float(page_size_bytes) / 1024.0)) if isinstance(page_size_bytes, (int, float)) else 0
+  page_size_kb = int(round(float(page_size_bytes) / 1024.0)) if page_size_bytes > 0 else 0
 
   ax.set_xscale("log", base=2)
   power_of_two_ticks = [value for value in x_kb if value > 0 and (value & (value - 1)) == 0]
@@ -265,7 +323,6 @@ def main():
     note_lines.append(f"Rejected boundary candidates: {rejected_candidates}")
   note_lines.append("Raw spread/packed curves are cache-hot, not direct DRAM latency")
 
-  schema_version = int(config.get("schema_version", 1))
   paired_large = tlb.get("large_locality_paired_comparison", {})
   if paired_large.get("available") and "translation_delta_p50_ns" in paired_large:
     footprint_bytes = paired_large.get("active_cache_line_footprint_bytes")

@@ -62,7 +62,7 @@ ASM_SRCS := $(sort $(wildcard $(SRC_DIR)/asm/*.s))
 # Object files (derived from source files, maintaining directory structure)
 # main.cpp -> main.o
 # src/timer.cpp -> src/timer.o
-# memory_copy.s / memory_read.s / memory_write.s / memory_latency.s -> *.o
+# memory_copy.s / memory_read.s / memory_write_pattern.s / memory_latency.s -> *.o
 OBJ_FILES := $(ALL_CPP_SRCS:.cpp=.o) $(OBJCXX_SRCS:.mm=.o) $(ASM_SRCS:.s=.o)
 
 # Target executable name
@@ -158,12 +158,35 @@ test-script-examples:
 test-llm-verifier:
 	python3 -m unittest -v tests/test_llm_result_verifier.py
 
-# All tests (unit, integration, bundled examples, and independent LLM verifier)
+# Independent CPU bandwidth, CPU latency, and patterns artifact contract and mutation tests.
+test-patterns-verifier:
+	python3 -m unittest -v tests/test_patterns_verifier.py
+
+test-cpu-verifiers:
+	python3 -m unittest -v tests/test_cpu_bandwidth_verifier.py tests/test_cpu_latency_verifier.py tests/test_patterns_verifier.py
+
+# Independent TLB schema-5 and sweep-envelope artifact contract and mutation tests.
+test-tlb-verifier:
+	python3 -m unittest -v tests/test_tlb_verifier.py
+
+# Independent core-to-core schema-3 and sweep-envelope artifact contract and mutation tests.
+test-core2core-verifier:
+	python3 -m unittest -v tests/test_core_to_core_verifier.py
+
+# Independent GPU bandwidth schema-2 artifact contract and mutation tests.
+test-gpu-verifier:
+	python3 -m unittest -v tests/test_gpu_bandwidth_verifier.py
+
+# All tests (unit, integration, bundled examples, LLM verifier, CPU verifiers, TLB verifier, core-to-core verifier, and GPU verifier)
 test-all: $(TARGET) $(TEST_TARGET)
-	@echo "Running all tests (unit + integration + bundled examples + LLM verifier)..."
+	@echo "Running all tests (unit + integration + bundled examples + LLM verifier + CPU verifiers + TLB verifier + core-to-core verifier + GPU verifier)..."
 	./$(TEST_TARGET)
 	$(MAKE) test-script-examples
 	$(MAKE) test-llm-verifier
+	$(MAKE) test-cpu-verifiers
+	$(MAKE) test-tlb-verifier
+	$(MAKE) test-core2core-verifier
+	$(MAKE) test-gpu-verifier
 
 # Reproducible production C++ source coverage in an isolated /tmp build.
 coverage-unit:
@@ -241,7 +264,7 @@ uninstall:
 	@echo "$(TARGET) uninstalled successfully."
 
 # Define targets that don't correspond to files
-.PHONY: all clean test test-integration test-script-examples test-llm-verifier test-all \
+.PHONY: all clean test test-integration test-script-examples test-llm-verifier test-cpu-verifiers test-patterns-verifier test-tlb-verifier test-core2core-verifier test-gpu-verifier test-all \
 	coverage-unit coverage-all clean-test docs clean-docs install uninstall
 
 # Missing dependency files are expected on a clean tree. Existing files carry

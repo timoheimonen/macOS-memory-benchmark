@@ -62,24 +62,9 @@ std::string error_option_not_allowed_in_mode(const std::string& option,
 
 const std::string& error_missing_primary_mode() {
   static const std::string msg =
-      "A primary mode option is required (--benchmark, --patterns, --analyze-tlb, "
-      "--analyze-core2core, --gpu-bandwidth, or --llm-memory)";
-  return msg;
-}
-
-std::string error_patterns_incompatible_option(const std::string& option) {
-  return "--patterns cannot be used with " + option +
-         " (pattern benchmarks do not run cache or latency tests)";
-}
-
-std::string error_only_bandwidth_incompatible_option(const std::string& option) {
-  return "--only-bandwidth cannot be used with " + option +
-         " (option is only relevant for latency tests)";
-}
-
-const std::string& error_only_latency_with_threads() {
-  static const std::string msg =
-      "--only-latency cannot be used with --threads (latency tests are single-threaded)";
+      "A primary mode option is required (--cpu-bandwidth, --cpu-latency, "
+      "--patterns, --analyze-tlb, --analyze-core2core, --gpu-bandwidth, or "
+      "--llm-memory)";
   return msg;
 }
 
@@ -114,6 +99,10 @@ std::string reason_positive_int_range(long long max_val) {
   return "must be between 1 and " + std::to_string(max_val);
 }
 
+std::string reason_nonnegative_int_range(long long max_val) {
+  return "must be between 0 and " + std::to_string(max_val);
+}
+
 const std::string& reason_tlb_density_invalid() {
   static const std::string reason = "must be one of: low, medium, high";
   return reason;
@@ -140,12 +129,6 @@ std::string reason_unsupported_core_to_core_sweep_parameter(const std::string& p
 std::string error_buffer_size_calculation(unsigned long size_mb) {
   std::ostringstream oss;
   oss << "Buffer size calculation error (" << size_mb << " MB).";
-  return oss.str();
-}
-
-std::string error_buffer_size_too_small(size_t size_bytes) {
-  std::ostringstream oss;
-  oss << "Final buffer size (" << size_bytes << " bytes) is too small.";
   return oss.str();
 }
 
@@ -263,8 +246,8 @@ const std::string& error_analyze_tlb_must_be_used_alone() {
 
 const std::string& error_seed_requires_supported_mode() {
   static const std::string msg =
-      "--seed requires --benchmark, --patterns, --analyze-tlb, "
-      "--gpu-bandwidth, or --llm-memory";
+      "--seed requires --cpu-bandwidth, --cpu-latency, --patterns, "
+      "--analyze-tlb, --gpu-bandwidth, or --llm-memory";
   return msg;
 }
 
@@ -326,16 +309,6 @@ std::string error_mach_timebase_info_failed(const std::string& error_details) {
   return "mach_timebase_info failed: " + error_details;
 }
 
-std::string error_benchmark_tests(const std::string& error) {
-  return "Error during benchmark tests: " + error;
-}
-
-std::string error_benchmark_loop(int loop, const std::string& error) {
-  std::ostringstream oss;
-  oss << "Error during benchmark loop " << loop << ": " << error;
-  return oss.str();
-}
-
 std::string error_file_write_failed(const std::string& file_path, const std::string& error_details) {
   return "Failed to write file \"" + file_path + "\": " + error_details;
 }
@@ -391,70 +364,8 @@ std::string error_file_directory_creation_failed(const std::string& dir_path, co
   return "Failed to create directory \"" + dir_path + "\": " + error_details;
 }
 
-std::string error_stride_too_small() {
-  return "stride must be >= 32 bytes";
-}
-
-std::string error_indices_empty() {
-  return "indices vector is empty";
-}
-
-std::string error_index_out_of_bounds(size_t index, size_t index_value, size_t buffer_size) {
-  std::ostringstream oss;
-  oss << "index " << index << " (" << index_value << ") exceeds buffer size " << buffer_size;
-  return oss.str();
-}
-
-std::string error_index_not_aligned(size_t index, size_t index_value) {
-  std::ostringstream oss;
-  oss << "index " << index << " (" << index_value << ") is not 32-byte aligned";
-  return oss.str();
-}
-
-std::string error_buffer_too_small_strided(size_t min_bytes) {
-  std::ostringstream oss;
-  oss << "Buffer too small for strided access (minimum " << min_bytes << " bytes)";
-  return oss.str();
-}
-
 std::string error_buffer_size_zero(const std::string& buffer_name) {
   return "Buffer size is zero for " + buffer_name;
-}
-
-const std::string& error_main_buffer_size_zero() {
-  static const std::string msg = "Main buffer size is zero";
-  return msg;
-}
-
-const std::string& error_buffer_size_overflow_calculation() {
-  static const std::string msg = "Buffer size too large, would overflow when calculating total memory";
-  return msg;
-}
-
-const std::string& error_total_memory_overflow() {
-  static const std::string msg = "Total memory requirement would overflow";
-  return msg;
-}
-
-std::string error_total_memory_exceeds_limit(unsigned long total_mb, unsigned long max_mb) {
-  std::ostringstream oss;
-  oss << "Total memory requirement (" << total_mb << " MB) exceeds maximum allowed (" << max_mb << " MB)";
-  return oss.str();
-}
-
-const std::string& error_main_buffers_not_allocated() {
-  static const std::string msg = "Main buffers not allocated";
-  return msg;
-}
-
-const std::string& error_buffer_pointer_null_latency_chain() {
-  static const std::string msg = "Buffer pointer is null for latency chain setup";
-  return msg;
-}
-
-const std::string& error_stride_zero_latency_chain() {
-  static const std::string msg = "Stride is zero for latency chain setup";
-  return msg;
 }
 
 std::string error_buffer_stride_invalid_latency_chain(size_t num_pointers, size_t buffer_size, size_t stride) {
@@ -464,120 +375,8 @@ std::string error_buffer_stride_invalid_latency_chain(size_t num_pointers, size_
   return oss.str();
 }
 
-const std::string& error_buffer_too_small_for_pointers() {
-  static const std::string msg = "Buffer size too small to store pointers";
-  return msg;
-}
-
-std::string error_offset_exceeds_bounds(size_t offset, size_t max_offset) {
-  std::ostringstream oss;
-  oss << "Calculated offset exceeds buffer bounds (offset=" << offset << ", max=" << max_offset << ")";
-  return oss.str();
-}
-
-std::string error_next_pointer_offset_exceeds_bounds(size_t offset, size_t max_offset) {
-  std::ostringstream oss;
-  oss << "Next pointer offset exceeds buffer bounds (offset=" << offset << ", max=" << max_offset << ")";
-  return oss.str();
-}
-
-const std::string& error_source_buffer_null() {
-  static const std::string msg = "Source buffer pointer is null";
-  return msg;
-}
-
-const std::string& error_destination_buffer_null() {
-  static const std::string msg = "Destination buffer pointer is null";
-  return msg;
-}
-
-const std::string& error_buffer_size_zero_generic() {
-  static const std::string msg = "Buffer size is zero";
-  return msg;
-}
-
-const std::string& error_calculated_custom_buffer_size_zero() {
-  static const std::string msg = "Calculated custom buffer size is zero";
-  return msg;
-}
-
-const std::string& error_l1_cache_size_overflow() {
-  static const std::string msg = "L1 cache size too large, would overflow when calculating buffer size";
-  return msg;
-}
-
-const std::string& error_l2_cache_size_overflow() {
-  static const std::string msg = "L2 cache size too large, would overflow when calculating buffer size";
-  return msg;
-}
-
-const std::string& error_calculated_l1_buffer_size_zero() {
-  static const std::string msg = "Calculated L1 buffer size is zero";
-  return msg;
-}
-
-const std::string& error_calculated_l2_buffer_size_zero() {
-  static const std::string msg = "Calculated L2 buffer size is zero";
-  return msg;
-}
-
-const std::string& error_latency_access_count_overflow() {
-  static const std::string msg = "Calculated latency access count would overflow";
-  return msg;
-}
-
-const std::string& error_latency_access_count_negative() {
-  static const std::string msg = "Calculated latency access count is negative";
-  return msg;
-}
-
-const std::string& error_incompatible_flags() {
-  static const std::string msg = "--only-bandwidth and --only-latency are mutually exclusive (cannot use both together)";
-  return msg;
-}
-
-const std::string& error_only_flags_with_patterns() {
-  static const std::string msg = "--only-bandwidth and --only-latency cannot be used with --patterns (pattern benchmarks are a separate execution mode)";
-  return msg;
-}
-
-const std::string& error_only_bandwidth_with_cache_size() {
-  static const std::string msg = "--only-bandwidth cannot be used with --cache-size (cache-size is only relevant for latency tests)";
-  return msg;
-}
-
-const std::string& error_only_bandwidth_with_latency_samples() {
-  static const std::string msg = "--only-bandwidth cannot be used with --latency-samples (latency-samples is only relevant for latency tests)";
-  return msg;
-}
-
-const std::string& error_buffersize_zero_requires_only_latency() {
-  static const std::string msg = "--buffer-size 0 is only allowed with --only-latency";
-  return msg;
-}
-
-const std::string& error_cache_size_zero_requires_only_latency() {
-  static const std::string msg = "--cache-size 0 is only allowed with --only-latency";
-  return msg;
-}
-
-const std::string& error_only_latency_requires_latency_target() {
-  static const std::string msg = "--only-latency requires at least one target enabled: main memory (--buffer-size > 0) or cache (--cache-size > 0 or omit --cache-size)";
-  return msg;
-}
-
-const std::string& error_only_latency_with_iterations() {
-  static const std::string msg = "--only-latency cannot be used with --iterations (iterations is only relevant for bandwidth tests)";
-  return msg;
-}
-
 std::string error_mutually_exclusive_modes(const std::string& mode1, const std::string& mode2) {
   return mode1 + " and " + mode2 + " are mutually exclusive (cannot use both together)";
-}
-
-const std::string& error_only_flags_require_benchmark() {
-  static const std::string msg = "--only-bandwidth and --only-latency require --benchmark flag";
-  return msg;
 }
 
 const std::string& error_sweep_requires_parameter() {

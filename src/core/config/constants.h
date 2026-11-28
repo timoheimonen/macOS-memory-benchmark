@@ -22,13 +22,10 @@
  * suite, organized into logical categories for maintainability and clarity.
  *
  * Constant categories:
- * - Buffer size factors: Scaling factors for cache-level buffer sizing
  * - Memory limits: System memory usage constraints and fallbacks
  * - Cache size limits: Validation ranges for cache size specifications
  * - Size conversions: Unit conversion factors (KB, MB, cache lines)
  * - Latency test parameters: Stride values and buffer size requirements
- * - Access count defaults: Number of operations for latency measurements
- * - Execution parameters: Thread counts and iteration multipliers
  * - Default values: User-configurable parameter defaults
  * - Bandwidth calculations: Constants for throughput computation
  * - Output formatting: Display precision for various metric types
@@ -55,14 +52,9 @@
  * usage context.
  */
 namespace Constants {
-  // Buffer size factors
-  constexpr double L1_BUFFER_SIZE_FACTOR = 1.0;  // Use 100% of L1 cache size
-  constexpr double L2_BUFFER_SIZE_FACTOR = 1.0;  // Use 100% of L2 cache size
-  
   // Memory limit constants
   constexpr double MEMORY_LIMIT_FACTOR = 0.80;  // Use 80% of available memory
   constexpr unsigned long FALLBACK_TOTAL_LIMIT_MB = 2048;  // Fallback if memory detection fails
-  constexpr unsigned long MINIMUM_LIMIT_MB_PER_BUFFER = 64;  // Minimum buffer size limit
   
   // Cache size limits (in KB)
   constexpr long long MIN_CACHE_SIZE_KB = 16;  // Minimum cache size (page size on macOS)
@@ -87,15 +79,6 @@ namespace Constants {
   // Default buffer size (MB) - used for scaling latency accesses
   constexpr unsigned long DEFAULT_BUFFER_SIZE_MB = 512;
   
-  // Latency access count constants
-  constexpr size_t BASE_LATENCY_ACCESSES = 200 * 1000 * 1000;  // Base accesses for 512MB buffer
-  constexpr size_t L1_LATENCY_ACCESSES = 100 * 1000 * 1000;  // L1 cache latency test accesses
-  constexpr size_t L2_LATENCY_ACCESSES = 50 * 1000 * 1000;  // L2 cache latency test accesses
-  constexpr size_t CUSTOM_LATENCY_ACCESSES = 100 * 1000 * 1000;  // Custom cache latency test accesses
-  
-  // Benchmark execution constants
-  constexpr int SINGLE_THREAD = 1;  // Single-threaded execution for cache tests
-  
   // Default configuration values
   constexpr int DEFAULT_ITERATIONS = 1000;  // Initial calibration pilot/fallback; fixed only with --iterations
   constexpr int DEFAULT_LOOP_COUNT = 1;     // Default number of full benchmark loops
@@ -108,22 +91,10 @@ namespace Constants {
   constexpr size_t BANDWIDTH_CALIBRATION_MAX_CORRECTIONS = 2;
   constexpr size_t BANDWIDTH_CALIBRATION_MIN_PILOT_BYTES = 8 * BYTES_PER_MB;
   constexpr size_t BANDWIDTH_CALIBRATION_MAX_PASSES = 1000000000;
-  constexpr double BENCHMARK_CALIBRATION_TARGET_SECONDS =
-      BANDWIDTH_CALIBRATION_TARGET_SECONDS;
-  constexpr double BENCHMARK_CALIBRATION_MIN_SECONDS =
-      BANDWIDTH_CALIBRATION_MIN_SECONDS;
-  constexpr double BENCHMARK_CALIBRATION_MAX_SECONDS =
-      BANDWIDTH_CALIBRATION_MAX_SECONDS;
-  constexpr size_t BENCHMARK_CALIBRATION_MAX_CORRECTIONS =
-      BANDWIDTH_CALIBRATION_MAX_CORRECTIONS;
-  constexpr size_t BENCHMARK_CALIBRATION_MIN_PILOT_BYTES =
-      BANDWIDTH_CALIBRATION_MIN_PILOT_BYTES;
-  constexpr size_t BENCHMARK_CALIBRATION_MAX_PASSES =
-      BANDWIDTH_CALIBRATION_MAX_PASSES;
 
   // Standalone GPU memory-bandwidth mode. The calibration values are aliases
   // of the shared bandwidth policy; the dispatch, payload, and grid limits are
-  // methodology guardrails serialized by GPU schema v1.
+  // methodology guardrails serialized by GPU schema 2.
   constexpr unsigned long GPU_DEFAULT_BUFFER_SIZE_MB =
       DEFAULT_BUFFER_SIZE_MB;
   constexpr unsigned long GPU_MIN_BUFFER_SIZE_MB = 64;
@@ -144,14 +115,34 @@ namespace Constants {
   constexpr size_t GPU_VECTOR_WIDTH_BYTES = 16;
   constexpr size_t GPU_THREADS_PER_THREADGROUP_CAP = 256;
   constexpr size_t GPU_MAX_THREADGROUPS_PER_GRID = 8192;
+  // Maximum timed measurements in one GPU run. Every loop times one read, one
+  // write, and one copy measurement, so --count is bounded by this value
+  // divided by the operation count. The runner builds the complete measurement
+  // schedule in memory once a run is admitted to resource allocation and
+  // publishes it only when that allocation succeeds. The independent
+  // GPU verifier rejects more measurements than this, and its input-size and
+  // JSON-node limits are reached at far smaller loop counts.
+  constexpr size_t GPU_MAX_MEASUREMENTS = 100000;
+  // Largest accepted GPU --count: the last loop count whose read, write, and
+  // copy measurements all fit GPU_MAX_MEASUREMENTS.
+  constexpr size_t GPU_MAX_LOOP_COUNT = GPU_MAX_MEASUREMENTS / 3;
   constexpr size_t GPU_AUXILIARY_BUFFER_BYTES = 4096;
   constexpr double GPU_STREAMING_CV_WARNING_PCT = 5.0;
-  constexpr int GPU_JSON_SCHEMA_VERSION = 1;
+  constexpr int GPU_JSON_SCHEMA_VERSION = 2;
   constexpr const char* GPU_JSON_MODE_NAME = "gpu_bandwidth";
   constexpr const char* GPU_METHODOLOGY_VERSION =
-      "gpu-bandwidth-v1-private-runtime-single-cmdbuf-calibrated-balanced";
+      "gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited";
   constexpr const char* GPU_WORK_PLAN_IDENTITY_VERSION =
       "gpu-work-plan-v1";
+  constexpr const char* GPU_COMPONENT_IDENTITY_VERSION =
+      "gpu-bandwidth-components-v1";
+  constexpr const char* GPU_MSL_LANGUAGE_VERSION = "2.3";
+  constexpr const char* GPU_TIMED_ACCUMULATOR_ALGORITHM =
+      "gpu-dual-mod32-v2";
+  constexpr const char* GPU_FINAL_CHECKSUM_ALGORITHM =
+      "gpu-dual-mod32-v1";
+  constexpr const char* GPU_RUN_POLICY_VERSION =
+      "bounded-loop-snapshots-v1";
 
   // Standalone LLM memory profile. Calibration aliases intentionally share
   // the established bandwidth duration policy, while work-unit and accounted-
@@ -290,9 +281,6 @@ namespace Constants {
   constexpr size_t BENCHMARK_LATENCY_MIN_COMPLETE_CYCLES = 16;
   constexpr size_t BENCHMARK_LATENCY_MAX_ACCESSES = 4000000000ULL;
   constexpr double BENCHMARK_CV_WARNING_PCT = 7.5;
-  constexpr int BENCHMARK_JSON_SCHEMA_VERSION = 3;
-  constexpr const char* BENCHMARK_METHODOLOGY_VERSION =
-      "benchmark-v2-calibrated-seeded-balanced";
   constexpr size_t DEFAULT_SWEEP_MAX_RUNS = 256;  // Default guardrail for generated sweep combinations
   constexpr size_t DEFAULT_ANALYZE_TLB_SWEEP_MAX_RUNS = 16;  // Safer standalone TLB Cartesian sweep limit
   constexpr int SWEEP_JSON_SCHEMA_VERSION = 1;  // Shared general/core-to-core/LLM sweep envelope schema
@@ -314,9 +302,17 @@ namespace Constants {
   constexpr double CORE_TO_CORE_HEADLINE_MAX_SECONDS = 0.300;  // Intended headline duration upper bound
   constexpr double CORE_TO_CORE_SAMPLE_TARGET_SECONDS = 0.001;  // Comparable sampled-window duration target
   constexpr double CORE_TO_CORE_CV_WARNING_PCT = 7.5;  // Repeatability diagnostic threshold
-  constexpr int CORE_TO_CORE_JSON_SCHEMA_VERSION = 2;
+  constexpr int CORE_TO_CORE_JSON_SCHEMA_VERSION = 3;
   constexpr const char* CORE_TO_CORE_METHODOLOGY_VERSION =
-      "core2core-v3-calibrated-balanced-auditable-128b-isolation";
+      "core2core-v4-arm64-calibrated-balanced-128b-audited";
+  constexpr const char* CORE_TO_CORE_COMPONENT_IDENTITY_VERSION =
+      "core2core-components-v1";
+  constexpr const char* CORE_TO_CORE_ASM_PROTOCOL_VERSION =
+      "core2core-arm64-ldar-stlr-128b-v1";
+  constexpr const char* CORE_TO_CORE_SCHEDULE_POLICY =
+      "cyclic-latin-square-across-count-loops";
+  constexpr const char* CORE_TO_CORE_RUN_POLICY_VERSION =
+      "bounded-loop-snapshots-v1";
   constexpr int CORE_TO_CORE_READY_THREADS_TARGET = 2;  // Required thread count before benchmark start signal
   constexpr uint32_t CORE_TO_CORE_INITIATOR_TURN_VALUE = 0;  // Turn token value for initiator thread ownership
   constexpr uint32_t CORE_TO_CORE_RESPONDER_TURN_VALUE = 1;  // Turn token value for responder thread ownership
@@ -328,7 +324,6 @@ namespace Constants {
   constexpr const char CORE_TO_CORE_SCENARIO_NO_AFFINITY[] = "no_affinity_hint";  // Scenario name for no affinity policy hints
   constexpr const char CORE_TO_CORE_SCENARIO_SAME_AFFINITY[] = "same_affinity_tag";  // Scenario name for matching affinity tags
   constexpr const char CORE_TO_CORE_SCENARIO_DIFFERENT_AFFINITY[] = "different_affinity_tags";  // Scenario name for different affinity tags
-  constexpr const char BENCHMARK_JSON_MODE_NAME[] = "benchmark";  // Serialized mode identifier for standard benchmark JSON output
   constexpr const char PATTERNS_JSON_MODE_NAME[] = "patterns";  // Serialized mode identifier for pattern benchmark JSON output
   constexpr const char TLB_ANALYSIS_JSON_MODE_NAME[] = "analyze_tlb";  // Serialized mode identifier for standalone TLB analysis JSON output
   constexpr const char CORE_TO_CORE_JSON_MODE_NAME[] = "analyze_core2core";  // Serialized mode identifier in JSON output
@@ -337,17 +332,14 @@ namespace Constants {
   constexpr bool CORE_TO_CORE_JSON_AFFINITY_TAGS_ARE_HINTS = true;  // Affinity tags are scheduler hints, not strict binding
   
   // Bandwidth calculation constants
-  constexpr double NANOSECONDS_PER_SECOND = 1e9;  // Conversion factor for GB/s calculations
   constexpr int COPY_OPERATION_MULTIPLIER = 2;  // Copy = read + write
   
   // Output formatting precision constants
-  constexpr int BANDWIDTH_PRECISION = 5;  // Decimal places for bandwidth values (GB/s)
   constexpr int TIME_PRECISION = 5;  // Decimal places for time values (seconds)
   constexpr int LATENCY_PRECISION = 2;    // Decimal places for latency values (nanoseconds)
   
   // Pattern benchmark constants
   constexpr size_t PATTERN_ACCESS_SIZE_BYTES = 32;  // Bytes per access in pattern benchmarks (cache line alignment)
-  constexpr size_t PATTERN_MIN_BUFFER_SIZE_BYTES = 32;  // Minimum buffer size for pattern benchmarks
   constexpr size_t PATTERN_STRIDE_CACHE_LINE = 64;  // Cache line stride (bytes)
   constexpr size_t PATTERN_STRIDE_PAGE = 4096;  // Page stride (bytes)
   constexpr size_t PATTERN_STRIDE_PAGE_16K = 16 * 1024;  // Apple Silicon page-size stride candidate (bytes)
@@ -360,18 +352,12 @@ namespace Constants {
       BANDWIDTH_CALIBRATION_MAX_SECONDS;
   constexpr size_t PATTERN_CALIBRATION_MAX_CORRECTIONS =
       BANDWIDTH_CALIBRATION_MAX_CORRECTIONS;
-  constexpr int PATTERN_JSON_SCHEMA_VERSION = 3;
-  constexpr const char* PATTERN_METHODOLOGY_VERSION =
-      "pattern-v2-phase-calibrated-seeded";
   constexpr size_t PATTERN_CALIBRATION_MIN_PILOT_BYTES =
       BANDWIDTH_CALIBRATION_MIN_PILOT_BYTES;
   constexpr size_t PATTERN_CALIBRATION_MAX_PASSES =
       BANDWIDTH_CALIBRATION_MAX_PASSES;
   constexpr size_t PATTERN_RANDOM_ACCESS_MIN = 1000;  // Minimum number of random accesses
   constexpr size_t PATTERN_RANDOM_ACCESS_MAX = 1000000;  // Maximum number of random accesses
-  constexpr double PATTERN_MIN_TIME_NS = 1e-9;  // Minimum time for bandwidth calculation (nanoseconds)
-  constexpr int PATTERN_PERCENTAGE_PRECISION = 1;  // Decimal places for percentage values
-  constexpr int PATTERN_BANDWIDTH_PRECISION = 3;  // Decimal places for bandwidth values in pattern results
   constexpr double PATTERN_STREAMING_CV_WARNING_PCT = 5.0;
   constexpr double PATTERN_SPARSE_CV_WARNING_PCT = 10.0;
   

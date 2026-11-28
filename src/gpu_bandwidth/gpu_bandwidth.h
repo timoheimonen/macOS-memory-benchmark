@@ -52,7 +52,7 @@ void set_gpu_bandwidth_parser_test_hooks(
  *
  * This boundary performs all syntax/methodology validation that must fail
  * before a Metal device or output checkpoint is created. It never calls the
- * general `BenchmarkConfig` parser.
+ * no-primary-mode fallback handler.
  */
 int parse_gpu_bandwidth_arguments(int argc, char* argv[],
                                   GpuBandwidthConfig& config);
@@ -62,7 +62,7 @@ int parse_gpu_bandwidth_arguments(int argc, char* argv[],
  *
  * Parsing, validation, and help handling precede output-session creation. For
  * an exact `--output -` target, post-parse human output is routed to stderr and
- * one initialized terminal schema-v1 result is emitted to stdout. Other output
+ * one initialized terminal schema-2 result is emitted to stdout. Other output
  * values retain file checkpoint behavior and raw path spelling.
  *
  * @param argc Number of command-line arguments.

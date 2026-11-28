@@ -27,13 +27,16 @@
 #include <iostream>
 #include <limits>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <unistd.h>
 #include <utility>
 #include <vector>
 
+#include "core/audit/checkpoint_policy.h"
 #include "core/config/constants.h"
+#include "core/config/version.h"
 #include "gpu_bandwidth/gpu_backend.h"
 #include "gpu_bandwidth/gpu_bandwidth.h"
 #include "gpu_bandwidth/gpu_json.h"
@@ -404,7 +407,12 @@ void expect_same_gpu_terminal_state(const GpuRunResult& actual, const GpuRunResu
   EXPECT_EQ(actual.reason_code, expected.reason_code);
   EXPECT_EQ(actual.interruption_requested, expected.interruption_requested);
   EXPECT_EQ(actual.results_complete, expected.results_complete);
-  EXPECT_EQ(actual.conclusions_valid, expected.conclusions_valid);
+  EXPECT_EQ(actual.run_accepted, expected.run_accepted);
+  EXPECT_EQ(actual.checkpoint_failed, expected.checkpoint_failed);
+  EXPECT_EQ(actual.prior_file_writer_attempts, expected.prior_file_writer_attempts);
+  EXPECT_EQ(actual.prior_successful_file_writes, expected.prior_successful_file_writes);
+  EXPECT_EQ(actual.snapshot_request, expected.snapshot_request);
+  EXPECT_EQ(actual.snapshot_interval_loops, expected.snapshot_interval_loops);
   EXPECT_EQ(actual.operation_order_balance_complete, expected.operation_order_balance_complete);
   EXPECT_EQ(actual.counters.planned_loops, expected.counters.planned_loops);
   EXPECT_EQ(actual.counters.attempted_loops, expected.counters.attempted_loops);
@@ -434,10 +442,27 @@ void expect_unresolved_json_operation_identity(const Json& output) {
     EXPECT_FALSE(output["work_plans"][index]["valid"].get<bool>());
     EXPECT_EQ(output["work_plans"][index]["operation"], operations[index]);
   }
-  for (const Json& measurement : output["measurements"]) {
-    EXPECT_EQ(measurement["status"], "not-run");
-    EXPECT_EQ(measurement["work_policy"], "not-resolved");
-    EXPECT_EQ(measurement["work_plan"]["operation"], measurement["operation"]);
+}
+
+// A run that ends before a successful resource allocation publishes no schedule: no loop records, no measurement
+// rows, and three unavailable aggregates, while the requested loop count stays visible.
+void expect_json_without_schedule(const Json& output, size_t loop_count, const std::string& allocation_reason) {
+  EXPECT_EQ(output["measurements"], Json::array());
+  EXPECT_EQ(output["loop_records"], Json::array());
+  EXPECT_EQ(output["configuration"]["loop_count"], loop_count);
+  EXPECT_EQ(output["counters"]["planned_loops"], loop_count);
+  EXPECT_EQ(output["counters"]["planned_measurements"], 0U);
+  EXPECT_EQ(output["counters"]["attempted_loops"], 0U);
+  EXPECT_EQ(output["counters"]["terminal_measurements"], 0U);
+  EXPECT_EQ(output["backend"]["allocation"]["status"], "failed");
+  EXPECT_EQ(output["backend"]["allocation"]["reason_code"], allocation_reason);
+  EXPECT_FALSE(output["operation_order_balance_complete"].get<bool>());
+  for (const char* operation : {"read", "write", "copy"}) {
+    const Json& aggregate = output["aggregates"][operation];
+    EXPECT_EQ(aggregate["status"], "unavailable") << operation;
+    EXPECT_EQ(aggregate["sample_count"], 0U) << operation;
+    EXPECT_EQ(aggregate["values_gb_s"], Json::array()) << operation;
+    EXPECT_TRUE(aggregate["headline_gb_s"].is_null()) << operation;
   }
 }
 
@@ -491,6 +516,17 @@ TEST_F(GpuBandwidthParserTest, DefaultsUserValuesAndExplicitCapBoundary) {
   }
 
   {
+    SCOPED_TRACE("loop-count-measurement-guardrail-boundary");
+    GpuBandwidthConfig config;
+    // The largest accepted loop count is the last one whose three measurements
+    // per loop fit the 100000-measurement guardrail.
+    ASSERT_EQ(Constants::GPU_MAX_LOOP_COUNT, 33333U);
+    ASSERT_EQ(parse_gpu_arguments({"memory_benchmark", "-G", "--count", "33333", "--seed", "1"}, config),
+              EXIT_SUCCESS);
+    EXPECT_EQ(config.loop_count, 33333U);
+  }
+
+  {
     SCOPED_TRACE("inline-equals-option-syntax");
     GpuBandwidthConfig config;
     const CapturedGpuParse parsed = parse_gpu_arguments_capturing_stderr(
@@ -526,6 +562,8 @@ TEST_F(GpuBandwidthParserTest, RejectsInvalidOutputDuplicateMalformedAndCapOptio
     std::vector<std::string> arguments;
     std::string diagnostic;
   };
+  const std::string over_limit_count = "33334";
+  const std::string count_range_reason = Messages::reason_positive_int_range(33333);
   const std::vector<OutputErrorCase> output_cases = {
       {{"memory_benchmark", "--gpu-bandwidth", "--output"}, Messages::error_missing_value("--output")},
       {{"memory_benchmark", "--gpu-bandwidth", "--output", "first", "--output", "second"},
@@ -552,6 +590,10 @@ TEST_F(GpuBandwidthParserTest, RejectsInvalidOutputDuplicateMalformedAndCapOptio
       {{"memory_benchmark", "-G", "--buffer-size", "18446744073709551616"},
        Messages::error_invalid_value("--buffer-size", "18446744073709551616",
                                      Messages::reason_unsigned_integer_out_of_range())},
+      {{"memory_benchmark", "-G", "--count", over_limit_count},
+       Messages::error_invalid_value("--count", over_limit_count, count_range_reason)},
+      {{"memory_benchmark", "-G", "-r", over_limit_count},
+       Messages::error_invalid_value("-r", over_limit_count, count_range_reason)},
   };
   for (const OutputErrorCase& test_case : output_cases) {
     SCOPED_TRACE(::testing::PrintToString(test_case.arguments));
@@ -583,7 +625,6 @@ TEST_F(GpuBandwidthParserTest, RejectsInvalidOutputDuplicateMalformedAndCapOptio
   const std::vector<std::vector<std::string>> invalid_arguments = {
       {"memory_benchmark", "-G", "--buffer-size", "64x"},
       {"memory_benchmark", "-G", "--count", "3x"},
-      {"memory_benchmark", "-G", "--count", "2147483648"},
       {"memory_benchmark", "-G", "-b", "64", "--buffer-size", "64"},
       {"memory_benchmark", "-G", "--seed", "1", "--seed", "2"},
       {"memory_benchmark", "-G", "--unknown"},
@@ -607,6 +648,11 @@ TEST(GpuRunnerTest, PlannedMeasurementCountOverflowFailsBeforeBackend) {
   EXPECT_EQ(run_gpu_bandwidth_suite(config, backend, result), EXIT_FAILURE);
   EXPECT_EQ(result.status, GpuRunStatus::Failed);
   EXPECT_EQ(result.reason_code, "planned-measurement-count-overflow");
+  EXPECT_FALSE(result.results_complete);
+  EXPECT_FALSE(result.run_accepted);
+  EXPECT_FALSE(result.checkpoint_failed);
+  EXPECT_EQ(result.snapshot_interval_loops, calculate_bounded_snapshot_interval_loops(config.loop_count));
+  EXPECT_TRUE(result.build_manifest.is_object());
   EXPECT_EQ(result.counters.planned_loops, config.loop_count);
   EXPECT_EQ(result.counters.planned_measurements, 0U);
   EXPECT_TRUE(result.loops.empty());
@@ -615,6 +661,12 @@ TEST(GpuRunnerTest, PlannedMeasurementCountOverflowFailsBeforeBackend) {
   EXPECT_EQ(result.work_plans[0].operation, GpuOperation::Read);
   EXPECT_EQ(result.work_plans[1].operation, GpuOperation::Write);
   EXPECT_EQ(result.work_plans[2].operation, GpuOperation::Copy);
+  const Json overflow_json = build_gpu_bandwidth_json(config, result);
+  EXPECT_EQ(overflow_json["schema_version"], Constants::GPU_JSON_SCHEMA_VERSION);
+  EXPECT_EQ(overflow_json["component_identities"]["kernel_revision"], canonical_gpu_kernel_revision());
+  EXPECT_FALSE(overflow_json["run_accepted"].get<bool>());
+  EXPECT_TRUE(overflow_json["build_manifest"].is_object());
+  expect_json_without_schedule(overflow_json, config.loop_count, "allocation-not-attempted");
 }
 
 TEST(GpuMemoryBudgetTest, ValidatesOverflowExceededAndFallbackBudgets) {
@@ -664,9 +716,10 @@ TEST(GpuRunnerTest, PreRunFailuresCheckpointUnresolvedOperationIdentity) {
     GpuRunStatus expected_status;
     const char* expected_reason;
     const char* expected_json_status;
+    const char* expected_allocation_reason;
     std::vector<std::string> expected_lifecycle;
   };
-  const std::array<PreRunFailureCase, 3> cases = {{
+  const std::array<PreRunFailureCase, 5> cases = {{
       {"unsupported",
        [](FakeGpuBackend& backend) {
          backend.initialization.status = GpuBackendStatus::Unsupported;
@@ -675,12 +728,34 @@ TEST(GpuRunnerTest, PreRunFailuresCheckpointUnresolvedOperationIdentity) {
        GpuRunStatus::Unsupported,
        "required-gpu-family-unsupported",
        "unsupported",
+       "allocation-not-attempted",
+       {"initialize"}},
+      {"backend-failed",
+       [](FakeGpuBackend& backend) {
+         backend.initialization.status = GpuBackendStatus::Failed;
+         backend.initialization.reason_code = "library-compilation-failed";
+       },
+       GpuRunStatus::Failed,
+       "library-compilation-failed",
+       "failed",
+       "allocation-not-attempted",
        {"initialize"}},
       {"maximum-buffer",
        [](FakeGpuBackend& backend) { backend.initialization.device.max_buffer_length = 32U * Constants::BYTES_PER_MB; },
        GpuRunStatus::Failed,
        "max-buffer-length-exceeded",
        "failed",
+       "allocation-not-attempted",
+       {"initialize"}},
+      {"memory-budget",
+       [](FakeGpuBackend& backend) {
+         // Two 64 MB buffers plus the auxiliary buffer exceed the budget derived from 128 MB.
+         backend.initialization.device.available_memory_bytes = 128ULL * Constants::BYTES_PER_MB;
+       },
+       GpuRunStatus::Failed,
+       "memory-budget-exceeded",
+       "failed",
+       "allocation-not-attempted",
        {"initialize"}},
       {"allocation",
        [](FakeGpuBackend& backend) {
@@ -690,6 +765,7 @@ TEST(GpuRunnerTest, PreRunFailuresCheckpointUnresolvedOperationIdentity) {
        GpuRunStatus::Failed,
        "private-buffer-allocation-failed",
        "failed",
+       "private-buffer-allocation-failed",
        {"initialize", "allocate"}},
   }};
 
@@ -712,12 +788,98 @@ TEST(GpuRunnerTest, PreRunFailuresCheckpointUnresolvedOperationIdentity) {
     EXPECT_EQ(run_gpu_bandwidth_suite(config, backend, result, hooks), EXIT_FAILURE);
     EXPECT_EQ(result.status, test_case.expected_status);
     EXPECT_EQ(result.reason_code, test_case.expected_reason);
+    EXPECT_FALSE(result.results_complete);
+    EXPECT_FALSE(result.run_accepted);
+    EXPECT_FALSE(result.checkpoint_failed);
+    EXPECT_TRUE(result.loops.empty());
+    EXPECT_TRUE(result.measurements.empty());
+    EXPECT_EQ(result.counters.planned_loops, config.loop_count);
+    EXPECT_EQ(result.counters.planned_measurements, 0U);
     EXPECT_EQ(result.counters.terminal_measurements, 0U);
-    EXPECT_EQ(checkpoint_count, 1U);
+    EXPECT_TRUE(backend.phase_calls.empty());
+    EXPECT_FALSE(backend.resources_allocated);
+    ASSERT_EQ(checkpoint_count, 1U);
+    EXPECT_EQ(checkpoint["schema_version"], Constants::GPU_JSON_SCHEMA_VERSION);
+    EXPECT_EQ(checkpoint["mode"], Constants::GPU_JSON_MODE_NAME);
+    EXPECT_EQ(checkpoint["methodology_version"], Constants::GPU_METHODOLOGY_VERSION);
+    EXPECT_EQ(checkpoint["component_identities"]["version"], Constants::GPU_COMPONENT_IDENTITY_VERSION);
+    EXPECT_FALSE(checkpoint["component_identities"]["kernel_revision"].get<std::string>().empty());
+    EXPECT_EQ(checkpoint["component_identities"]["msl_language_version"], Constants::GPU_MSL_LANGUAGE_VERSION);
+    EXPECT_EQ(checkpoint["component_identities"]["timed_accumulator_algorithm"],
+              Constants::GPU_TIMED_ACCUMULATOR_ALGORITHM);
+    EXPECT_EQ(checkpoint["component_identities"]["final_checksum_algorithm"], Constants::GPU_FINAL_CHECKSUM_ALGORITHM);
+    EXPECT_EQ(checkpoint["component_identities"]["run_policy_version"], Constants::GPU_RUN_POLICY_VERSION);
+    EXPECT_EQ(checkpoint["software"]["version"], SOFTVERSION);
+    EXPECT_FALSE(checkpoint["software"]["timestamp"].get<std::string>().empty());
+    EXPECT_EQ(checkpoint["build_manifest"]["manifest_version"], 1);
+    EXPECT_EQ(checkpoint["build_manifest"].size(), 12U);
+    EXPECT_EQ(checkpoint["checkpoint_lifecycle"]["checkpoint_failed"], false);
+    EXPECT_EQ(checkpoint["checkpoint_lifecycle"]["current_request"], "terminal");
+    EXPECT_EQ(checkpoint["checkpoint_lifecycle"]["snapshot_interval_loops"], 1U);
+    EXPECT_EQ(checkpoint["checkpoint_lifecycle"]["prior_file_writer_attempts"], 0U);
+    EXPECT_EQ(checkpoint["checkpoint_lifecycle"]["prior_successful_file_writes"], 0U);
+    EXPECT_EQ(checkpoint["environment"]["start"]["thermal_state"], "nominal");
+    EXPECT_EQ(checkpoint["environment"]["end"]["thermal_state"], "nominal");
     EXPECT_EQ(checkpoint["status"], test_case.expected_json_status);
+    EXPECT_FALSE(checkpoint["run_accepted"].get<bool>());
     expect_unresolved_json_operation_identity(checkpoint);
+    expect_json_without_schedule(checkpoint, config.loop_count, test_case.expected_allocation_reason);
     EXPECT_EQ(backend.lifecycle_log, test_case.expected_lifecycle);
   }
+}
+
+// The document of a run that ends before resource allocation must not depend on --count beyond the fields that
+// restate it. This is what keeps a rejected run at the loop-count bound as small as a rejected one-loop run.
+TEST(GpuRunnerTest, PreAllocationFailureDocumentIsIndependentOfLoopCount) {
+  const auto run_rejected = [](size_t loop_count) {
+    FakeGpuBackend backend;
+    backend.initialization.device.max_buffer_length = 32U * Constants::BYTES_PER_MB;
+    const GpuBandwidthConfig config = explicit_config(loop_count, 1);
+    GpuRunResult result;
+    Json document;
+    GpuRunnerTestHooks hooks;
+    hooks.stop_requested = []() { return false; };
+    hooks.build_manifest = []() { return Json{{"manifest_version", 1}, {"status", "complete"}}; };
+    hooks.checkpoint = [&](const GpuRunResult& snapshot) {
+      // Check the snapshot first: serializing a materialized schedule at the --count bound would build a document
+      // that scales with the loop count inside the unit-test process.
+      if (!snapshot.loops.empty() || !snapshot.measurements.empty()) {
+        ADD_FAILURE() << "schedule materialized before allocation: " << snapshot.loops.size() << " loops, "
+                      << snapshot.measurements.size() << " measurements";
+        return EXIT_SUCCESS;
+      }
+      document = build_gpu_bandwidth_json(config, snapshot);
+      return EXIT_SUCCESS;
+    };
+    EXPECT_EQ(run_gpu_bandwidth_suite(config, backend, result, hooks), EXIT_FAILURE);
+    EXPECT_EQ(result.reason_code, "max-buffer-length-exceeded");
+    EXPECT_TRUE(result.loops.empty());
+    EXPECT_TRUE(result.measurements.empty());
+    return document;
+  };
+
+  Json one_loop = run_rejected(1);
+  Json capped = run_rejected(Constants::GPU_MAX_LOOP_COUNT);
+  ASSERT_TRUE(one_loop.is_object());
+  ASSERT_TRUE(capped.is_object());
+  expect_json_without_schedule(one_loop, 1, "allocation-not-attempted");
+  expect_json_without_schedule(capped, Constants::GPU_MAX_LOOP_COUNT, "allocation-not-attempted");
+  EXPECT_EQ(one_loop["checkpoint_lifecycle"]["snapshot_interval_loops"], calculate_bounded_snapshot_interval_loops(1));
+  EXPECT_EQ(capped["checkpoint_lifecycle"]["snapshot_interval_loops"],
+            calculate_bounded_snapshot_interval_loops(Constants::GPU_MAX_LOOP_COUNT));
+
+  // Remove the wall-clock fields, then require that every remaining difference is a restatement of --count.
+  for (Json* document : {&one_loop, &capped}) {
+    (*document)["software"].erase("timestamp");
+    document->erase("execution_time_sec");
+  }
+  std::set<std::string> differing_paths;
+  for (const Json& operation : Json::diff(one_loop, capped)) {
+    differing_paths.insert(operation["path"].get<std::string>());
+  }
+  EXPECT_EQ(differing_paths, (std::set<std::string>{"/configuration/loop_count", "/configuration/argv/7",
+                                                    "/counters/planned_loops",
+                                                    "/checkpoint_lifecycle/snapshot_interval_loops"}));
 }
 
 TEST(GpuRunnerTest, ExplicitThreeLoopRunHasExactOrderWorkAndCounters) {
@@ -736,7 +898,7 @@ TEST(GpuRunnerTest, ExplicitThreeLoopRunHasExactOrderWorkAndCounters) {
   EXPECT_EQ(result.status, GpuRunStatus::Complete);
   EXPECT_EQ(result.reason_code, "complete");
   EXPECT_TRUE(result.results_complete);
-  EXPECT_TRUE(result.conclusions_valid);
+  EXPECT_TRUE(result.run_accepted);
   EXPECT_TRUE(result.operation_order_balance_complete);
   EXPECT_EQ(result.counters.planned_loops, 3U);
   EXPECT_EQ(result.counters.attempted_loops, 3U);
@@ -783,10 +945,25 @@ TEST(GpuRunnerTest, ExplicitThreeLoopRunHasExactOrderWorkAndCounters) {
   EXPECT_DOUBLE_EQ(*result.aggregates[2].headline_gb_s, *result.aggregates[0].headline_gb_s * 2.0);
 
   EXPECT_EQ(backend.phase_calls.size(), 9U * 4U);
-  EXPECT_EQ(checkpoints.size(), 9U);
-  EXPECT_EQ(checkpoints.front().status, GpuRunStatus::Partial);
-  EXPECT_EQ(checkpoints.back().status, GpuRunStatus::Complete);
-  EXPECT_TRUE(checkpoints.back().results_complete);
+  ASSERT_EQ(checkpoints.size(), 3U);
+  EXPECT_EQ(checkpoints[0].status, GpuRunStatus::Partial);
+  EXPECT_FALSE(checkpoints[0].results_complete);
+  EXPECT_FALSE(checkpoints[0].run_accepted);
+  EXPECT_EQ(checkpoints[0].snapshot_request, "progress");
+  EXPECT_EQ(checkpoints[0].prior_file_writer_attempts, 0U);
+  EXPECT_EQ(checkpoints[0].prior_successful_file_writes, 0U);
+  EXPECT_EQ(checkpoints[1].status, GpuRunStatus::Partial);
+  EXPECT_FALSE(checkpoints[1].results_complete);
+  EXPECT_FALSE(checkpoints[1].run_accepted);
+  EXPECT_EQ(checkpoints[1].snapshot_request, "progress");
+  EXPECT_EQ(checkpoints[1].prior_file_writer_attempts, 1U);
+  EXPECT_EQ(checkpoints[1].prior_successful_file_writes, 1U);
+  EXPECT_EQ(checkpoints[2].status, GpuRunStatus::Complete);
+  EXPECT_TRUE(checkpoints[2].results_complete);
+  EXPECT_TRUE(checkpoints[2].run_accepted);
+  EXPECT_EQ(checkpoints[2].snapshot_request, "terminal");
+  EXPECT_EQ(checkpoints[2].prior_file_writer_attempts, 2U);
+  EXPECT_EQ(checkpoints[2].prior_successful_file_writes, 2U);
   EXPECT_EQ(backend.lifecycle_log, (std::vector<std::string>{"initialize", "allocate", "release"}));
 }
 
@@ -987,12 +1164,20 @@ TEST(GpuRunnerTest, CalibrationFailureFinalizesTailByPendingStopState) {
     EXPECT_EQ(result.interruption_requested, pending_stop);
     EXPECT_EQ(result.counters.attempted_measurements, 0U);
     EXPECT_EQ(result.counters.completed_measurements, 0U);
-    EXPECT_EQ(result.counters.terminal_measurements, result.counters.planned_measurements);
+    // The allocation succeeded, so this failed run keeps its complete schedule.
+    const size_t expected_rows = config.loop_count * kGpuOperationCount;
+    EXPECT_EQ(result.counters.planned_loops, config.loop_count);
+    EXPECT_EQ(result.counters.planned_measurements, expected_rows);
+    EXPECT_EQ(result.counters.terminal_measurements, expected_rows);
+    ASSERT_EQ(result.loops.size(), config.loop_count);
+    ASSERT_EQ(result.measurements.size(), expected_rows);
     ASSERT_EQ(result.calibration_attempts[0].size(), 1U);
     EXPECT_FALSE(result.calibration_attempts[0][0].valid);
     ASSERT_EQ(checkpoint_calls, 1U);
-    ASSERT_TRUE(checkpoint.contains("measurements"));
-    ASSERT_EQ(checkpoint["measurements"].size(), result.counters.planned_measurements);
+    ASSERT_EQ(checkpoint["measurements"].size(), expected_rows);
+    ASSERT_EQ(checkpoint["loop_records"].size(), config.loop_count);
+    EXPECT_EQ(checkpoint["counters"]["planned_measurements"], expected_rows);
+    EXPECT_EQ(checkpoint["backend"]["allocation"]["status"], "success");
     for (const Json& measurement : checkpoint["measurements"]) {
       EXPECT_EQ(measurement["status"], pending_stop ? "interrupted" : "failed");
       EXPECT_TRUE(measurement["value_gb_s"].is_null());
@@ -1030,7 +1215,78 @@ TEST(GpuRunnerTest, ProductionFinalSaveFailureWinsCalibrationFailureOrException)
     EXPECT_EQ(result.status, GpuRunStatus::Failed);
     EXPECT_EQ(result.reason_code, "checkpoint-write-failed");
     EXPECT_FALSE(result.results_complete);
-    EXPECT_FALSE(result.conclusions_valid);
+    EXPECT_FALSE(result.run_accepted);
+    EXPECT_TRUE(result.checkpoint_failed);
+  }
+}
+
+TEST(GpuRunnerTest, RunnerExceptionCarriesScheduleOnlyAfterAllocation) {
+  {
+    SCOPED_TRACE("before-allocation");
+    // Provenance capture is the only step before allocation that can throw. This arm pins the header of that
+    // document: the requested loop count, the three operation identities, an unavailable manifest, and no schedule.
+    FakeGpuBackend backend;
+    const GpuBandwidthConfig config = explicit_config(3);
+    GpuRunResult result;
+    Json checkpoint;
+    size_t checkpoint_calls = 0;
+    GpuRunnerTestHooks hooks;
+    hooks.stop_requested = []() { return false; };
+    hooks.build_manifest = []() -> Json { throw std::runtime_error("injected-manifest-failure"); };
+    hooks.checkpoint = [&](const GpuRunResult& snapshot) {
+      ++checkpoint_calls;
+      checkpoint = build_gpu_bandwidth_json(config, snapshot);
+      return EXIT_SUCCESS;
+    };
+
+    EXPECT_EQ(run_gpu_bandwidth_suite(config, backend, result, hooks), EXIT_FAILURE);
+    EXPECT_EQ(result.status, GpuRunStatus::Failed);
+    EXPECT_EQ(result.reason_code, "runner-exception");
+    EXPECT_FALSE(result.run_accepted);
+    EXPECT_TRUE(backend.lifecycle_log.empty());
+    EXPECT_TRUE(result.loops.empty());
+    EXPECT_TRUE(result.measurements.empty());
+    ASSERT_EQ(checkpoint_calls, 1U);
+    EXPECT_EQ(checkpoint["build_manifest"]["status"], "unavailable");
+    expect_unresolved_json_operation_identity(checkpoint);
+    expect_json_without_schedule(checkpoint, config.loop_count, "allocation-not-attempted");
+  }
+  {
+    SCOPED_TRACE("after-allocation");
+    FakeGpuBackend backend;
+    // Automatic calibration checks the stop hook before its first pilot attempt, so the injected exception is the
+    // first event after a successful allocation and no work plan is frozen yet.
+    const GpuBandwidthConfig config = automatic_config(2);
+    GpuRunResult result;
+    Json checkpoint;
+    size_t checkpoint_calls = 0;
+    GpuRunnerTestHooks hooks;
+    hooks.stop_requested = []() -> bool { throw std::runtime_error("injected-stop-failure"); };
+    hooks.checkpoint = [&](const GpuRunResult& snapshot) {
+      ++checkpoint_calls;
+      checkpoint = build_gpu_bandwidth_json(config, snapshot);
+      return EXIT_SUCCESS;
+    };
+
+    EXPECT_EQ(run_gpu_bandwidth_suite(config, backend, result, hooks), EXIT_FAILURE);
+    EXPECT_EQ(result.status, GpuRunStatus::Failed);
+    EXPECT_EQ(result.reason_code, "runner-exception");
+    EXPECT_FALSE(result.run_accepted);
+    ASSERT_EQ(result.loops.size(), 2U);
+    ASSERT_EQ(result.measurements.size(), 6U);
+    EXPECT_EQ(result.counters.planned_measurements, 6U);
+    EXPECT_EQ(result.counters.terminal_measurements, 6U);
+    EXPECT_EQ(result.counters.attempted_measurements, 0U);
+    expect_unstarted_failed_tail(result, 0);
+    for (const auto& attempts : result.calibration_attempts) {
+      EXPECT_TRUE(attempts.empty());
+    }
+    ASSERT_EQ(checkpoint_calls, 1U);
+    EXPECT_EQ(checkpoint["measurements"].size(), 6U);
+    EXPECT_EQ(checkpoint["loop_records"].size(), 2U);
+    EXPECT_EQ(checkpoint["counters"]["planned_measurements"], 6U);
+    EXPECT_EQ(checkpoint["backend"]["allocation"]["status"], "success");
+    EXPECT_EQ(backend.lifecycle_log, (std::vector<std::string>{"initialize", "allocate", "release"}));
   }
 }
 
@@ -1101,6 +1357,10 @@ TEST(GpuRunnerTest, StopLifecycleInterruptsBeforeWarmupLastTaskAndCheckpoint) {
     const char* name;
     StopTrigger trigger;
     size_t loops;
+    GpuRunStatus expected_status;
+    bool expected_interruption;
+    bool expected_results_complete;
+    bool expected_run_accepted;
     size_t expected_phases;
     size_t expected_validations;
     size_t expected_timed;
@@ -1111,10 +1371,14 @@ TEST(GpuRunnerTest, StopLifecycleInterruptsBeforeWarmupLastTaskAndCheckpoint) {
     bool expected_order_balance;
   };
   for (const StopCase& entry : {
-           StopCase{"before-task", StopTrigger::BeforeTask, 2, 0, 0, 0, 0, 0, 0, 1, false},
-           StopCase{"during-warmup", StopTrigger::DuringWarmup, 2, 4, 1, 1, 1, 1, 0, 1, false},
-           StopCase{"in-last-task", StopTrigger::InLastTask, 3, 36, 9, 9, 9, 9, 3, 9, true},
-           StopCase{"in-checkpoint", StopTrigger::InFirstCheckpoint, 2, 4, 1, 1, 1, 1, 0, 2, false},
+           StopCase{"before-task", StopTrigger::BeforeTask, 2, GpuRunStatus::Interrupted, true, false, false, 0, 0, 0,
+                    0, 0, 0, 1, false},
+           StopCase{"during-warmup", StopTrigger::DuringWarmup, 2, GpuRunStatus::Interrupted, true, false, false, 4, 1,
+                    1, 1, 1, 0, 1, false},
+           StopCase{"in-last-task", StopTrigger::InLastTask, 3, GpuRunStatus::Complete, false, true, true, 36, 9, 9, 9,
+                    9, 3, 3, true},
+           StopCase{"in-checkpoint", StopTrigger::InFirstCheckpoint, 2, GpuRunStatus::Interrupted, true, false, false, 12,
+                    3, 3, 3, 3, 1, 2, false},
        }) {
     SCOPED_TRACE(entry.name);
     FakeGpuBackend backend;
@@ -1140,10 +1404,10 @@ TEST(GpuRunnerTest, StopLifecycleInterruptsBeforeWarmupLastTaskAndCheckpoint) {
     };
 
     EXPECT_EQ(run_gpu_bandwidth_suite(explicit_config(entry.loops), backend, result, hooks), EXIT_SUCCESS);
-    EXPECT_EQ(result.status, GpuRunStatus::Interrupted);
-    EXPECT_TRUE(result.interruption_requested);
-    EXPECT_FALSE(result.results_complete);
-    EXPECT_FALSE(result.conclusions_valid);
+    EXPECT_EQ(result.status, entry.expected_status);
+    EXPECT_EQ(result.interruption_requested, entry.expected_interruption);
+    EXPECT_EQ(result.results_complete, entry.expected_results_complete);
+    EXPECT_EQ(result.run_accepted, entry.expected_run_accepted);
     EXPECT_EQ(result.operation_order_balance_complete, entry.expected_order_balance);
     EXPECT_FALSE(backend.resources_allocated);
     EXPECT_EQ(backend.phase_calls.size(), entry.expected_phases);
@@ -1156,14 +1420,25 @@ TEST(GpuRunnerTest, StopLifecycleInterruptsBeforeWarmupLastTaskAndCheckpoint) {
     EXPECT_EQ(result.counters.terminal_measurements, entry.loops * kGpuOperationCount);
     expect_interrupted_tail(result, entry.expected_completed);
     ASSERT_EQ(checkpoints.size(), entry.expected_checkpoints);
-    EXPECT_EQ(checkpoints.back().status, GpuRunStatus::Interrupted);
+    EXPECT_EQ(checkpoints.back().status, entry.expected_status);
     if (entry.trigger == StopTrigger::DuringWarmup) {
+      EXPECT_EQ(checkpoints[0].snapshot_request, "terminal");
       EXPECT_EQ(checkpoints[0].measurements[0].status, GpuMeasurementStatus::Measured);
+    } else if (entry.trigger == StopTrigger::InLastTask) {
+      EXPECT_EQ(checkpoints[0].snapshot_request, "progress");
+      EXPECT_EQ(checkpoints[1].snapshot_request, "progress");
+      EXPECT_EQ(checkpoints[2].snapshot_request, "terminal");
+      EXPECT_TRUE(checkpoints[2].run_accepted);
     } else if (entry.trigger == StopTrigger::InFirstCheckpoint) {
       EXPECT_EQ(checkpoints[0].status, GpuRunStatus::Partial);
+      EXPECT_EQ(checkpoints[0].snapshot_request, "progress");
       EXPECT_EQ(checkpoints[0].measurements[0].status, GpuMeasurementStatus::Measured);
-      EXPECT_EQ(checkpoints[0].measurements[1].status, GpuMeasurementStatus::NotRun);
-      expect_interrupted_tail(checkpoints[1], 1);
+      EXPECT_EQ(checkpoints[0].measurements[2].status, GpuMeasurementStatus::Measured);
+      EXPECT_EQ(checkpoints[0].measurements[3].status, GpuMeasurementStatus::NotRun);
+      EXPECT_EQ(checkpoints[1].snapshot_request, "terminal");
+      EXPECT_EQ(checkpoints[1].prior_file_writer_attempts, 1U);
+      EXPECT_EQ(checkpoints[1].prior_successful_file_writes, 1U);
+      expect_interrupted_tail(checkpoints[1], 3);
     }
   }
 }
@@ -1198,6 +1473,9 @@ TEST(GpuRunnerTest, RuntimeFailuresAndCheckpointFailuresHonorPrecedenceOverStop)
     EXPECT_EQ(result.status, GpuRunStatus::Failed);
     EXPECT_EQ(result.reason_code, reason);
     EXPECT_TRUE(result.interruption_requested);
+    EXPECT_FALSE(result.results_complete);
+    EXPECT_FALSE(result.run_accepted);
+    EXPECT_FALSE(result.checkpoint_failed);
     ASSERT_FALSE(result.measurements.empty());
     EXPECT_EQ(result.measurements[0].status,
               validation_failure ? GpuMeasurementStatus::Invalid : GpuMeasurementStatus::Failed);
@@ -1226,19 +1504,20 @@ TEST(GpuRunnerTest, RuntimeFailuresAndCheckpointFailuresHonorPrecedenceOverStop)
 
     EXPECT_EQ(run_gpu_bandwidth_suite(explicit_config(2), backend, result, hooks), EXIT_FAILURE);
     EXPECT_EQ(checkpoint_calls, 1U);
-    EXPECT_EQ(backend.timed_calls, 1U);
+    EXPECT_EQ(backend.timed_calls, 3U);
     EXPECT_EQ(result.status, GpuRunStatus::Failed);
     EXPECT_EQ(result.reason_code, "checkpoint-write-failed");
     EXPECT_EQ(result.interruption_requested, pending_stop);
     EXPECT_FALSE(result.results_complete);
-    EXPECT_FALSE(result.conclusions_valid);
-    EXPECT_EQ(result.counters.attempted_measurements, 1U);
-    EXPECT_EQ(result.counters.completed_measurements, 1U);
+    EXPECT_FALSE(result.run_accepted);
+    EXPECT_TRUE(result.checkpoint_failed);
+    EXPECT_EQ(result.counters.attempted_measurements, 3U);
+    EXPECT_EQ(result.counters.completed_measurements, 3U);
     EXPECT_EQ(result.counters.terminal_measurements, result.counters.planned_measurements);
     if (pending_stop) {
-      expect_unstarted_interrupted_tail(result, 1);
+      expect_unstarted_interrupted_tail(result, 3);
     } else {
-      expect_unstarted_failed_tail(result, 1);
+      expect_unstarted_failed_tail(result, 3);
     }
   }
 }
@@ -1297,7 +1576,10 @@ TEST(GpuRunnerTest, FileAndStdoutSessionsPreserveCheckpointStopRaceAndFailureCad
     EXPECT_EQ(persisted["schema_version"], Constants::GPU_JSON_SCHEMA_VERSION);
     EXPECT_EQ(persisted["status"], "interrupted");
     EXPECT_FALSE(persisted["results_complete"].get<bool>());
-    EXPECT_FALSE(persisted["conclusions_valid"].get<bool>());
+    EXPECT_FALSE(persisted["run_accepted"].get<bool>());
+    EXPECT_EQ(persisted["checkpoint_lifecycle"]["current_request"], "terminal");
+    EXPECT_EQ(persisted["checkpoint_lifecycle"]["prior_file_writer_attempts"], 0U);
+    EXPECT_FALSE(persisted["checkpoint_lifecycle"]["checkpoint_failed"].get<bool>());
     EXPECT_FALSE(std::filesystem::exists(file_target.path().string() + ".tmp"));
   }
 
@@ -1343,17 +1625,213 @@ TEST(GpuRunnerTest, FileAndStdoutSessionsPreserveCheckpointStopRaceAndFailureCad
     EXPECT_EQ(result.status, GpuRunStatus::Failed);
     EXPECT_EQ(result.reason_code, "checkpoint-write-failed");
     EXPECT_FALSE(result.results_complete);
-    EXPECT_FALSE(result.conclusions_valid);
-    EXPECT_EQ(result.counters.attempted_measurements, 1U);
-    EXPECT_EQ(backend.timed_calls, 1U);
-    EXPECT_EQ(stop_reads, 3U);
-    EXPECT_EQ(diagnostic_count, 2U);
+    EXPECT_FALSE(result.run_accepted);
+    EXPECT_TRUE(result.checkpoint_failed);
+    EXPECT_EQ(result.counters.attempted_measurements, 3U);
+    EXPECT_EQ(backend.timed_calls, 3U);
+    EXPECT_EQ(stop_reads, 7U);
+    EXPECT_EQ(diagnostic_count, 1U);
   }
 }
 
-TEST(GpuJsonTest, SchemaV1SerializesExactFieldsAndSeparatesRawNSError) {
+TEST(GpuRunnerTest, BoundedLoopCheckpointsFollowCeilNDiv8AcrossN1N3N9) {
+  struct CadenceCase {
+    size_t loops;
+    size_t expected_interval;
+    size_t expected_progress_count;
+  };
+  for (const CadenceCase& entry : {
+           CadenceCase{1U, 1U, 0U},
+           CadenceCase{3U, 1U, 2U},
+           CadenceCase{9U, 2U, 4U},
+       }) {
+    SCOPED_TRACE(::testing::Message() << "loops=" << entry.loops);
+    FakeGpuBackend backend;
+    const GpuBandwidthConfig config = explicit_config(entry.loops);
+    GpuRunResult result;
+    std::vector<Json> snapshots;
+    GpuRunnerTestHooks hooks;
+    hooks.stop_requested = []() { return false; };
+    hooks.checkpoint = [&](const GpuRunResult& snapshot) {
+      snapshots.push_back(build_gpu_bandwidth_json(config, snapshot));
+      return EXIT_SUCCESS;
+    };
+
+    ASSERT_EQ(run_gpu_bandwidth_suite(config, backend, result, hooks), EXIT_SUCCESS);
+    EXPECT_EQ(result.status, GpuRunStatus::Complete);
+    EXPECT_TRUE(result.results_complete);
+    EXPECT_TRUE(result.run_accepted);
+    EXPECT_EQ(result.snapshot_interval_loops, entry.expected_interval);
+    ASSERT_EQ(snapshots.size(), entry.expected_progress_count + 1U);
+
+    for (size_t index = 0; index < entry.expected_progress_count; ++index) {
+      const Json& progress = snapshots[index];
+      EXPECT_EQ(progress["status"], "partial");
+      EXPECT_FALSE(progress["results_complete"].get<bool>());
+      EXPECT_FALSE(progress["run_accepted"].get<bool>());
+      EXPECT_EQ(progress["checkpoint_lifecycle"]["current_request"], "progress");
+      EXPECT_EQ(progress["checkpoint_lifecycle"]["snapshot_interval_loops"], entry.expected_interval);
+      EXPECT_EQ(progress["checkpoint_lifecycle"]["prior_file_writer_attempts"], index);
+      EXPECT_EQ(progress["checkpoint_lifecycle"]["prior_successful_file_writes"], index);
+    }
+
+    const Json& terminal = snapshots.back();
+    EXPECT_EQ(terminal["status"], "complete");
+    EXPECT_TRUE(terminal["results_complete"].get<bool>());
+    EXPECT_TRUE(terminal["run_accepted"].get<bool>());
+    EXPECT_EQ(terminal["checkpoint_lifecycle"]["current_request"], "terminal");
+    EXPECT_EQ(terminal["checkpoint_lifecycle"]["snapshot_interval_loops"], entry.expected_interval);
+    EXPECT_EQ(terminal["checkpoint_lifecycle"]["prior_file_writer_attempts"], entry.expected_progress_count);
+    EXPECT_EQ(terminal["checkpoint_lifecycle"]["prior_successful_file_writes"], entry.expected_progress_count);
+    EXPECT_FALSE(terminal["checkpoint_lifecycle"]["checkpoint_failed"].get<bool>());
+  }
+}
+
+TEST(GpuRunnerTest, StdoutSessionSkipsIntermediateCheckpointsLazilyEvenForNineLoops) {
+  FakeGpuBackend backend;
+  GpuBandwidthConfig config = explicit_config(9);
+  config.output_file = "-";
+  GpuRunResult result;
+  GpuRunnerTestHooks hooks;
+  hooks.stop_requested = []() { return false; };
+
+  size_t attempts = 99U;
+  size_t successes = 99U;
+  int status = EXIT_FAILURE;
+  testing::internal::CaptureStdout();
   {
-    SCOPED_TRACE("complete-schema-v1");
+    JsonOutputSession session(make_json_output_target(config.output_file, JsonFilePathPolicy::PreserveRaw));
+    status = run_gpu_bandwidth_suite(config, backend, result, session, hooks);
+    attempts = session.file_writer_attempts();
+    successes = session.successful_file_writes();
+  }
+  const std::string stdout_text = testing::internal::GetCapturedStdout();
+
+  EXPECT_EQ(status, EXIT_SUCCESS);
+  EXPECT_TRUE(stdout_text.empty());
+  EXPECT_EQ(attempts, 0U);
+  EXPECT_EQ(successes, 0U);
+  EXPECT_EQ(result.snapshot_interval_loops, 2U);
+  EXPECT_EQ(result.snapshot_request, "terminal");
+  EXPECT_EQ(result.prior_file_writer_attempts, 0U);
+  EXPECT_EQ(result.prior_successful_file_writes, 0U);
+  EXPECT_TRUE(result.results_complete);
+  EXPECT_TRUE(result.run_accepted);
+
+  const Json serialized = build_gpu_bandwidth_json(config, result);
+  EXPECT_EQ(serialized["checkpoint_lifecycle"]["current_request"], "terminal");
+  EXPECT_EQ(serialized["checkpoint_lifecycle"]["snapshot_interval_loops"], 2U);
+  EXPECT_EQ(serialized["checkpoint_lifecycle"]["prior_file_writer_attempts"], 0U);
+  EXPECT_EQ(serialized["checkpoint_lifecycle"]["prior_successful_file_writes"], 0U);
+  EXPECT_TRUE(serialized["checkpoint_lifecycle"]["stdout_intermediate_checkpoints_are_lazy"].get<bool>());
+  EXPECT_TRUE(serialized["run_accepted"].get<bool>());
+}
+
+TEST(GpuRunnerTest, TerminalCheckpointFailureOverridesCompleteMeasurementsAndIsNotRetried) {
+  FakeGpuBackend backend;
+  const GpuBandwidthConfig config = explicit_config(1);
+  GpuRunResult result;
+  size_t checkpoint_calls = 0;
+  GpuRunnerTestHooks hooks;
+  hooks.stop_requested = []() { return false; };
+  hooks.checkpoint = [&](const GpuRunResult& snapshot) {
+    ++checkpoint_calls;
+    EXPECT_EQ(snapshot.snapshot_request, "terminal");
+    EXPECT_TRUE(snapshot.results_complete);
+    return EXIT_FAILURE;
+  };
+
+  EXPECT_EQ(run_gpu_bandwidth_suite(config, backend, result, hooks), EXIT_FAILURE);
+  EXPECT_EQ(checkpoint_calls, 1U);
+  EXPECT_EQ(backend.lifecycle_log, (std::vector<std::string>{"initialize", "allocate", "release"}));
+  EXPECT_EQ(result.counters.validated_measurements, 3U);
+  EXPECT_EQ(result.counters.planned_measurements, 3U);
+  EXPECT_TRUE(result.checkpoint_failed);
+  EXPECT_EQ(result.status, GpuRunStatus::Failed);
+  EXPECT_EQ(result.reason_code, "checkpoint-write-failed");
+  EXPECT_TRUE(result.results_complete);
+  EXPECT_FALSE(result.run_accepted);
+
+  const Json serialized = build_gpu_bandwidth_json(config, result);
+  EXPECT_EQ(serialized["status"], "failed");
+  EXPECT_EQ(serialized["reason_code"], "checkpoint-write-failed");
+  EXPECT_TRUE(serialized["results_complete"].get<bool>());
+  EXPECT_FALSE(serialized["run_accepted"].get<bool>());
+  EXPECT_TRUE(serialized["checkpoint_lifecycle"]["checkpoint_failed"].get<bool>());
+}
+
+TEST(GpuRunnerTest, BuildManifestHookOverridesRuntimeProvenanceDeterministically) {
+  const std::string fake_sha(64, 'c');
+  {
+    SCOPED_TRACE("injected-build-manifest");
+    FakeGpuBackend backend;
+    const GpuBandwidthConfig config = explicit_config(1);
+    GpuRunResult result;
+    GpuRunnerTestHooks hooks;
+    hooks.stop_requested = []() { return false; };
+    hooks.build_manifest = [&fake_sha]() {
+      return Json{{"manifest_version", 1},
+                  {"status", "complete"},
+                  {"reason_code", "ok"},
+                  {"binary_sha256", fake_sha},
+                  {"git_commit", "deadbeef"},
+                  {"git_dirty", false},
+                  {"compiler", "clang++"},
+                  {"compile_flags", "-std=c++17"},
+                  {"link_flags", "-framework Metal"},
+                  {"target_arch", "arm64"},
+                  {"sdk", "macosx"},
+                  {"min_os", "14.0"}};
+    };
+
+    ASSERT_EQ(run_gpu_bandwidth_suite(config, backend, result, hooks), EXIT_SUCCESS);
+    ASSERT_EQ(result.build_manifest.size(), 12U);
+    EXPECT_EQ(result.build_manifest["binary_sha256"], fake_sha);
+    EXPECT_EQ(result.build_manifest["git_commit"], "deadbeef");
+    const Json serialized = build_gpu_bandwidth_json(config, result);
+    EXPECT_EQ(serialized["build_manifest"], result.build_manifest);
+  }
+
+  {
+    SCOPED_TRACE("default-runtime-build-manifest");
+    FakeGpuBackend backend;
+    const GpuBandwidthConfig config = explicit_config(1);
+    GpuRunResult result;
+    GpuRunnerTestHooks hooks;
+    hooks.stop_requested = []() { return false; };
+
+    ASSERT_EQ(run_gpu_bandwidth_suite(config, backend, result, hooks), EXIT_SUCCESS);
+    ASSERT_EQ(result.build_manifest.size(), 12U);
+    EXPECT_EQ(result.build_manifest["manifest_version"], 1);
+    EXPECT_TRUE(result.build_manifest.contains("binary_sha256"));
+  }
+}
+
+TEST(GpuRunnerTest, MidRunInterruptionStopsBeforeFinalTask) {
+  FakeGpuBackend backend;
+  bool stop = false;
+  backend.phase_hook = [&](const std::string& phase, size_t occurrence, const GpuBackendAttemptRequest&) {
+    if (phase == "validation" && occurrence == 4) {
+      stop = true;
+    }
+  };
+  GpuRunResult result;
+  GpuRunnerTestHooks hooks;
+  hooks.stop_requested = [&]() { return stop; };
+
+  EXPECT_EQ(run_gpu_bandwidth_suite(explicit_config(3), backend, result, hooks), EXIT_SUCCESS);
+  EXPECT_EQ(result.status, GpuRunStatus::Interrupted);
+  EXPECT_EQ(result.reason_code, "interruption-requested");
+  EXPECT_TRUE(result.interruption_requested);
+  EXPECT_FALSE(result.results_complete);
+  EXPECT_FALSE(result.run_accepted);
+  EXPECT_EQ(result.counters.validated_measurements, 4U);
+  expect_interrupted_tail(result, 4);
+}
+
+TEST(GpuJsonTest, SchemaV2SerializesExactFieldsAndSeparatesRawNSError) {
+  {
+    SCOPED_TRACE("complete-schema-v2");
     FakeGpuBackend backend;
     GpuBandwidthConfig config = explicit_config();
     GpuRunResult result;
@@ -1362,12 +1840,32 @@ TEST(GpuJsonTest, SchemaV1SerializesExactFieldsAndSeparatesRawNSError) {
     ASSERT_EQ(run_gpu_bandwidth_suite(config, backend, result, hooks), EXIT_SUCCESS);
     const Json output = build_gpu_bandwidth_json(config, result);
 
-    EXPECT_EQ(output["schema_version"], 1);
+    EXPECT_EQ(output["schema_version"], 2);
     EXPECT_EQ(output["mode"], "gpu_bandwidth");
     EXPECT_EQ(output["methodology_version"], Constants::GPU_METHODOLOGY_VERSION);
+    ASSERT_TRUE(output["component_identities"].is_object());
+    EXPECT_EQ(output["component_identities"]["version"], Constants::GPU_COMPONENT_IDENTITY_VERSION);
+    EXPECT_EQ(output["component_identities"]["kernel_revision"], "fake-kernel-v1");
+    EXPECT_EQ(output["component_identities"]["msl_language_version"], Constants::GPU_MSL_LANGUAGE_VERSION);
+    EXPECT_EQ(output["component_identities"]["timed_accumulator_algorithm"],
+              Constants::GPU_TIMED_ACCUMULATOR_ALGORITHM);
+    EXPECT_EQ(output["component_identities"]["final_checksum_algorithm"], Constants::GPU_FINAL_CHECKSUM_ALGORITHM);
+    EXPECT_EQ(output["component_identities"]["run_policy_version"], Constants::GPU_RUN_POLICY_VERSION);
+    ASSERT_TRUE(output["software"].is_object());
+    EXPECT_EQ(output["software"]["version"], SOFTVERSION);
+    EXPECT_FALSE(output["software"]["timestamp"].get<std::string>().empty());
+    ASSERT_TRUE(output["build_manifest"].is_object());
+    EXPECT_EQ(output["build_manifest"].size(), 12U);
+    EXPECT_EQ(output["build_manifest"]["manifest_version"], 1);
+    ASSERT_TRUE(output["checkpoint_lifecycle"].is_object());
+    EXPECT_EQ(output["checkpoint_lifecycle"].size(), 10U);
+    EXPECT_EQ(output["checkpoint_lifecycle"]["checkpoint_policy"], "bounded-loop-snapshots");
+    EXPECT_TRUE(output["checkpoint_lifecycle"]["file_checkpoint_failure_is_terminal_and_not_retried"].get<bool>());
+    EXPECT_TRUE(output["checkpoint_lifecycle"]["stdout_intermediate_checkpoints_are_lazy"].get<bool>());
     EXPECT_EQ(output["methodology"]["timed_observable_reduction"], "dual-mod32-threadgroup-reduction-v2");
     EXPECT_EQ(output["status"], "complete");
     EXPECT_TRUE(output["results_complete"].get<bool>());
+    EXPECT_TRUE(output["run_accepted"].get<bool>());
     EXPECT_EQ(output["configuration"]["base_seed_uint64_decimal"], "18446744073709551615");
     EXPECT_EQ(output["backend"]["device"]["registry_id_uint64_decimal"], "18446744073709551615");
     EXPECT_TRUE(output["backend"]["allocation"]["recommended_working_set_available"].get<bool>());
@@ -1434,6 +1932,8 @@ TEST(GpuJsonTest, SchemaV1SerializesExactFieldsAndSeparatesRawNSError) {
     EXPECT_EQ(result.measurements[0].validation.error.description, "localized and unstable description");
     const Json output = build_gpu_bandwidth_json(explicit_config(1), result);
     const Json& measurement = output["measurements"][0];
+    EXPECT_FALSE(output["results_complete"].get<bool>());
+    EXPECT_FALSE(output["run_accepted"].get<bool>());
     EXPECT_EQ(output["reason_code"], "validation-command-failed");
     EXPECT_EQ(measurement["reason_code"], "validation-command-failed");
     EXPECT_EQ(measurement["validation"]["error"]["domain"], "MTLCommandBufferErrorDomain");
