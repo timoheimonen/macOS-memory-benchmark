@@ -22,7 +22,8 @@
 #include <cstring>
 #include <vector>
 
-#include "benchmark/tlb_chain.h"
+#include "tlb_analysis/tlb_chain.h"
+#include "utils/hash_utils.h"
 
 namespace {
 
@@ -117,6 +118,32 @@ TEST(TlbChainTest, LayoutSeedDerivationAndTraversalDeterminism) {
   const std::vector<size_t> different = build_offsets(9002);
   EXPECT_EQ(first, repeated);
   EXPECT_NE(first, different);
+
+  SCOPED_TRACE("chain_permutation_sha256 matches little-endian offset sequence");
+  const TlbChainBuildResult built = build_tlb_chain(
+      buffer.get(), buffer.size(), kRequestedPages, page_size, 128,
+      TlbChainLayout::Spread, TlbChainTraversalPolicy::RandomPagesRandomOffsets,
+      9001);
+  ASSERT_EQ(built.status, TlbChainBuildStatus::Success);
+  EXPECT_EQ(built.diagnostics.chain_permutation_sha256.size(), 64u);
+  HashUtils::Sha256Hasher hasher;
+  for (size_t off : first) {
+    uint64_t val = static_cast<uint64_t>(off);
+    uint8_t le[8];
+    for (int b = 0; b < 8; ++b) {
+      le[b] = static_cast<uint8_t>((val >> (b * 8)) & 0xFFU);
+    }
+    hasher.update(le, sizeof(le));
+  }
+  EXPECT_EQ(built.diagnostics.chain_permutation_sha256, hasher.finalize_hex());
+
+  const TlbChainBuildResult built_diff = build_tlb_chain(
+      buffer.get(), buffer.size(), kRequestedPages, page_size, 128,
+      TlbChainLayout::Spread, TlbChainTraversalPolicy::RandomPagesRandomOffsets,
+      9002);
+  ASSERT_EQ(built_diff.status, TlbChainBuildStatus::Success);
+  EXPECT_NE(built.diagnostics.chain_permutation_sha256,
+            built_diff.diagnostics.chain_permutation_sha256);
 }
 
 TEST(TlbChainTest, SpreadAndPackedLayoutsPreservePagesNodesAndCacheLines) {

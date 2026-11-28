@@ -24,7 +24,7 @@
 #include <sys/wait.h>
 #include <vector>
 
-#include "benchmark/sweep_runner.h"
+#include "core/sweep/sweep_runner.h"
 #include "core/timing/timer.h"
 #include "cpu_bandwidth/cpu_bandwidth.h"
 #include "cpu_bandwidth/cpu_bandwidth_executor.h"

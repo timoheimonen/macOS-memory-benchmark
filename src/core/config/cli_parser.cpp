@@ -22,10 +22,11 @@
 
 #include "core/config/cli_parser.h"
 
-#include "core/config/config.h"
 #include "output/console/messages/messages_api.h"
 
+#include <charconv>
 #include <limits>
+#include <system_error>
 #include <utility>
 
 namespace {
@@ -262,6 +263,54 @@ std::string format_cli_parse_error(const CliParseResult& result,
       return Messages::error_unknown_option(result.offending_token);
   }
   return {};
+}
+
+StrictIntegerParseStatus parse_strict_signed_decimal(const std::string& value,
+                                                     long long& out_value) {
+  if (value.empty()) {
+    return StrictIntegerParseStatus::Invalid;
+  }
+
+  const char* const begin = value.data();
+  const char* const end = begin + value.size();
+  const std::from_chars_result result = std::from_chars(begin, end, out_value, 10);
+  if (result.ec == std::errc::result_out_of_range) {
+    return StrictIntegerParseStatus::OutOfRange;
+  }
+  if (result.ec != std::errc{} || result.ptr != end) {
+    return StrictIntegerParseStatus::Invalid;
+  }
+  return StrictIntegerParseStatus::Success;
+}
+
+StrictIntegerParseStatus parse_strict_unsigned_decimal(const std::string& value,
+                                                       uint64_t& out_value) {
+  if (value.empty()) {
+    return StrictIntegerParseStatus::Invalid;
+  }
+
+  const char* const begin = value.data();
+  const char* const end = begin + value.size();
+  const std::from_chars_result result = std::from_chars(begin, end, out_value, 10);
+  if (result.ec == std::errc::result_out_of_range) {
+    return StrictIntegerParseStatus::OutOfRange;
+  }
+  if (result.ec != std::errc{} || result.ptr != end) {
+    return StrictIntegerParseStatus::Invalid;
+  }
+  return StrictIntegerParseStatus::Success;
+}
+
+const char* strict_signed_decimal_error_reason(StrictIntegerParseStatus status) {
+  return status == StrictIntegerParseStatus::OutOfRange
+             ? Messages::reason_signed_integer_out_of_range().c_str()
+             : Messages::reason_signed_integer_invalid().c_str();
+}
+
+const char* strict_unsigned_decimal_error_reason(StrictIntegerParseStatus status) {
+  return status == StrictIntegerParseStatus::OutOfRange
+             ? Messages::reason_unsigned_integer_out_of_range().c_str()
+             : Messages::reason_unsigned_integer_invalid().c_str();
 }
 
 StrictNonNegativeUlongStatus parse_strict_nonnegative_ulong(const std::string& value,

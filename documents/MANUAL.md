@@ -41,6 +41,7 @@ This manual focuses on practical usage and interpretation. For implementation de
 - [CPU_BANDWIDTH_WHITEPAPER.md](CPU_BANDWIDTH_WHITEPAPER.md)
 - [LATENCY_WHITEPAPER.md](LATENCY_WHITEPAPER.md)
 - [PATTERNS_WHITEPAPER.md](PATTERNS_WHITEPAPER.md)
+- [TLB_ANALYSIS_WHITEPAPER.md](TLB_ANALYSIS_WHITEPAPER.md)
 - [CORE_TO_CORE_WHITEPAPER.md](CORE_TO_CORE_WHITEPAPER.md)
 - [GPU_BANDWIDTH_WHITEPAPER.md](GPU_BANDWIDTH_WHITEPAPER.md)
 - [LLM_MEMORY_PROFILE_WHITEPAPER.md](LLM_MEMORY_PROFILE_WHITEPAPER.md)
@@ -92,9 +93,10 @@ make test                  # deterministic unit suite
 make test-script-examples  # current script-example JSON entry paths
 make test-patterns-verifier # independent patterns artifact & mutation tests
 make test-cpu-verifiers    # independent CPU bandwidth, CPU latency & patterns verifier tests
+make test-tlb-verifier     # independent TLB schema-5 artifact & mutation tests
 make test-llm-verifier     # independent LLM artifact contract and mutation tests
 make test-integration      # real Apple Silicon/CLI workflows
-make test-all              # all GTest cases, then script-example, LLM verifier, and CPU verifier tests
+make test-all              # all GTest cases, then script-example, LLM verifier, CPU verifier, and TLB verifier tests
 make coverage-unit        # isolated LLVM report under /tmp
 make coverage-all
 ```
@@ -104,7 +106,7 @@ production C++ and Objective-C++ only and excludes tests, GoogleTest, the bundle
 assembly. The macOS 26.0 build links the system Metal and Foundation frameworks. GPU kernels are embedded MSL 2.3
 source compiled at runtime; the optional offline Metal Toolchain is not required.
 
-`make test-all` requires Python 3 for its script-example, LLM verifier, and CPU verifier tests. It does not require `jq`.
+`make test-all` requires Python 3 for its script-example, LLM verifier, CPU verifier, and TLB verifier tests. It does not require `jq`.
 
 ### First run
 
@@ -617,7 +619,7 @@ leading, middle, and trailing items.
 
 #### `--gpu-bandwidth`
 
-- Runs only the standalone Metal GPU read/write/copy suite; it does not enter `BenchmarkConfig`, the CPU benchmark, or
+- Runs only the standalone Metal GPU read/write/copy suite; it is standalone and isolated from all other modes and
   the sweep runner
 - May be combined only with `-b`/`--buffer-size`, `-i`/`--iterations`, `-r`/`--count`, `--seed`,
   `-o`/`--output`, and `-h`/`--help`; every other option and every other mode flag is rejected
@@ -653,8 +655,8 @@ leading, middle, and trailing items.
   `llm-memory-v2-cpu-decode-contiguous`, `llm-memory-v2-cpu-decode-paged`,
   `llm-memory-v2-cpu-prefill-contiguous`, `llm-memory-v2-cpu-prefill-paged`,
   `llm-memory-v2-metal-decode-contiguous`, `llm-memory-v2-metal-decode-paged`,
-  `llm-memory-v2-metal-prefill-contiguous`, and `llm-memory-v2-metal-prefill-paged`. It never enters the general
-  `BenchmarkConfig` parser or CPU sweep runner
+  `llm-memory-v2-metal-prefill-contiguous`, and `llm-memory-v2-metal-prefill-paged`. It uses its own standalone CLI
+  parser and never shares state with other modes or the CPU sweep runner
 - The four active Metal methodologies are governed by runtime capability checks
 - Requires each common model option `--weight-size-mb <MiB>`, `--layers <count>`, `--query-heads <count>`,
   `--kv-heads <count>`, and `--head-dim <count>` exactly once. Decode requires `--context-tokens <count>` (unless
@@ -795,9 +797,20 @@ leading, middle, and trailing items.
 - Builds a round-by-point matrix from same-round `spread - packed` deltas. Acceptance requires a paired median effect of at least `0.5ns`, a deterministic percentile-bootstrap 95% CI above the measured noise floor, persistence at both following points, and the same evidence in an independent validation pass
 - Retains rejected boundary candidates, their confidence intervals, persistence counts, and rejection reasons in JSON
 - Plans one 512 MiB paired comparison when the analysis buffer is at least `512 MiB` and the main sweep plus any required validation completed successfully. Its spread P50, packed P50, median same-round `spread - packed` delta, spread/packed virtual-page counts, and active cache-line footprint are available only after the separate large-locality pass completes successfully with a valid summary; otherwise the object is unavailable. These are cache-hot translation-stress timings, not direct DRAM latency or an isolated page-table-walk cost
-- Emits explicit `complete`, `interrupted`, `partial`, or `error` status. Boundary conclusions are suppressed unless the planned sweep completed
-- A direct command accepts exact `--output -` for one schema-4 JSON document on stdout while routing its runtime report
-  to stderr. A real file target receives the same payload through one atomic terminal write
+- Emits explicit `complete`, `partial`, `interrupted`, `failed`, `unsupported`, or `not_started` status. Boundary conclusions are suppressed unless the planned sweep completed
+- A direct command accepts exact `--output -` for one unified top-level schema-5 JSON document (`mode: "analyze_tlb"`,
+  `methodology_version: "tlb-analysis-v5-arm64-paired-seeded-audited"`) on stdout while routing its runtime report to
+  stderr. A real file target receives bounded pass-boundary atomic checkpoints (`base`, plus non-empty `refinement` and
+  `validation` passes) and one terminal atomic write (`checkpoint_lifecycle`, `snapshot_interval_loops: 1`); stdout and
+  nested sweeps skip intermediate file writes (`prior_file_writer_attempts: 0`)
+- All schedule shuffles, task/layout seeds, page-native chains (`splitmix64-fisher-yates-rejection-v1`), convergence
+  bootstraps, and changepoint/validation bootstraps use `SplitMix64` + descending rejection Fisher–Yates
+  (`src/core/audit/deterministic_rng.h`). Before each leg, `tlb_executor` restores `PROT_READ | PROT_WRITE`, builds and
+  independently validates the chain (`chain_permutation_sha256` over little-endian `uint64_t` physical offsets), prefaults
+  pages single-threaded (`prefault_tlb_pages`), protects the buffer read-only via `mprotect(PROT_READ)`
+  (`chain_protected_read_only`), and executes `memory_latency_chase_asm` for pilot and calibrated passes with
+  `MachTimingSnapshot` ticks (`pilot_cpu_raw`, `cpu_raw`) and terminal end-pointer verification
+  (`pilot_end_pointer_verified`, `end_pointer_verified`), alongside `build_manifest` and `host_environment`
 - Tries `1024/512/256 MiB` buffers in descending order, selecting the largest candidate whose predicted
   buffer-plus-scratch peak fits the available-memory budget and whose allocation succeeds. If allocation fails, it tries
   the next smaller budget-safe candidate. The compact settings block reports the run identity, buffer-lock/QoS outcome,
@@ -807,11 +820,14 @@ leading, middle, and trailing items.
 - Attempts `mlock()` as a best-effort noise reduction. Failure reports errno and its message, records the failure in JSON, and continues with the allocated buffer unlocked
 - Requests `user-interactive` QoS for the main benchmark thread as a best-effort hint. Console and JSON report whether the request was applied and its return code; failure emits a warning and continues
 - Rebuilds every standalone TLB pair from recorded task and layout seeds; pointer values are written in buffer-offset order and every chain is verified to visit all nodes and return to its head. The recorded page and cache-line diagnostics are virtual-page and buffer-relative quantities; the tool does not translate virtual addresses to physical addresses. Latency-chain behavior outside standalone TLB analysis remains unchanged
-- A user interrupt remains a successful graceful-shutdown return when partial JSON can be written; consumers must use `status` and `conclusions_valid` rather than the process code to accept conclusions
+- A user interrupt remains a successful graceful-shutdown return when partial JSON can be written; consumers must require
+  `status == "complete" && results_complete == true && run_accepted == true && conclusions_valid == true` rather than
+  relying on the process exit code alone
 - Parse, preflight, and early TLB setup/allocation failures can occur before a schema-valid analysis payload exists; with
-  `--output -` these paths leave stdout empty. A measurement error after result initialization emits the available
-  `tlb_analysis.status: "error"` payload and returns failure
-- Detailed methodology and JSON contract: `TLB_ANALYSIS_WHITEPAPER.md`
+  `--output -` these paths leave stdout empty. A measurement or checkpoint failure after result initialization emits the
+  available `status: "failed"` (`reason_code`, `results_complete: false`, `run_accepted: false`, `conclusions_valid: false`)
+  payload and returns failure
+- Detailed methodology and schema-5 contract: [TLB_ANALYSIS_WHITEPAPER.md](TLB_ANALYSIS_WHITEPAPER.md)
 
 #### `--tlb-density <level>`
 
@@ -971,8 +987,10 @@ leading, middle, and trailing items.
   as `-G`. Thus `--output ./-` writes an ordinary file named `-`. Relative paths write under the current working
   directory, and parent directories are created automatically. CPU bandwidth, CPU latency, patterns, GPU, and LLM-memory retain
   the raw target spelling in `configuration.output_file`
-- Sweep file targets retain atomic per-attempt checkpoints (without intra-run loop snapshots). TLB and
-  core-to-core direct file targets each receive one final atomic write. GPU file output retains its
+- Sweep file targets retain atomic per-attempt checkpoints (without intra-run loop snapshots). Direct `--analyze-tlb`
+  file targets checkpoint atomically at completed pass boundaries (`base`, plus non-empty `refinement`/`validation`)
+  and command terminal (`checkpoint_lifecycle`, `snapshot_interval_loops: 1`); core-to-core direct file targets receive
+  one final atomic write. GPU file output retains its
   terminal-measurement/failure checkpoints and post-release replacement. Direct CPU bandwidth, CPU latency, patterns, and LLM files
   snapshot every `K=max(1,ceil(count/8))` completed loops plus command terminal (`checkpoint_lifecycle`, max 8 progress
   writes, abrupt loss bound `3K`—or `K * active_patterns.size() * 3` for `-P`—completed attempts). No file is promised before the first successful snapshot, and
@@ -1023,8 +1041,8 @@ leading, middle, and trailing items.
 
 - Maximum number of generated sweep combinations
 - Default: `256` (`16` with `--analyze-tlb`)
-- Mode-specific upper bounds: `1..(2^53 - 1)` for `--cpu-bandwidth`, `--cpu-latency`, `--patterns`, and active `--llm-memory --sweep`
-  (`json-integer-out-of-range` for LLM); `1..LLONG_MAX` for `--analyze-tlb`; `1..INT_MAX` for
+- Mode-specific upper bounds: `1..(2^53 - 1)` for `--cpu-bandwidth`, `--cpu-latency`, `--patterns`, `--analyze-tlb`, and active `--llm-memory --sweep`
+  (`json-integer-out-of-range` for LLM); `1..INT_MAX` for
   `--analyze-core2core`. Accepted without `--sweep` (with no effect, and without enforcing the `2^53 - 1` bound in direct
   `--llm-memory`); rejected by `--gpu-bandwidth`
 - An explicit `--sweep-max-runs` value overrides the mode-specific default
@@ -1047,13 +1065,14 @@ leading, middle, and trailing items.
   - Pattern requires nested `mode: "patterns"`, `schema_version: 1`, `status: "complete"`, `results_complete: true`,
     `run_accepted: true`, `configuration.output_file: ""`, and a non-empty `measurements[]` array in which every scheduled
     entry has `status: "measured"`
-  - TLB requires nested `tlb_analysis.status: "complete"` with `tlb_analysis.conclusions_valid: true`
+  - TLB requires nested `mode: "analyze_tlb"`, `schema_version: 5`, `status: "complete"`, `results_complete: true`,
+    and `run_accepted: true`
   - Core-to-core requires nested `core_to_core_latency.status: "complete"` with `measurements_complete: true`
   - LLM-memory requires nested `mode: "llm_memory"`, `schema_version: 2`, `status: "complete"`, `results_complete: true`,
     `run_accepted: true`, and every planned `measurements[]` entry having `status: "measured"`
   Partial, interrupted, unsupported, and failed nested results never increment `completed_runs`.
-  TLB's native `tlb_analysis.status: "error"`, CPU's native `status: "unsupported"`, and LLM-memory's native
-  `status: "unsupported"` map to failed sweep attempts while retaining the nested payload; pre-initialization failures
+  TLB's native `status: "failed"` or `"unsupported"`, CPU's native `status: "unsupported"`, and LLM-memory's native
+  `status: "unsupported"` map to failed sweep attempts while retaining the nested payload (propagating `reason_code`); pre-initialization failures
   record `result: null` with the specific stable `status_reason`, and an interruption during pre-runner or backend
   resource preparation records `result: null` and `status: "interrupted"` with `status_reason: "preparation-interrupted"`
   and exit status `0`
@@ -1494,11 +1513,11 @@ memory_benchmark --analyze-tlb --output tlb_analysis.json
 
 Quick first checks in the output file:
 
-- `tlb_analysis.l1_tlb_detection.boundary_locality_kb`
-- `tlb_analysis.l2_tlb_detection.boundary_locality_kb`
-- `tlb_analysis.status` and `tlb_analysis.conclusions_valid`
-- `tlb_analysis.large_locality_paired_comparison.translation_delta_p50_ns`
-- `tlb_analysis.large_locality_paired_comparison.active_cache_line_footprint_bytes`
+- `l1_tlb_detection.boundary_locality_kb`
+- `l2_tlb_detection.boundary_locality_kb`
+- `status`, `results_complete`, `run_accepted`, and `conclusions_valid`
+- `large_locality_paired_comparison.translation_delta_p50_ns`
+- `large_locality_paired_comparison.active_cache_line_footprint_bytes`
 
 ### Custom cache target
 
@@ -1698,10 +1717,11 @@ traffic classification uses version `llm-exact-weight-vs-kv-read-payload-v1`; `n
 between weight and KV-read payload. It is not a tolerance band or a measured bottleneck diagnosis.
 
 **Note:** CPU latency schema-1 `resolved_plan.chain_identities.<target>` records `node_count`, `stride_bytes`,
-`chain_mode`, `tlb_locality_kb`, `chain_seed_uint64_decimal`, and `chain_permutation_sha256`. Standalone TLB schema 4
+`chain_mode`, `tlb_locality_kb`, `chain_seed_uint64_decimal`, and `chain_permutation_sha256`. Standalone TLB schema 5
 records buffer-relative chain diagnostics such as requested/effective/actual virtual-page counts, `pointer_nodes`,
-`unique_cache_lines`, `spread_chain`, and `packed_chain`. These fields do not describe physical-page identities or
-prove physical placement. They are retained in JSON, not the compact console report.
+`unique_cache_lines`, `spread_chain`, `packed_chain`, `chain_permutation_sha256`, and `chain_protected_read_only`. These
+fields do not describe physical-page identities or prove physical placement. They are retained in JSON, not the compact
+console report.
 
 ---
 
@@ -2481,20 +2501,82 @@ not be interpreted as an isolated page walk.
 
 ### TLB analysis JSON (analyze mode)
 
-When run directly with `--analyze-tlb --output <target>`, the payload includes a dedicated `tlb_analysis` block. A file
-target and exact stdout target `-` serialize the same object.
-The following is a structure-focused schema-version-4 illustration. It is not presented as a hardware result; the current
-serializer contract and concrete deterministic values are exercised by
-`JsonSchemaTest.TlbAnalysisExporterIncludesModeAndCoreCounts`. New hardware baselines remain outside this release series by
-project decision, so historical 0.53.x measurements are not relabeled as current-release results:
+When run directly with `-T` / `--analyze-tlb --output <target>`, the command emits a unified top-level schema-5 JSON
+document (`schema_version: 5`, `mode: "analyze_tlb"`, `methodology_version: "tlb-analysis-v5-arm64-paired-seeded-audited"`).
+A file target and exact stdout target `-` serialize the same object (direct files also receive pass-boundary atomic
+checkpoints before the terminal snapshot). The following is a structure-focused schema-version-5 illustration; the
+current serializer contract and concrete deterministic values are exercised by
+`JsonSchemaTest.TlbAnalysisExporterIncludesModeAndCoreCounts` and captured in `tests/fixtures/tlb-schema-v5-complete-current.json`:
 
 ```json
 {
+  "schema_version": 5,
+  "mode": "analyze_tlb",
+  "methodology_version": "tlb-analysis-v5-arm64-paired-seeded-audited",
+  "component_identities": {
+    "version": "tlb-analysis-components-v5",
+    "work_plan_version": "tlb-analysis-work-plan-v5",
+    "chain_generator_version": "splitmix64-fisher-yates-rejection-v1",
+    "chain_version": "tlb-chain-v5",
+    "run_policy_version": "bounded-pass-snapshots-v1"
+  },
+  "software": {
+    "version": "0.66.0",
+    "timestamp": "2026-11-27T21:49:21Z"
+  },
+  "build_manifest": {
+    "manifest_version": 1,
+    "status": "available",
+    "reason_code": "valid",
+    "binary_sha256": "<64-hex-sha256>"
+  },
+  "environment": {
+    "processor_name": "Apple M4",
+    "macos_version": "27.2.1",
+    "performance_core_count": 4,
+    "efficiency_core_count": 6,
+    "logical_core_count": 10,
+    "page_size_bytes": "16384",
+    "l1_data_cache_bytes": "131072",
+    "l2_data_cache_bytes": "16777216",
+    "available_memory_bytes": "12400459776",
+    "available_memory_source": "mach-free-plus-inactive-rounded-mib",
+    "main_thread_qos": {"requested": true, "applied": true, "code": 0}
+  },
   "configuration": {
-    "mode": "analyze_tlb",
-    "schema_version": 4,
-    "methodology_version": "page-native-paired-adaptive-validated-v4",
+    "latency_stride_bytes": 256,
+    "latency_chain_mode_requested": "auto",
+    "latency_chain_mode": "random-box",
+    "chain_mode_comparability": "compare only results with identical effective chain mode; increasing-page modes are order/prefetch-sensitive",
+    "tlb_density": "medium",
     "runtime_profile": "standard",
+    "base_seed_uint64_decimal": "123456789",
+    "seed_source": "user",
+    "seed_encoding": "uint64-decimal-string",
+    "seed_derivation": {
+      "measurement_task": "splitmix64(splitmix64(splitmix64(base_seed xor pass) xor round_index) xor point_index)",
+      "chain_layout": "splitmix64(task_seed xor layout-domain-constant)"
+    },
+    "buffer_size_mb": 1024,
+    "output_file": "tlb_analysis.json",
+    "argv": ["./memory_benchmark", "-T", "--seed", "123456789", "-o", "tlb_analysis.json"],
+    "non_cacheable": false,
+    "resolved_sources": {
+      "tlb_density": "default",
+      "latency_stride_bytes": "default",
+      "latency_chain_mode": "default",
+      "seed": "explicit"
+    },
+    "schedule_policy": "seeded-cyclic-latin",
+    "chain_model": "one-node-per-spread-page-with-packed-control",
+    "translation_delta_definition": "same-round spread_latency_ns - packed_latency_ns",
+    "boundary_signal": "translation_delta_ns",
+    "changepoint_method": "paired-point-median-bootstrap",
+    "confidence_interval": "deterministic-percentile-bootstrap-95",
+    "bootstrap_resamples": 2000,
+    "minimum_effect_ns": 0.5,
+    "persistence_points_required": 2,
+    "independent_validation_required": true,
     "adaptive_rounds": {
       "minimum": 10,
       "maximum": 20,
@@ -2504,182 +2586,203 @@ project decision, so historical 0.53.x measurements are not relabeled as current
     "access_calibration": {
       "target_duration_ns": 10000000,
       "minimum_chain_cycles": 16,
-      "profile_access_cap": 2000000
+      "profile_access_cap": 2000000,
+      "policy": "pilot-timed whole-chain cycles; minimum cycles may exceed profile access cap"
     },
-    "memory_budget": {
-      "available_memory_mb": 4096,
-      "budget_mb": 1228,
-      "estimated_peak_memory_bytes": 1091567616
-    },
-    "buffer_lock": {
-      "locked": false,
-      "errno": 12,
-      "error": "Cannot allocate memory",
-      "policy": "best-effort; continue unlocked on failure"
-    },
-    "seed": "123456789",
-    "seed_encoding": "uint64-decimal-string",
-    "seed_source": "user",
-    "seed_derivation": {
-      "measurement_task": "splitmix64(splitmix64(splitmix64(base_seed xor pass) xor round_index) xor point_index)",
-      "chain_layout": "splitmix64(task_seed xor layout-domain-constant)"
-    },
-    "main_thread_qos": {
-      "requested": true,
-      "requested_class": "user-interactive",
-      "applied": true,
-      "code": 0,
-      "policy": "best-effort; continue on failure"
-    },
-    "schedule_policy": "seeded-cyclic-latin",
-    "chain_model": "one-node-per-spread-page-with-packed-control",
-    "latency_interpretation": "cache-hot pointer-chain timings; virtual locality is not the active data footprint; values are not direct DRAM latency",
-    "translation_delta_definition": "same-round spread_latency_ns - packed_latency_ns",
-    "boundary_signal": "translation_delta_ns",
-    "changepoint_method": "paired-point-median-bootstrap",
-    "confidence_interval": "deterministic-percentile-bootstrap-95",
-    "minimum_effect_ns": 0.5,
-    "persistence_points_required": 2,
-    "independent_validation_required": true,
-    "latency_stride_bytes": 64,
-    "buffer_size_mb": 1024
+    "tlb_guard_bytes": 1048576,
+    "fine_sweep_added_points": 0
   },
-  "tlb_analysis": {
-    "status": "complete",
-    "planned_points": 29,
-    "measured_points": 29,
+  "memory_budget": {
+    "available_memory_bytes": "12400459776",
+    "allowed_memory_bytes": "9920367820",
+    "admitted_budget_bytes": "3719299072",
+    "requested_data_bytes": "1073741824",
+    "committed_data_bytes": "1073741824",
+    "used_fallback": false,
+    "valid": true,
+    "reason_code": "valid",
+    "policy": "largest 1024/512/256 MB candidate whose predicted peak fits the available-memory budget"
+  },
+  "buffer_lock": {
+    "locked": true,
+    "errno": 0,
+    "error": "",
+    "policy": "best-effort; continue unlocked on failure"
+  },
+  "resolved_plan": {
+    "valid": true,
+    "reason_code": "valid",
+    "plan_identity": "tlb-analysis-work-plan-v5|standard",
+    "selected_buffer_mb": 1024
+  },
+  "counters": {
+    "planned_points": 15,
+    "measured_points": 15,
     "validation_planned_points": 8,
     "validation_measured_points": 8,
     "validation_required": true,
     "validation_status": "complete",
     "validation_complete": true,
-    "conclusions_valid": true,
-    "planned_base_validation_pairs": 740,
-    "completed_base_validation_pairs": 740,
+    "minimum_planned_base_validation_pairs": 230,
+    "maximum_planned_base_validation_pairs": 460,
+    "planned_base_validation_pairs": 460,
+    "completed_base_validation_pairs": 460,
     "completed_large_locality_pairs": 20,
-    "total_completed_measurement_pairs": 760,
-    "total_completed_raw_measurements": 1520,
-    "sweep": [
-      {
-        "locality_bytes": 16384,
-        "locality_kb": 16,
-        "requested_pages": 1,
-        "effective_pages": 1,
-        "actual_pages": 1,
-        "packed_actual_pages": 1,
-        "pointer_nodes": 1,
-        "spread_pointers_per_page_max": 1,
-        "packed_pointers_per_page_max": 1,
-        "actual_unique_cache_lines": 1,
-        "active_cache_line_footprint_bytes": 64,
-        "short_cycle_diagnostic": true,
-        "refinement_source": "base",
-        "spread_loop_latencies_ns": [25.957278, 25.965990, 25.916902],
-        "packed_loop_latencies_ns": [20.812301, 20.901100, 20.844002],
-        "translation_deltas_ns": [5.144977, 5.064890, 5.072900],
-        "spread_p50_latency_ns": 25.957278,
-        "packed_p50_latency_ns": 20.844002,
-        "translation_delta_p50_ns": 5.072900,
-        "measurements": [
-          {
-            "pass": "base",
-            "round_index": 0,
-            "order_index": 4,
-            "seed": "987654321",
-            "paired_control": {
-              "available": true,
-              "pair_order": "spread-first",
-              "spread": {"seed": "101", "latency_ns": 25.957278, "chain": {"actual_pages": 1, "pointer_nodes": 1, "unique_cache_lines": 1, "integrity_verified": true}},
-              "packed": {"seed": "102", "latency_ns": 20.812301, "chain": {"actual_pages": 1, "pointer_nodes": 1, "unique_cache_lines": 1, "integrity_verified": true}},
-              "translation_delta_ns": 5.144977
-            }
-          }
-        ]
+    "total_completed_measurement_pairs": 480,
+    "total_completed_raw_measurements": 960
+  },
+  "pass_summaries": [
+    {"pass": "base", "point_count": 15, "rounds_completed": 20, "converged": false, "status": "complete", "completion_reason": "maximum-rounds-reached"}
+  ],
+  "measurement_records": [
+    {
+      "pass": "base",
+      "point_index": 0,
+      "locality_bytes": 16384,
+      "round_index": 0,
+      "order_index": 4,
+      "seed": "987654321",
+      "status": "measured",
+      "reason_code": "measured",
+      "paired_control": {
+        "available": true,
+        "pair_order": "spread-first",
+        "spread": {
+          "seed": "101",
+          "status": "measured",
+          "reason_code": "measured",
+          "latency_ns": 25.957278,
+          "pilot_access_count": 4096,
+          "pilot_cpu_raw": {"start_ticks": "23259005282724", "stop_ticks": "23259005342948", "delta_ticks": "60224", "timebase_numer": 125, "timebase_denom": 3},
+          "pilot_end_pointer_verified": true,
+          "access_count": 1000000,
+          "cpu_raw": {"start_ticks": "23259005342952", "stop_ticks": "23259005392208", "delta_ticks": "49256", "timebase_numer": 125, "timebase_denom": 3},
+          "end_pointer_verified": true,
+          "chain_protected_read_only": true,
+          "chain_permutation_sha256": "<64-hex-sha256>",
+          "chain": {"actual_pages": 1, "pointer_nodes": 1, "unique_cache_lines": 1, "integrity_verified": true}
+        },
+        "packed": {
+          "seed": "102",
+          "status": "measured",
+          "reason_code": "measured",
+          "latency_ns": 20.812301,
+          "pilot_end_pointer_verified": true,
+          "end_pointer_verified": true,
+          "chain_protected_read_only": true,
+          "chain_permutation_sha256": "<64-hex-sha256>",
+          "chain": {"actual_pages": 1, "pointer_nodes": 1, "unique_cache_lines": 1, "integrity_verified": true}
+        },
+        "translation_delta_ns": 5.144977
       }
-    ],
-    "l1_tlb_detection": {
-      "detected": true,
-      "segment_start_index": 0,
-      "boundary_index": 7,
-      "boundary_locality_bytes": 4194304,
-      "boundary_locality_kb": 4096,
-      "bracket_lower_bytes": 3145728,
-      "bracket_upper_bytes": 4194304,
-      "step_ns": 2.0137,
-      "persistent_jump": true,
-      "overlaps_private_cache_knee": false,
-      "confidence": "High",
-      "discovery": {"available": true, "passed": true, "effect_ns": 2.0137, "minimum_effect_ns": 0.5, "noise_floor_ns": 0.1, "effect_ci_95_ns": {"lower": 1.82, "upper": 2.21, "paired_sample_count": 30, "bootstrap_resamples": 2000}, "persistence_points_passed": 2, "persistence_points_required": 2, "rejection_reason": ""},
-      "validation": {"available": true, "passed": true, "effect_ns": 1.97, "minimum_effect_ns": 0.5, "noise_floor_ns": 0.1, "effect_ci_95_ns": {"lower": 1.76, "upper": 2.16, "paired_sample_count": 30, "bootstrap_resamples": 2000}, "persistence_points_passed": 2, "persistence_points_required": 2, "rejection_reason": ""},
-      "candidates": [{"accepted": true, "boundary_index": 7, "bracket_lower_bytes": 3145728, "bracket_upper_bytes": 4194304}],
-      "inferred_entries": 224,
-      "inferred_entries_method": "validated-bracket-range-midpoint-estimate",
-      "inferred_entries_min": 192,
-      "inferred_entries_max": 256
-    },
-    "l2_tlb_detection": {
-      "detected": true,
-      "segment_start_index": 7,
-      "boundary_index": 8,
-      "boundary_locality_bytes": 8388608,
-      "boundary_locality_kb": 8192,
-      "baseline_ns": 21.85142833333333,
-      "boundary_latency_ns": 35.431156666666666,
-      "step_ns": 13.579728333333335,
-      "step_percent": 0.6214572395992117,
-      "persistent_jump": true,
-      "overlaps_private_cache_knee": false,
-      "confidence": "High",
-      "discovery": {"available": true, "passed": true, "effect_ns": 6.58, "effect_ci_95_ns": {"lower": 6.11, "upper": 7.02, "paired_sample_count": 30, "bootstrap_resamples": 2000}, "persistence_points_passed": 2, "persistence_points_required": 2},
-      "validation": {"available": true, "passed": true, "effect_ns": 6.42, "effect_ci_95_ns": {"lower": 5.98, "upper": 6.88, "paired_sample_count": 30, "bootstrap_resamples": 2000}, "persistence_points_passed": 2, "persistence_points_required": 2},
-      "inferred_entries": 448,
-      "inferred_entries_method": "validated-bracket-range-midpoint-estimate",
-      "inferred_entries_min": 384,
-      "inferred_entries_max": 512
-    },
-    "large_locality_paired_comparison": {
-      "available": true,
-      "comparison_locality_mb": 512,
-      "spread_p50_ns": 100.0,
-      "packed_p50_ns": 94.0,
-      "translation_delta_p50_ns": 1.0,
-      "translation_delta_definition": "median of same-round (spread_latency_ns - packed_latency_ns)",
-      "spread_actual_pages": 32768,
-      "packed_actual_pages": 128,
-      "unique_cache_lines": 32768,
-      "active_cache_line_footprint_bytes": 2097152,
-      "pointer_nodes": 32768,
-      "interpretation": "cache-hot paired translation stress; not DRAM latency and not an isolated page-table-walk cost"
     }
-  }
+  ],
+  "sweep": [
+    {
+      "locality_bytes": 16384,
+      "locality_kb": 16,
+      "requested_pages": 1,
+      "effective_pages": 1,
+      "actual_pages": 1,
+      "packed_actual_pages": 1,
+      "pointer_nodes": 1,
+      "spread_pointers_per_page_max": 1,
+      "packed_pointers_per_page_max": 1,
+      "actual_unique_cache_lines": 1,
+      "active_cache_line_footprint_bytes": 64,
+      "short_cycle_diagnostic": true,
+      "refinement_source": "base",
+      "spread_p50_latency_ns": 25.957278,
+      "packed_p50_latency_ns": 20.844002,
+      "translation_delta_p50_ns": 5.072900
+    }
+  ],
+  "l1_tlb_detection": {
+    "detected": true,
+    "boundary_locality_kb": 4096,
+    "bracket_lower_bytes": 3145728,
+    "bracket_upper_bytes": 4194304,
+    "confidence": "High",
+    "inferred_entries": 224,
+    "inferred_entries_method": "validated-bracket-range-midpoint-estimate",
+    "inferred_entries_min": 192,
+    "inferred_entries_max": 256,
+    "primary_result": "inferred_entries_min..inferred_entries_max"
+  },
+  "l2_tlb_detection": {
+    "detected": true,
+    "boundary_locality_kb": 8192,
+    "confidence": "High",
+    "inferred_entries": 448,
+    "inferred_entries_min": 384,
+    "inferred_entries_max": 512,
+    "primary_result": "inferred_entries_min..inferred_entries_max"
+  },
+  "private_cache_knee": {"detected": true, "boundary_locality_kb": 1024},
+  "large_locality_paired_comparison": {
+    "available": true,
+    "comparison_locality_mb": 512,
+    "spread_p50_ns": 100.0,
+    "packed_p50_ns": 94.0,
+    "translation_delta_p50_ns": 1.0,
+    "spread_actual_pages": 32768,
+    "packed_actual_pages": 128,
+    "unique_cache_lines": 32768,
+    "active_cache_line_footprint_bytes": 2097152,
+    "pointer_nodes": 32768
+  },
+  "status": "complete",
+  "reason_code": "complete",
+  "results_complete": true,
+  "run_accepted": true,
+  "conclusions_valid": true,
+  "interruption_requested": false,
+  "diagnostic": null,
+  "interpretation": {"dram_residency": "unverified", "cache_residency": "unverified", "non_cacheable_requested": false},
+  "checkpoint_lifecycle": {
+    "checkpoint_failed": false,
+    "observation_point": "before-current-snapshot-preparation",
+    "prior_file_writer_attempts": 2,
+    "prior_successful_file_writes": 2,
+    "current_request": "terminal",
+    "current_persistence_success": null,
+    "snapshot_interval_loops": 1,
+    "checkpoint_policy": "bounded-loop-snapshots",
+    "file_checkpoint_failure_is_terminal_and_not_retried": true,
+    "stdout_intermediate_checkpoints_are_lazy": true
+  },
+  "quality_warnings": [],
+  "execution_time_sec": 4.410158791
 }
 ```
 
-The example abbreviates the adaptive rounds and most chain-diagnostic fields. Actual output includes
-`tlb_analysis.measurement_records` in execution order and per-point `measurements`; every complete record carries both raw
-pair members, pilot duration/access count, calibrated access count, verified virtual-page and buffer-relative cache-line
-diagnostics, pair order, and same-round delta. These diagnostics do not identify physical pages.
-`minimum_planned_base_validation_pairs` and `maximum_planned_base_validation_pairs` bound the adaptive base/validation
-scheduler tasks. `completed_base_validation_pairs`, `completed_large_locality_pairs`, and
+The example abbreviates the adaptive rounds and most chain-diagnostic fields. Actual output includes top-level
+`measurement_records[]` in execution order and per-point `sweep[].measurements[]`; every complete record carries both raw
+pair members, pilot duration/access count, Mach `pilot_cpu_raw` and `cpu_raw` ticks, `pilot_end_pointer_verified` /
+`end_pointer_verified`, `chain_protected_read_only`, `chain_permutation_sha256`, calibrated access count, verified
+virtual-page and buffer-relative cache-line diagnostics, pair order, and same-round delta. These diagnostics do not
+identify physical pages.
+Under `counters`, `minimum_planned_base_validation_pairs` and `maximum_planned_base_validation_pairs` bound the adaptive
+base/validation scheduler tasks. `completed_base_validation_pairs`, `completed_large_locality_pairs`, and
 `total_completed_measurement_pairs` state their pass scope explicitly; corresponding raw-measurement counters count the
 spread and packed members. `pass_summaries` records rounds, convergence, and completion reason for each executed pass.
 All configuration, task, and layout `seed` values are exact uint64 decimal strings. `active_cache_line_footprint_bytes` is
-`unique_cache_lines * 64`, so a
-512 MiB virtual locality on 16 KiB pages has 32,768 lines and a 2 MiB active footprint. Boundary inference uses the
-round-matched translation-delta matrix. Accepted and rejected candidates retain separate discovery/validation evidence and rejection reasons.
+`unique_cache_lines * 64`, so a 512 MiB virtual locality on 16 KiB pages has 32,768 lines and a 2 MiB active footprint.
+Boundary inference uses the round-matched translation-delta matrix. Accepted and rejected candidates retain separate
+discovery/validation evidence and rejection reasons.
 
 If the 512 MiB comparison cannot run, `large_locality_paired_comparison.available` is `false` and paired values are omitted.
-Schema 4 contains only the current fields. The bundled plotter independently reads historical schema 1-3 files but does not
-accept their field names in a schema 4 document. Each measurement
-contains calibrated `paired_control.spread.access_count` and `paired_control.packed.access_count` values. When analysis is
-interrupted, `conclusions_valid` is `false`, boundary objects contain a suppression reason, and no delta is published.
-Machine consumers accept conclusions only when `tlb_analysis.status` is `complete` and
-`tlb_analysis.conclusions_valid` is `true`.
-`validation_status: "not-run"` and `validation_complete: false` distinguish an unexecuted validation pass from
-`validation_status: "not-required"` after a complete run with no validation candidates. `validation_required` is true only
-after candidate-specific validation points have been planned; an interruption during the base pass can therefore report
-`validation_required: false`, `validation_status: "not-run"`, and zero planned validation points even though the methodology
-requires independent validation before accepting a boundary.
+Schema 5 contains only the current top-level fields. The bundled `plot_analyzetlb.py` plotter enforces `run_accepted == true`
+and `conclusions_valid == true` on Schema 5 while preserving independent historical support for Schemas 1–4. Each
+measurement contains calibrated `paired_control.spread.access_count` and `paired_control.packed.access_count` values. When
+analysis is interrupted, `run_accepted` and `conclusions_valid` are `false`, boundary objects contain a suppression reason,
+and no delta is published. Machine consumers accept conclusions only when `schema_version == 5`, `mode == "analyze_tlb"`,
+`status == "complete"`, `results_complete == true`, `run_accepted == true`, and `conclusions_valid == true`.
+`counters.validation_status: "not-run"` and `counters.validation_complete: false` distinguish an unexecuted validation pass
+from `counters.validation_status: "not-required"` after a complete run with no validation candidates.
+`counters.validation_required` is true only after candidate-specific validation points have been planned; an interruption
+during the base pass can therefore report `validation_required: false`, `validation_status: "not-run"`, and zero planned
+validation points even though the methodology requires independent validation before accepting a boundary.
 
 ### Pattern keys (schema 1)
 
@@ -2758,15 +2861,17 @@ jq '{pattern: .resolved_plan.patterns.strided_2mb,
      plans: [.resolved_plan.operation_plans[] | select(.pattern == "strided_2mb")]}' patterns.json
 
 # TLB L1 boundary locality (KB)
-jq '.tlb_analysis.l1_tlb_detection.boundary_locality_kb' tlb_analysis.json
+jq '.l1_tlb_detection.boundary_locality_kb' tlb_analysis.json
 
 # Standalone TLB large-locality paired translation delta P50 (ns)
-jq '.tlb_analysis.large_locality_paired_comparison.translation_delta_p50_ns' tlb_analysis.json
+jq '.large_locality_paired_comparison.translation_delta_p50_ns' tlb_analysis.json
 
-# Reject incomplete standalone TLB output
-jq -e 'select(.configuration.schema_version == 4 and
-              .tlb_analysis.status == "complete" and
-              .tlb_analysis.conclusions_valid == true)' tlb_analysis.json
+# Reject incomplete or unaccepted standalone TLB output
+jq -e 'select(.schema_version == 5 and .mode == "analyze_tlb" and
+              .methodology_version == "tlb-analysis-v5-arm64-paired-seeded-audited" and
+              (.configuration.output_file | type) == "string" and
+              .status == "complete" and .results_complete == true and
+              .run_accepted == true and .conclusions_valid == true)' tlb_analysis.json
 
 # Reject incomplete core-to-core output
 jq -e 'select(.configuration.schema_version == 2 and
@@ -2847,28 +2952,32 @@ each requires a non-empty `software.version` string as provenance, `schema_versi
 `cpu-latency-v1-arm64-calibrated-seeded-balanced`), `status == "complete"`, `results_complete == true`, `run_accepted == true`,
 a string `configuration.output_file`, and the expected types for the fields it consumes. Exact software-version equality
 is not a compatibility condition. These scripts do not translate legacy standard schema-3/2, unversioned historical JSON,
-other modes, or other methodology identities. The separately governed `plot_analyzetlb.py` retains its own TLB-history
-policy. CPU plotters do not accept GPU schema 1.
+other modes, or other methodology identities. The separately governed `plot_analyzetlb.py` requires `status == "complete"`,
+`results_complete == true`, `run_accepted == true`, and `conclusions_valid == true` on current TLB schema 5 while retaining
+independent historical support for TLB schemas 1–4. CPU plotters do not accept GPU schema 1.
 
-### Independent CPU artifact verifiers (`verify_cpu_*_result.py`, `verify_patterns_result.py`)
+### Independent CPU and TLB artifact verifiers (`verify_cpu_*_result.py`, `verify_patterns_result.py`, `verify_tlb_result.py`)
 
-Verify saved `-B` (`cpu_bandwidth`), `-L` (`cpu_latency`), or `-P` (`patterns`) schema-1 direct artifacts or schema-1 sweep envelopes
-independently without executing the benchmark:
+Verify saved `-B` (`cpu_bandwidth`), `-L` (`cpu_latency`), `-P` (`patterns`), or `-T` (`analyze_tlb` schema 5) direct artifacts
+or schema-1 sweep envelopes independently without executing the benchmark:
 
 ```bash
 python3 script-examples/verify_cpu_bandwidth_result.py cpu_bw.json --binary ./memory_benchmark --require-raw-timing
 python3 script-examples/verify_cpu_latency_result.py cpu_lat.json --binary ./memory_benchmark --require-raw-timing
 python3 script-examples/verify_patterns_result.py patterns.json --binary ./memory_benchmark --require-raw-timing
+python3 script-examples/verify_tlb_result.py tlb_analysis.json --binary ./memory_benchmark --require-raw-timing
 make test-patterns-verifier
 make test-cpu-verifiers
+make test-tlb-verifier
 ```
 
 `--binary PATH` hashes the binary against `build_manifest.binary_sha256` without running it; `--require-raw-timing`
-rejects missing `cpu_raw` Mach ticks; `verify_cpu_latency_result.py` also accepts `--max-chain-nodes N` (default
-`8,388,608`); and `verify_patterns_result.py` also accepts `--max-random-indices N` (default `1,000,000`). Exit `0`
-means consistent and accepted (`run_accepted: true`), exit `1` means inconsistent or consistently unaccepted, and exit `2`
-means unsupported schema/methodology or bounded resource/evidence limit. See
-[API.md](API.md#independent-cpu-artifact-verifiers) for full details.
+rejects missing `cpu_raw` (and `pilot_cpu_raw` for TLB) Mach ticks; `verify_cpu_latency_result.py` also accepts
+`--max-chain-nodes N` (default `8,388,608`); `verify_patterns_result.py` accepts `--max-random-indices N` (default
+`1,000,000`); and `verify_tlb_result.py` accepts `--max-work N` (default `20,000,000`, `0` to skip chain-oracle
+reconstruction). Exit `0` means consistent and accepted (`run_accepted: true`), exit `1` means inconsistent or
+consistently unaccepted, and exit `2` means unsupported schema/methodology or bounded resource/evidence limit. See
+[API.md](API.md#independent-cpu-artifact-verifiers) and [API.md](API.md#independent-tlb-artifact-verifier) for full details.
 
 ### `script-examples/latency_test_script.sh`
 
@@ -3056,8 +3165,10 @@ If using a box mode (`random-box`, `same-random-in-box`, `diff-random-in-box`), 
 ### Buffer size warnings/capping
 
 `--cpu-bandwidth`, `--cpu-latency`, `--patterns`, and `--gpu-bandwidth` enforce strict `memory_budget` preflight checks
-and reject oversized requests (`memory-budget-exceeded`) without silently truncating the working set. Only legacy
-`BenchmarkConfig`-based paths (`--analyze-tlb` candidate admission) apply `BenchmarkConfig` capping rules.
+and reject oversized requests (`memory-budget-exceeded`) without silently truncating the working set. `--analyze-tlb`
+automatically selects the largest `1024/512/256 MiB` candidate whose predicted peak fits the conservative TLB memory
+budget (`min(30% available, available - 1024 MiB)` or `384 MiB` fallback) via `tlb_runtime_policy` rather than accepting
+`--buffer-size`.
 
 ### GPU mode reports unsupported
 

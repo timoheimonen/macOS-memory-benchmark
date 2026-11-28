@@ -27,7 +27,15 @@
 #include <string>
 #include <vector>
 
-#include "core/config/config.h"
+/**
+ * @enum TlbSweepDensity
+ * @brief Sweep density profile for standalone `--analyze-tlb` mode.
+ */
+enum class TlbSweepDensity {
+  Low = 0,  ///< Quick: 15 points, no refinement, 7-12 rounds
+  Medium,   ///< Standard: 15 points + refinement, 10-20 rounds
+  High,     ///< Exhaustive: 29 points + refinement, 15-30 rounds
+};
 
 /** Planned locality point and the page-accounting metadata used by analysis output. */
 struct TlbSweepPoint {
@@ -49,6 +57,8 @@ struct TlbRefinementTarget {
 };
 
 const char* tlb_sweep_density_to_string(TlbSweepDensity density);
+bool tlb_sweep_density_from_string(const std::string& raw_value,
+                                   TlbSweepDensity& out_density);
 
 bool tlb_density_enables_refinement(TlbSweepDensity density);
 
@@ -67,13 +77,15 @@ std::vector<TlbSweepPoint> build_tlb_refinement_plan(
     size_t max_locality_bytes);
 
 /** Build raw refinement localities strictly inside one bracket and outside the measured grid. */
-std::vector<size_t> build_tlb_refinement_points(const std::vector<size_t>& localities_bytes,
-                                                size_t boundary_index,
-                                                size_t min_locality_bytes,
-                                                size_t max_locality_bytes,
-                                                size_t alignment_bytes);
+std::vector<size_t> build_tlb_refinement_points(
+    const std::vector<size_t>& localities_bytes,
+    size_t boundary_index,
+    size_t min_locality_bytes,
+    size_t max_locality_bytes,
+    size_t alignment_bytes);
 
 /** Extract locality byte values from a planned point vector. */
-std::vector<size_t> tlb_point_localities(const std::vector<TlbSweepPoint>& points);
+std::vector<size_t> tlb_point_localities(
+    const std::vector<TlbSweepPoint>& points);
 
 #endif  // TLB_SWEEP_PLANNER_H

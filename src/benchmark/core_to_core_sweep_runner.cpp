@@ -25,7 +25,7 @@
 #include <vector>
 
 #include "benchmark/core_to_core_latency.h"
-#include "benchmark/sweep_runner.h"
+#include "core/sweep/sweep_runner.h"
 #include "core/config/constants.h"
 #include "core/config/sweep_utils.h"
 #include "core/signal/signal_handler.h"

@@ -1508,7 +1508,9 @@ class Tier4FaultToleranceDeterminismAndRegressionTests(E2EAcceptanceTestCase):
             proc_t = self.run_binary(["-T", "-D", "low", "--seed", "42", "-o", str(t_out)], cwd=cwd, timeout=TLB_SMOKE_TIMEOUT_SEC)
             self.assert_run_succeeded(proc_t, "sibling -T")
             doc_t = self.assert_atomic_json_file(t_out)
-            self.assertEqual(doc_t["configuration"]["mode"], "analyze_tlb")
+            self.assertEqual(doc_t["schema_version"], 5)
+            self.assertEqual(doc_t["mode"], "analyze_tlb")
+            self.assertTrue(doc_t["run_accepted"])
 
     @staticmethod
     def _strip_cpu_raw(node: object) -> None:

@@ -20,7 +20,7 @@
  * @date 2026
  */
 
-#include "benchmark/tlb_sweep_planner.h"
+#include "tlb_analysis/tlb_sweep_planner.h"
 
 #include <algorithm>
 #include <array>
@@ -37,31 +37,31 @@ constexpr size_t kSweepMaxLocalityBytes = 256 * Constants::BYTES_PER_MB;
 constexpr size_t kRefinementSubdivisions = 8;
 
 const std::array<size_t, 15> kLocalitySweepLowBytes = {
-    16 * Constants::BYTES_PER_KB,        64 * Constants::BYTES_PER_KB,
-    128 * Constants::BYTES_PER_KB,       256 * Constants::BYTES_PER_KB,
-    512 * Constants::BYTES_PER_KB,       1 * Constants::BYTES_PER_MB,
-    2 * Constants::BYTES_PER_MB,         4 * Constants::BYTES_PER_MB,
-    8 * Constants::BYTES_PER_MB,         12 * Constants::BYTES_PER_MB,
-    16 * Constants::BYTES_PER_MB,        32 * Constants::BYTES_PER_MB,
-    64 * Constants::BYTES_PER_MB,        128 * Constants::BYTES_PER_MB,
+    16 * Constants::BYTES_PER_KB,   64 * Constants::BYTES_PER_KB,
+    128 * Constants::BYTES_PER_KB,  256 * Constants::BYTES_PER_KB,
+    512 * Constants::BYTES_PER_KB,  1 * Constants::BYTES_PER_MB,
+    2 * Constants::BYTES_PER_MB,    4 * Constants::BYTES_PER_MB,
+    8 * Constants::BYTES_PER_MB,    12 * Constants::BYTES_PER_MB,
+    16 * Constants::BYTES_PER_MB,   32 * Constants::BYTES_PER_MB,
+    64 * Constants::BYTES_PER_MB,   128 * Constants::BYTES_PER_MB,
     256 * Constants::BYTES_PER_MB,
 };
 
 const std::array<size_t, 29> kLocalitySweepHighBytes = {
-    16 * Constants::BYTES_PER_KB,        32 * Constants::BYTES_PER_KB,
-    64 * Constants::BYTES_PER_KB,        96 * Constants::BYTES_PER_KB,
-    128 * Constants::BYTES_PER_KB,       192 * Constants::BYTES_PER_KB,
-    256 * Constants::BYTES_PER_KB,       384 * Constants::BYTES_PER_KB,
-    512 * Constants::BYTES_PER_KB,       768 * Constants::BYTES_PER_KB,
-    1 * Constants::BYTES_PER_MB,         1536 * Constants::BYTES_PER_KB,
-    2 * Constants::BYTES_PER_MB,         3 * Constants::BYTES_PER_MB,
-    4 * Constants::BYTES_PER_MB,         6 * Constants::BYTES_PER_MB,
-    8 * Constants::BYTES_PER_MB,         10 * Constants::BYTES_PER_MB,
-    12 * Constants::BYTES_PER_MB,        14 * Constants::BYTES_PER_MB,
-    16 * Constants::BYTES_PER_MB,        24 * Constants::BYTES_PER_MB,
-    32 * Constants::BYTES_PER_MB,        48 * Constants::BYTES_PER_MB,
-    64 * Constants::BYTES_PER_MB,        96 * Constants::BYTES_PER_MB,
-    128 * Constants::BYTES_PER_MB,       192 * Constants::BYTES_PER_MB,
+    16 * Constants::BYTES_PER_KB,   32 * Constants::BYTES_PER_KB,
+    64 * Constants::BYTES_PER_KB,   96 * Constants::BYTES_PER_KB,
+    128 * Constants::BYTES_PER_KB,  192 * Constants::BYTES_PER_KB,
+    256 * Constants::BYTES_PER_KB,  384 * Constants::BYTES_PER_KB,
+    512 * Constants::BYTES_PER_KB,  768 * Constants::BYTES_PER_KB,
+    1 * Constants::BYTES_PER_MB,    1536 * Constants::BYTES_PER_KB,
+    2 * Constants::BYTES_PER_MB,    3 * Constants::BYTES_PER_MB,
+    4 * Constants::BYTES_PER_MB,    6 * Constants::BYTES_PER_MB,
+    8 * Constants::BYTES_PER_MB,    10 * Constants::BYTES_PER_MB,
+    12 * Constants::BYTES_PER_MB,   14 * Constants::BYTES_PER_MB,
+    16 * Constants::BYTES_PER_MB,   24 * Constants::BYTES_PER_MB,
+    32 * Constants::BYTES_PER_MB,   48 * Constants::BYTES_PER_MB,
+    64 * Constants::BYTES_PER_MB,   96 * Constants::BYTES_PER_MB,
+    128 * Constants::BYTES_PER_MB,  192 * Constants::BYTES_PER_MB,
     256 * Constants::BYTES_PER_MB,
 };
 
@@ -99,7 +99,8 @@ TlbSweepPoint make_point(size_t locality_bytes,
                          size_t bracket_lower_bytes,
                          size_t bracket_upper_bytes) {
   TlbSweepPoint point;
-  point.requested_pages = page_size_bytes == 0 ? 0 : locality_bytes / page_size_bytes;
+  point.requested_pages =
+      page_size_bytes == 0 ? 0 : locality_bytes / page_size_bytes;
   point.effective_pages = point.requested_pages;
   point.locality_bytes = locality_bytes;
   point.stride_bytes = stride_bytes;
@@ -131,7 +132,24 @@ const char* tlb_sweep_density_to_string(TlbSweepDensity density) {
     case TlbSweepDensity::High:
       return "high";
   }
-  return "high";
+  return "medium";
+}
+
+bool tlb_sweep_density_from_string(const std::string& raw_value,
+                                   TlbSweepDensity& out_density) {
+  if (raw_value == "low") {
+    out_density = TlbSweepDensity::Low;
+    return true;
+  }
+  if (raw_value == "medium") {
+    out_density = TlbSweepDensity::Medium;
+    return true;
+  }
+  if (raw_value == "high") {
+    out_density = TlbSweepDensity::High;
+    return true;
+  }
+  return false;
 }
 
 bool tlb_density_enables_refinement(TlbSweepDensity density) {
@@ -143,8 +161,8 @@ std::vector<TlbSweepPoint> build_tlb_base_sweep_plan(size_t stride_bytes,
                                                      TlbSweepDensity density) {
   std::vector<TlbSweepPoint> points;
   if (stride_bytes == 0 || page_size_bytes == 0 ||
-      (stride_bytes % sizeof(uintptr_t)) != 0 || stride_bytes > page_size_bytes ||
-      page_size_bytes < sizeof(uintptr_t)) {
+      (stride_bytes % sizeof(uintptr_t)) != 0 ||
+      stride_bytes > page_size_bytes || page_size_bytes < sizeof(uintptr_t)) {
     return points;
   }
 
@@ -167,23 +185,21 @@ std::vector<TlbSweepPoint> build_tlb_base_sweep_plan(size_t stride_bytes,
   for (size_t i = 0; i < canonical_count; ++i) {
     if (canonical_localities[i] >= min_locality_bytes &&
         canonical_localities[i] <= kSweepMaxLocalityBytes) {
-      const size_t aligned_locality = align_up(canonical_localities[i], page_size_bytes);
+      const size_t aligned_locality =
+          align_up(canonical_localities[i], page_size_bytes);
       if (aligned_locality <= kSweepMaxLocalityBytes) {
         localities.push_back(aligned_locality);
       }
     }
   }
   std::sort(localities.begin(), localities.end());
-  localities.erase(std::unique(localities.begin(), localities.end()), localities.end());
+  localities.erase(std::unique(localities.begin(), localities.end()),
+                   localities.end());
 
   points.reserve(localities.size());
   for (size_t locality_bytes : localities) {
-    points.push_back(make_point(locality_bytes,
-                                stride_bytes,
-                                page_size_bytes,
-                                "base",
-                                locality_bytes,
-                                locality_bytes));
+    points.push_back(make_point(locality_bytes, stride_bytes, page_size_bytes,
+                                "base", locality_bytes, locality_bytes));
   }
   for (size_t i = 0; i < points.size(); ++i) {
     points[i].point_index = i;
@@ -191,11 +207,12 @@ std::vector<TlbSweepPoint> build_tlb_base_sweep_plan(size_t stride_bytes,
   return points;
 }
 
-std::vector<size_t> build_tlb_refinement_points(const std::vector<size_t>& localities_bytes,
-                                                size_t boundary_index,
-                                                size_t min_locality_bytes,
-                                                size_t max_locality_bytes,
-                                                size_t alignment_bytes) {
+std::vector<size_t> build_tlb_refinement_points(
+    const std::vector<size_t>& localities_bytes,
+    size_t boundary_index,
+    size_t min_locality_bytes,
+    size_t max_locality_bytes,
+    size_t alignment_bytes) {
   std::vector<size_t> points;
   if (localities_bytes.empty() || boundary_index >= localities_bytes.size() ||
       alignment_bytes == 0) {
@@ -203,8 +220,9 @@ std::vector<size_t> build_tlb_refinement_points(const std::vector<size_t>& local
   }
 
   const size_t boundary = localities_bytes[boundary_index];
-  const size_t lower = boundary_index > 0 ? localities_bytes[boundary_index - 1]
-                                         : min_locality_bytes;
+  const size_t lower = boundary_index > 0
+                           ? localities_bytes[boundary_index - 1]
+                           : min_locality_bytes;
   const size_t upper = boundary_index + 1 < localities_bytes.size()
                            ? localities_bytes[boundary_index + 1]
                            : bounded_double(boundary, max_locality_bytes);
@@ -213,12 +231,13 @@ std::vector<size_t> build_tlb_refinement_points(const std::vector<size_t>& local
   }
 
   for (size_t step = 1; step < kRefinementSubdivisions; ++step) {
-    size_t candidate = lower + ((upper - lower) * step) / kRefinementSubdivisions;
+    size_t candidate =
+        lower + ((upper - lower) * step) / kRefinementSubdivisions;
     candidate -= candidate % alignment_bytes;
-    if (candidate > lower && candidate < upper && candidate >= min_locality_bytes &&
-        candidate <= max_locality_bytes &&
-        std::find(localities_bytes.begin(), localities_bytes.end(), candidate) ==
-            localities_bytes.end()) {
+    if (candidate > lower && candidate < upper &&
+        candidate >= min_locality_bytes && candidate <= max_locality_bytes &&
+        std::find(localities_bytes.begin(), localities_bytes.end(),
+                  candidate) == localities_bytes.end()) {
       points.push_back(candidate);
     }
   }
@@ -242,28 +261,25 @@ std::vector<TlbSweepPoint> build_tlb_refinement_plan(
     const size_t lower = target.boundary_index > 0
                              ? localities_bytes[target.boundary_index - 1]
                              : min_locality_bytes;
-    const size_t upper = target.boundary_index + 1 < localities_bytes.size()
-                             ? localities_bytes[target.boundary_index + 1]
-                             : bounded_double(localities_bytes[target.boundary_index],
-                                              max_locality_bytes);
-    const std::vector<size_t> candidates = build_tlb_refinement_points(localities_bytes,
-                                                                        target.boundary_index,
-                                                                        min_locality_bytes,
-                                                                        max_locality_bytes,
-                                                                        page_size_bytes);
+    const size_t upper =
+        target.boundary_index + 1 < localities_bytes.size()
+            ? localities_bytes[target.boundary_index + 1]
+            : bounded_double(localities_bytes[target.boundary_index],
+                             max_locality_bytes);
+    const std::vector<size_t> candidates = build_tlb_refinement_points(
+        localities_bytes, target.boundary_index, min_locality_bytes,
+        max_locality_bytes, page_size_bytes);
     for (size_t locality_bytes : candidates) {
       auto [it, inserted] = by_locality.emplace(
           locality_bytes,
-          make_point(locality_bytes,
-                     stride_bytes,
-                     page_size_bytes,
-                     target.source,
-                     lower,
-                     upper));
+          make_point(locality_bytes, stride_bytes, page_size_bytes,
+                     target.source, lower, upper));
       if (!inserted) {
         append_source(it->second.refinement_source, target.source);
-        it->second.bracket_lower_bytes = std::min(it->second.bracket_lower_bytes, lower);
-        it->second.bracket_upper_bytes = std::max(it->second.bracket_upper_bytes, upper);
+        it->second.bracket_lower_bytes =
+            std::min(it->second.bracket_lower_bytes, lower);
+        it->second.bracket_upper_bytes =
+            std::max(it->second.bracket_upper_bytes, upper);
       }
     }
   }
@@ -277,7 +293,8 @@ std::vector<TlbSweepPoint> build_tlb_refinement_plan(
   return points;
 }
 
-std::vector<size_t> tlb_point_localities(const std::vector<TlbSweepPoint>& points) {
+std::vector<size_t> tlb_point_localities(
+    const std::vector<TlbSweepPoint>& points) {
   std::vector<size_t> localities;
   localities.reserve(points.size());
   for (const TlbSweepPoint& point : points) {

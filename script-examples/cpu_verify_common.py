@@ -574,6 +574,7 @@ _VALUE_OPTIONS = frozenset({
     "-s", "--latency-stride-bytes",
     "-m", "--latency-chain-mode",
     "-l", "--latency-tlb-locality-kb",
+    "-D", "--tlb-density",
 })
 
 
@@ -643,11 +644,12 @@ def check_resolved_sources(resolved_sources, cfg, expected_specs, flag_map):
     for key, allowed in expected_specs.items():
         require(resolved_sources.get(key) in allowed, "resolved-sources-invalid")
 
-    equal(
-        resolved_sources["iterations"],
-        "explicit" if cfg.get("iterations") is not None else "auto",
-        "resolved-sources-invalid",
-    )
+    if "iterations" in expected_specs:
+        equal(
+            resolved_sources["iterations"],
+            "explicit" if cfg.get("iterations") is not None else "auto",
+            "resolved-sources-invalid",
+        )
     equal(
         resolved_sources["seed"],
         "explicit" if cfg.get("seed_source") == "user" else "generated",

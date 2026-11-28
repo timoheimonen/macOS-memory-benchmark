@@ -24,6 +24,7 @@ SCRIPT_DIR = REPO_ROOT / "script-examples"
 FIXTURE_DIR = REPO_ROOT / "tests" / "fixtures"
 CPU_BANDWIDTH_FIXTURE = FIXTURE_DIR / "cpu-bandwidth-schema-v1-complete-current.json"
 CPU_LATENCY_FIXTURE = FIXTURE_DIR / "cpu-latency-schema-v1-complete-current.json"
+TLB_SCHEMA_V5_FIXTURE = FIXTURE_DIR / "tlb-schema-v5-complete-current.json"
 
 
 def copy_script(root: Path, filename: str) -> tuple[Path, Path]:
@@ -599,6 +600,301 @@ fi
                         rows = list(csv.DictReader(handle))
                     self.assertNotEqual(stride.returncode, 0)
                     self.assertEqual(rows, [])
+
+
+class _FakeAxis:
+    def __init__(self):
+        self.plot_calls = []
+        self.axvline_calls = []
+        self.title = ""
+        self.text_calls = []
+
+    def plot(self, *args, **kwargs):
+        self.plot_calls.append((args, kwargs))
+
+    def fill_between(self, *args, **kwargs):
+        pass
+
+    def axvline(self, *args, **kwargs):
+        self.axvline_calls.append((args, kwargs))
+
+    def set_xscale(self, *args, **kwargs):
+        pass
+
+    def set_xticks(self, *args, **kwargs):
+        pass
+
+    def set_xticklabels(self, *args, **kwargs):
+        pass
+
+    def set_xlabel(self, *args, **kwargs):
+        pass
+
+    def set_ylabel(self, *args, **kwargs):
+        pass
+
+    def set_title(self, title, *args, **kwargs):
+        self.title = title
+
+    def grid(self, *args, **kwargs):
+        pass
+
+    def text(self, *args, **kwargs):
+        self.text_calls.append((args, kwargs))
+
+    def legend(self, *args, **kwargs):
+        pass
+
+    @property
+    def transAxes(self):
+        return object()
+
+
+class _FakeFigure:
+    def __init__(self):
+        self.text_calls = []
+        self.savefig_calls = []
+
+    def text(self, *args, **kwargs):
+        self.text_calls.append((args, kwargs))
+
+    def savefig(self, *args, **kwargs):
+        self.savefig_calls.append((args, kwargs))
+
+
+def _load_tlb_plotter_with_fake_pyplot(path: Path, module_name: str):
+    state = {"figs": [], "axes": [], "closed": [], "shown": 0}
+    pyplot = types.ModuleType("matplotlib.pyplot")
+
+    def subplots(*_args, **_kwargs):
+        fig = _FakeFigure()
+        ax = _FakeAxis()
+        state["figs"].append(fig)
+        state["axes"].append(ax)
+        return fig, ax
+
+    pyplot.subplots = subplots
+    pyplot.tight_layout = lambda *_a, **_kw: None
+    pyplot.close = lambda fig: state["closed"].append(fig)
+    pyplot.show = lambda: state.__setitem__("shown", state["shown"] + 1)
+
+    matplotlib = types.ModuleType("matplotlib")
+    matplotlib.pyplot = pyplot
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"could not load plotter: {path}")
+    module = importlib.util.module_from_spec(spec)
+    with mock.patch.dict(sys.modules, {"matplotlib": matplotlib, "matplotlib.pyplot": pyplot}):
+        spec.loader.exec_module(module)
+    return module, state
+
+
+class AnalyzeTlbPlotterTest(unittest.TestCase):
+    @staticmethod
+    def _make_legacy_tlb_doc(schema_version: int | None) -> dict:
+        config = {
+            "mode": "analyze_tlb",
+            "cpu_name": "Apple M4",
+            "latency_stride_bytes": 256,
+            "page_size_bytes": 16384,
+            "tlb_guard_bytes": 1048576,
+        }
+        if schema_version is not None:
+            config["schema_version"] = schema_version
+
+        if schema_version == 4:
+            sweep = [
+                {
+                    "locality_kb": 16,
+                    "spread_p50_latency_ns": 1.2,
+                    "packed_p50_latency_ns": 1.1,
+                    "translation_delta_p50_ns": 0.1,
+                    "spread_loop_latencies_ns": [1.1, 1.2, 1.3],
+                },
+                {
+                    "locality_kb": 4096,
+                    "spread_p50_latency_ns": 4.5,
+                    "packed_p50_latency_ns": 2.0,
+                    "translation_delta_p50_ns": 2.5,
+                    "spread_loop_latencies_ns": [4.3, 4.5, 4.7],
+                },
+            ]
+            tlb = {
+                "status": "complete",
+                "conclusions_valid": True,
+                "sweep": sweep,
+                "l1_tlb_detection": {"detected": True, "boundary_locality_kb": 4096, "inferred_entries_min": 128, "inferred_entries_max": 256, "inferred_entries": 192},
+                "l2_tlb_detection": {"detected": False},
+                "large_locality_paired_comparison": {"available": True, "translation_delta_p50_ns": 15.0, "active_cache_line_footprint_bytes": 2097152},
+            }
+        else:
+            sweep = [
+                {"locality_kb": 16, "p50_latency_ns": 1.2, "loop_latencies_ns": [1.1, 1.2, 1.3]},
+                {"locality_kb": 4096, "p50_latency_ns": 4.5, "loop_latencies_ns": [4.3, 4.5, 4.7]},
+            ]
+            tlb = {
+                "status": "complete",
+                "sweep": sweep,
+                "l1_tlb_detection": {"detected": True, "boundary_locality_kb": 4096, "inferred_entries": 192},
+                "l2_tlb_detection": {"detected": False},
+            }
+            if schema_version in (2, 3):
+                tlb["large_locality_latency_delta"] = {"available": True, "delta_ns": 12.5}
+            else:
+                tlb["page_walk_penalty"] = {"available": True, "penalty_ns": 11.0}
+        return {"configuration": config, "tlb_analysis": tlb}
+
+    def test_analyze_tlb_loader_accepts_schema_5_fixture(self):
+        with tempfile.TemporaryDirectory(prefix="script-example-tlb-s5-") as temporary:
+            _, script = copy_script(Path(temporary), "plot_analyzetlb.py")
+            plotter = load_plotter(script, "tlb_plotter_s5")
+            data, config, tlb, points = plotter.load_tlb_json(TLB_SCHEMA_V5_FIXTURE)
+
+        self.assertEqual(data["schema_version"], 5)
+        self.assertEqual(data["mode"], "analyze_tlb")
+        self.assertIs(tlb, data)
+        self.assertEqual(config["tlb_density"], "low")
+        self.assertGreaterEqual(len(points), 15)
+        self.assertEqual([p["locality_kb"] for p in points], sorted(p["locality_kb"] for p in points))
+        self.assertTrue(all(p["translation_delta_ns"] is not None for p in points))
+        self.assertIn("l1_tlb_detection", tlb)
+        self.assertIn("l2_tlb_detection", tlb)
+        self.assertIn("large_locality_paired_comparison", tlb)
+
+    def test_analyze_tlb_loader_rejects_unaccepted_incomplete_and_invalid_schema_5(self):
+        base = json.loads(TLB_SCHEMA_V5_FIXTURE.read_text(encoding="utf-8"))
+        cases = []
+
+        not_accepted = json.loads(json.dumps(base))
+        not_accepted["run_accepted"] = False
+        cases.append(("run_accepted_false", not_accepted))
+
+        interrupted = json.loads(json.dumps(base))
+        interrupted["status"] = "interrupted"
+        interrupted["run_accepted"] = False
+        cases.append(("status_interrupted", interrupted))
+
+        interrupted_spoofed = json.loads(json.dumps(base))
+        interrupted_spoofed["status"] = "interrupted"
+        cases.append(("status_interrupted_spoofed_accepted", interrupted_spoofed))
+
+        for bad_status in ("partial", "failed"):
+            doc = json.loads(json.dumps(base))
+            doc["status"] = bad_status
+            cases.append((f"status_{bad_status}", doc))
+
+        incomplete = json.loads(json.dumps(base))
+        incomplete["results_complete"] = False
+        cases.append(("results_complete_false", incomplete))
+
+        conclusions_invalid = json.loads(json.dumps(base))
+        conclusions_invalid["conclusions_valid"] = False
+        cases.append(("conclusions_valid_false", conclusions_invalid))
+
+        wrong_mode = json.loads(json.dumps(base))
+        wrong_mode["mode"] = "cpu_latency"
+        cases.append(("wrong_mode", wrong_mode))
+
+        wrong_schema = json.loads(json.dumps(base))
+        wrong_schema["schema_version"] = 6
+        cases.append(("schema_6", wrong_schema))
+
+        bool_schema = json.loads(json.dumps(base))
+        bool_schema["schema_version"] = True
+        cases.append(("schema_bool", bool_schema))
+
+        empty_sweep = json.loads(json.dumps(base))
+        empty_sweep["sweep"] = []
+        cases.append(("empty_sweep", empty_sweep))
+
+        cases.append(("gpu_schema_1", {"mode": "gpu_bandwidth", "schema_version": 1}))
+
+        with tempfile.TemporaryDirectory(prefix="script-example-tlb-rej-") as temporary:
+            root = Path(temporary)
+            _, script = copy_script(root, "plot_analyzetlb.py")
+            plotter = load_plotter(script, "tlb_plotter_reject")
+            for name, payload in cases:
+                p = root / f"{name}.json"
+                p.write_text(json.dumps(payload), encoding="utf-8")
+                with self.subTest(case=name):
+                    with self.assertRaises(RuntimeError):
+                        plotter.load_tlb_json(p)
+
+    def test_analyze_tlb_loader_preserves_historical_schemas_1_to_4(self):
+        with tempfile.TemporaryDirectory(prefix="script-example-tlb-legacy-") as temporary:
+            root = Path(temporary)
+            _, script = copy_script(root, "plot_analyzetlb.py")
+            plotter = load_plotter(script, "tlb_plotter_legacy")
+
+            for label, ver in (("s1_omitted", None), ("s1", 1), ("s2", 2), ("s3", 3), ("s4", 4)):
+                p = root / f"{label}.json"
+                p.write_text(json.dumps(self._make_legacy_tlb_doc(ver)), encoding="utf-8")
+                with self.subTest(schema=label):
+                    _, _, _, pts = plotter.load_tlb_json(p)
+                    self.assertEqual(len(pts), 2)
+                    self.assertEqual([pt["locality_kb"] for pt in pts], [16, 4096])
+
+            # Schema 4 missing spread_p50_latency_ns rejected
+            bad_s4 = self._make_legacy_tlb_doc(4)
+            del bad_s4["tlb_analysis"]["sweep"][0]["spread_p50_latency_ns"]
+            bad_s4_path = root / "bad_s4.json"
+            bad_s4_path.write_text(json.dumps(bad_s4), encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                plotter.load_tlb_json(bad_s4_path)
+
+            # Schema 0 / True rejected
+            for bad_ver in (0, True):
+                bad_doc = self._make_legacy_tlb_doc(bad_ver)
+                bad_path = root / f"bad_{bad_ver}.json"
+                bad_path.write_text(json.dumps(bad_doc), encoding="utf-8")
+                with self.assertRaises(RuntimeError):
+                    plotter.load_tlb_json(bad_path)
+
+    def test_analyze_tlb_main_renders_schema_5_and_legacy_with_github_watermark(self):
+        with tempfile.TemporaryDirectory(prefix="script-example-tlb-render-") as temporary:
+            root = Path(temporary)
+            _, script = copy_script(root, "plot_analyzetlb.py")
+            plotter, state = _load_tlb_plotter_with_fake_pyplot(script, "tlb_plotter_render")
+
+            out_s5 = root / "tlb_s5.png"
+            with mock.patch.object(
+                sys, "argv", [str(script), "-f", str(TLB_SCHEMA_V5_FIXTURE), "--save", str(out_s5), "--no-show"]
+            ):
+                plotter.main()
+
+            self.assertEqual(len(state["figs"]), 1)
+            fig = state["figs"][0]
+            ax = state["axes"][0]
+            self.assertTrue(
+                any(
+                    "https://github.com/timoheimonen/macOS-memory-benchmark" in call_args
+                    for call_args, _ in fig.text_calls
+                )
+            )
+            fixture_data = json.loads(TLB_SCHEMA_V5_FIXTURE.read_text(encoding="utf-8"))
+            self.assertIn(fixture_data["environment"]["processor_name"], ax.title)
+            self.assertIn("Page Size: 16 KB", ax.title)
+            self.assertEqual(len(fig.savefig_calls), 1)
+            self.assertEqual(fig.savefig_calls[0][0][0], out_s5)
+            self.assertEqual(state["closed"], [fig])
+
+            for label, ver in (("s1", None), ("s4", 4)):
+                p = root / f"{label}.json"
+                p.write_text(json.dumps(self._make_legacy_tlb_doc(ver)), encoding="utf-8")
+                out_png = root / f"{label}.png"
+                with mock.patch.object(
+                    sys, "argv", [str(script), "-f", str(p), "--save", str(out_png), "--no-show"]
+                ):
+                    plotter.main()
+                latest_fig = state["figs"][-1]
+                self.assertTrue(
+                    any(
+                        "https://github.com/timoheimonen/macOS-memory-benchmark" in call_args
+                        for call_args, _ in latest_fig.text_calls
+                    )
+                )
+                self.assertIn("Page Size: 16 KB", state["axes"][-1].title)
+                self.assertEqual(latest_fig.savefig_calls[0][0][0], out_png)
 
 
 if __name__ == "__main__":

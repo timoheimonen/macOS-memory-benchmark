@@ -848,11 +848,73 @@ TEST(ExecutableCliIntegrationTest, AnalyzeTlbWritesSingleJsonDocumentToStdoutInt
   expect_process_completed(result);
   ASSERT_EQ(result.exit_code, EXIT_SUCCESS) << result.stderr_output;
   const nlohmann::json json = expect_stdout_json_transport(result, Messages::msg_running_tlb_analysis());
-  EXPECT_EQ(json["configuration"]["mode"], Constants::TLB_ANALYSIS_JSON_MODE_NAME);
-  EXPECT_EQ(json["configuration"]["schema_version"], 4);
-  EXPECT_EQ(json["tlb_analysis"]["status"], "complete");
-  EXPECT_TRUE(json["tlb_analysis"]["conclusions_valid"].get<bool>());
-  EXPECT_FALSE(json["tlb_analysis"].contains("status_reason"));
+  EXPECT_EQ(json["schema_version"], 5);
+  EXPECT_EQ(json["mode"], Constants::TLB_ANALYSIS_JSON_MODE_NAME);
+  EXPECT_EQ(json["methodology_version"], "tlb-analysis-v5-arm64-paired-seeded-audited");
+  EXPECT_EQ(json["status"], "complete");
+  EXPECT_EQ(json["reason_code"], "complete");
+  EXPECT_TRUE(json["results_complete"].get<bool>());
+  EXPECT_TRUE(json["run_accepted"].get<bool>());
+  EXPECT_TRUE(json["conclusions_valid"].get<bool>());
+  EXPECT_FALSE(json.contains("status_reason"));
+  EXPECT_FALSE(json.contains("tlb_analysis"));
+  EXPECT_TRUE(json["build_manifest"].is_object());
+  EXPECT_TRUE(json["environment"].is_object());
+  EXPECT_TRUE(json["checkpoint_lifecycle"].is_object());
+  EXPECT_EQ(json["checkpoint_lifecycle"]["prior_file_writer_attempts"], 0u);
+  EXPECT_EQ(json["checkpoint_lifecycle"]["prior_successful_file_writes"], 0u);
+  ASSERT_FALSE(json["measurement_records"].empty());
+  const nlohmann::json& first_rec = json["measurement_records"][0];
+  EXPECT_EQ(first_rec["status"], "measured");
+  EXPECT_TRUE(first_rec["paired_control"]["spread"]["pilot_cpu_raw"].is_object());
+  EXPECT_TRUE(first_rec["paired_control"]["spread"]["cpu_raw"].is_object());
+  EXPECT_TRUE(first_rec["paired_control"]["spread"]["pilot_end_pointer_verified"].get<bool>());
+  EXPECT_TRUE(first_rec["paired_control"]["spread"]["end_pointer_verified"].get<bool>());
+  EXPECT_TRUE(first_rec["paired_control"]["spread"]["chain_protected_read_only"].get<bool>());
+  EXPECT_EQ(first_rec["paired_control"]["spread"]["chain_permutation_sha256"].get<std::string>().size(), 64u);
+}
+
+TEST(ExecutableCliIntegrationTest, AnalyzeTlbFileCheckpointsAndSweepIntegration) {
+  const TemporaryJsonFile tlb_file("tlb_schema5_file");
+  {
+    const CliResult result = run_memory_benchmark(
+        {"--analyze-tlb", "--tlb-density", "low", "--seed", "42", "--output", tlb_file.path()},
+        std::chrono::minutes(15));
+    expect_process_completed(result);
+    ASSERT_EQ(result.exit_code, EXIT_SUCCESS) << result.output;
+    const nlohmann::json json = expect_atomic_file_json(result, tlb_file.path());
+    EXPECT_EQ(json["schema_version"], 5);
+    EXPECT_EQ(json["mode"], Constants::TLB_ANALYSIS_JSON_MODE_NAME);
+    EXPECT_EQ(json["status"], "complete");
+    EXPECT_TRUE(json["run_accepted"].get<bool>());
+    EXPECT_GE(json["checkpoint_lifecycle"]["prior_file_writer_attempts"].get<size_t>(), 1u);
+    EXPECT_EQ(json["checkpoint_lifecycle"]["prior_file_writer_attempts"],
+              json["checkpoint_lifecycle"]["prior_successful_file_writes"]);
+  }
+
+  const TemporaryJsonFile tlb_sweep_file("tlb_schema5_sweep");
+  {
+    const CliResult result = run_memory_benchmark(
+        {"--analyze-tlb", "--tlb-density", "low", "--seed", "42", "--sweep",
+         "latency-chain-mode=random-box,same-random-in-box", "--sweep-max-runs", "2", "--output",
+         tlb_sweep_file.path()},
+        std::chrono::minutes(15));
+    expect_process_completed(result);
+    ASSERT_EQ(result.exit_code, EXIT_SUCCESS) << result.output;
+    const nlohmann::json json = expect_atomic_file_json(result, tlb_sweep_file.path());
+    expect_complete_sweep_envelope(json, Constants::TLB_ANALYSIS_JSON_MODE_NAME, 2u);
+    for (const nlohmann::json& run : json["runs"]) {
+      EXPECT_EQ(run["status"], "complete");
+      const nlohmann::json& nested = run["result"];
+      EXPECT_EQ(nested["schema_version"], 5);
+      EXPECT_EQ(nested["mode"], Constants::TLB_ANALYSIS_JSON_MODE_NAME);
+      EXPECT_EQ(nested["status"], "complete");
+      EXPECT_TRUE(nested["results_complete"].get<bool>());
+      EXPECT_TRUE(nested["run_accepted"].get<bool>());
+      EXPECT_EQ(nested["configuration"]["output_file"], "");
+      EXPECT_EQ(nested["checkpoint_lifecycle"]["prior_file_writer_attempts"], 0u);
+    }
+  }
 }
 
 TEST(ExecutableCliIntegrationTest, CoreToCoreDirectFileAndStdoutIntegration) {

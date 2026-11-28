@@ -26,10 +26,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <optional>
+#include <string>
 #include <vector>
 
-#include "benchmark/tlb_chain.h"
-#include "benchmark/tlb_sweep_planner.h"
+#include "core/timing/timer.h"
+#include "tlb_analysis/tlb_chain.h"
+#include "tlb_analysis/tlb_sweep_planner.h"
 
 enum class TlbMeasurementPass {
   Base = 0,
@@ -56,6 +59,14 @@ struct TlbChainMeasurement {
   double pilot_duration_ns = 0.0;
   size_t access_count = 0;
   TlbChainDiagnostics diagnostics;
+  double duration_ns = 0.0;
+  std::optional<MachTimingSnapshot> pilot_cpu_raw;
+  std::optional<MachTimingSnapshot> main_cpu_raw;
+  bool pilot_end_pointer_verified = false;
+  bool main_end_pointer_verified = false;
+  bool chain_protected_read_only = false;
+  std::string status = "not_run";
+  std::string reason_code = "not-run";
 };
 
 enum class TlbScheduleExecutionStatus {
@@ -99,6 +110,8 @@ struct TlbMeasurementRecord {
   uint64_t seed = 0;
   double latency_ns = 0.0;
   TlbPairedMeasurement paired;
+  std::string status = "measured";
+  std::string reason_code = "measured";
 };
 
 enum class TlbTaskMeasureStatus {

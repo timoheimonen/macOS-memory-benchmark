@@ -18,8 +18,8 @@
  * @brief Multi-configuration benchmark sweep runner.
  */
 
-#ifndef SWEEP_RUNNER_H
-#define SWEEP_RUNNER_H
+#ifndef CORE_SWEEP_SWEEP_RUNNER_H
+#define CORE_SWEEP_SWEEP_RUNNER_H
 
 #include <cstddef>
 #include <cstdlib>
@@ -28,9 +28,6 @@
 #include <vector>
 
 #include "third_party/nlohmann/json.hpp"
-
-struct BenchmarkConfig;
-class JsonOutputSession;
 
 /** Nested result schema used to decide whether one sweep run completed. */
 enum class SweepNestedMode {
@@ -101,28 +98,4 @@ SweepNestedCompletion classify_sweep_nested_completion(SweepNestedMode mode, con
 SweepExecutionResult execute_sweep_plan(SweepNestedMode mode, const std::vector<nlohmann::ordered_json>& run_parameters,
                                         nlohmann::ordered_json initial_output, const SweepExecutionHooks& hooks);
 
-/**
- * Execute a parameter sweep through one command-owned JSON output session.
- *
- * The session must outlive this call and be installed before any benchmark
- * workers start. Every logical checkpoint is offered to the session; file
- * targets persist it atomically, while stdout checkpoints remain lazy no-ops.
- * The returned terminal envelope is not written a second time for file
- * targets. The command boundary is responsible for the one terminal stdout
- * write after this function has emitted its final human message.
- *
- * @param base_config Parsed and validated base configuration.
- * @param output_session Single-owner output session for this command.
- * @return Terminal process status and the latest in-memory sweep envelope.
- * @throws std::exception If setup or envelope construction fails outside the
- *         contained nested-run executor boundary. The command boundary must
- *         convert propagated exceptions to its return-code error path.
- * @note Nested-run executor exceptions become failed, checkpointed attempts in
- *       the returned envelope rather than propagating from this function.
- * @note Called synchronously and not thread-safe. The session must not overlap
- *       another output session.
- */
-SweepExecutionResult run_sweep_mode(const BenchmarkConfig& base_config,
-                                    JsonOutputSession& output_session);
-
-#endif  // SWEEP_RUNNER_H
+#endif  // CORE_SWEEP_SWEEP_RUNNER_H

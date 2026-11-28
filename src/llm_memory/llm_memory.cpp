@@ -36,7 +36,6 @@
 #include "core/audit/checkpoint_policy.h"
 
 #include "core/config/cli_parser.h"
-#include "core/config/config.h"
 #include "core/config/sweep_utils.h"
 #include "core/config/version.h"
 #include "core/signal/signal_handler.h"

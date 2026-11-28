@@ -18,7 +18,7 @@
 #include <set>
 #include <vector>
 
-#include "benchmark/tlb_measurement_scheduler.h"
+#include "tlb_analysis/tlb_measurement_scheduler.h"
 #include "utils/seed_utils.h"
 
 namespace {

@@ -9,6 +9,10 @@
 - `patterns-schema-v1-complete-current.json`: complete `-P` fixture (`-P -b 3 -t 2 -i 2 -r 3 --seed 424242 -o ...`) with all 7 patterns active, slot-tagged GF(2) read checksums (`patterns-read-checksum-v1`), 6-check write/copy cold post-validation, `splitmix64-coprime-fisher-yates-v1` random indices (`random_indices_sha256`), and raw Mach timing evidence (`cpu_raw`). Verified with `python3 script-examples/verify_patterns_result.py tests/fixtures/patterns-schema-v1-complete-current.json --require-raw-timing`.
 - `patterns-schema-v1-skipped-2mb-current.json`: complete `-P` fixture (`-P -b 1 -t 2 -i 2 -r 3 --seed 424242 -o ...`) where `strided_2mb` is explicitly `status: "skipped"` (`reason_code: "buffer-too-small-for-stride-transition"`) and omitted from `calibration`, `measurements[]`, and `loop_records[]`. Verified with `python3 script-examples/verify_patterns_result.py tests/fixtures/patterns-schema-v1-skipped-2mb-current.json --require-raw-timing`.
 
+## Standalone TLB schema-5 verifier fixture
+
+- `tlb-schema-v5-complete-current.json`: complete `-T` fixture (`-T -D low --seed 424242 -o tests/fixtures/tlb-schema-v5-complete-current.json`) capturing schema-5 top-level `mode: "analyze_tlb"`, `SplitMix64` + rejection Fisher-Yates seed hierarchy, `mprotect(PROT_READ)` chain protection, `pilot_cpu_raw`/`cpu_raw` Mach snapshots, LE `uint64_t` `chain_permutation_sha256` digests, `base`/`validation`/`large-locality` passes, paired translation-delta bootstrap CIs, and `checkpoint_lifecycle` (`run_accepted: true`, `buffer_lock.locked: true`, `quality_warnings: []`). Captured provenance (`software.timestamp`, `build_manifest`) is immutable fixture data. Verified with `python3 script-examples/verify_tlb_result.py tests/fixtures/tlb-schema-v5-complete-current.json --binary ./memory_benchmark --require-raw-timing` and exercised by `tests/test_tlb_verifier.py` (`make test-tlb-verifier`) and `tests/test_script_examples.py` (`make test-script-examples`).
+
 ## LLM schema 2 verifier fixtures
 
 `llm-schema-v2/` contains exact producer captures from the Phase 7A binary (build Git provenance

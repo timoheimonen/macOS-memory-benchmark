@@ -13,206 +13,95 @@
 // You should have received a copy of the GNU General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 //
+
 #include <gtest/gtest.h>
 
-#include <cstdint>
-#include <cstdlib>
 #include <string>
+#include <utility>
 #include <vector>
 
-#include "core/config/constants.h"
 #include "core/memory/memory_utils.h"
-#include "output/console/messages/messages_api.h"
 
-namespace {
-
-class AlignedBuffer {
- public:
-  explicit AlignedBuffer(size_t byte_count) : storage_((byte_count + sizeof(uintptr_t) - 1) / sizeof(uintptr_t), 0) {}
-
-  void* data() { return storage_.data(); }
-
- private:
-  std::vector<uintptr_t> storage_;
-};
-
-class MemoryUtilsTest : public testing::Test {
- protected:
-  void SetUp() override {
-    hooks_.generated_seed = 0x123456789abcdef0ULL;
-    set_memory_utils_test_hooks(&hooks_);
-  }
-
-  void TearDown() override { set_memory_utils_test_hooks(nullptr); }
-
-  static constexpr size_t page_size_bytes = 16 * Constants::BYTES_PER_KB;
-
- private:
-  MemoryUtilsTestHooks hooks_;
-};
-
-std::vector<size_t> snapshot_next_indices(void* buffer, size_t buffer_size, size_t stride) {
-  std::vector<size_t> next_indices;
-  const uintptr_t base = reinterpret_cast<uintptr_t>(buffer);
-  for (size_t offset = 0; offset < buffer_size; offset += stride) {
-    const uintptr_t next = *reinterpret_cast<const uintptr_t*>(static_cast<const char*>(buffer) + offset);
-    next_indices.push_back((next - base) / stride);
-  }
-  return next_indices;
+TEST(MemoryUtilsTest, LatencyChainModeToStringCoversAllModesAndFallback) {
+  EXPECT_STREQ(latency_chain_mode_to_string(LatencyChainMode::Auto), "auto");
+  EXPECT_STREQ(latency_chain_mode_to_string(LatencyChainMode::GlobalRandom), "global-random");
+  EXPECT_STREQ(latency_chain_mode_to_string(LatencyChainMode::RandomInBoxRandomBox), "random-box");
+  EXPECT_STREQ(latency_chain_mode_to_string(LatencyChainMode::SameRandomInBoxIncreasingBox),
+               "same-random-in-box");
+  EXPECT_STREQ(latency_chain_mode_to_string(LatencyChainMode::DiffRandomInBoxIncreasingBox),
+               "diff-random-in-box");
+  EXPECT_STREQ(latency_chain_mode_to_string(static_cast<LatencyChainMode>(99)), "auto");
 }
 
-void expect_same_permutation_per_box(const std::vector<size_t>& next_indices, size_t pointers_per_box) {
-  ASSERT_GT(pointers_per_box, 0u);
-  ASSERT_EQ(next_indices.size() % pointers_per_box, 0u);
-  const size_t box_count = next_indices.size() / pointers_per_box;
-  ASSERT_GT(box_count, 1u);
-
-  std::vector<size_t> expected_permutation;
-  for (size_t box = 0; box < box_count; ++box) {
-    size_t entry = next_indices.size();
-    size_t incoming_cross_box_edges = 0;
-    for (size_t source = 0; source < next_indices.size(); ++source) {
-      const size_t target = next_indices[source];
-      ASSERT_LT(target, next_indices.size());
-      if (target / pointers_per_box == box && source / pointers_per_box != box) {
-        entry = target;
-        ++incoming_cross_box_edges;
-      }
-    }
-    ASSERT_EQ(incoming_cross_box_edges, 1u) << "box " << box;
-
-    std::vector<size_t> permutation;
-    std::vector<bool> visited(pointers_per_box, false);
-    size_t current = entry;
-    for (size_t position = 0; position < pointers_per_box; ++position) {
-      ASSERT_EQ(current / pointers_per_box, box) << "box " << box << " position " << position;
-      const size_t offset = current % pointers_per_box;
-      EXPECT_FALSE(visited[offset]) << "box " << box << " repeated offset " << offset;
-      visited[offset] = true;
-      permutation.push_back(offset);
-      current = next_indices[current];
-    }
-    EXPECT_EQ(current / pointers_per_box, (box + 1) % box_count);
-
-    if (box == 0) {
-      expected_permutation = permutation;
-    } else {
-      EXPECT_EQ(permutation, expected_permutation) << "box " << box;
-    }
-  }
-}
-
-}  // namespace
-
-TEST_F(MemoryUtilsTest, SetupLatencyChainRejectsInvalidInputsWithExactReasons) {
-  using namespace Constants;
-
-  std::vector<uintptr_t> storage(16, 0);
-  struct InvalidInputCase {
-    const char* name;
-    bool null_buffer;
-    size_t buffer_size;
-    size_t stride;
-    std::string expected_reason;
-    size_t locality = 0;
-    LatencyChainMode mode = LatencyChainMode::Auto;
-  };
-  const InvalidInputCase cases[] = {
-      {"null buffer", true, LATENCY_STRIDE_BYTES * 2, LATENCY_STRIDE_BYTES,
-       Messages::error_buffer_pointer_null_latency_chain()},
-      {"zero stride", false, LATENCY_STRIDE_BYTES * 2, 0, Messages::error_stride_zero_latency_chain()},
-      {"one byte stride", false, storage.size() * sizeof(uintptr_t), 1,
-       Messages::error_latency_stride_alignment(1, sizeof(uintptr_t))},
-      {"sub-pointer stride", false, storage.size() * sizeof(uintptr_t), sizeof(uintptr_t) - 1,
-       Messages::error_latency_stride_alignment(sizeof(uintptr_t) - 1, sizeof(uintptr_t))},
-      {"unaligned stride", false, storage.size() * sizeof(uintptr_t), sizeof(uintptr_t) + 1,
-       Messages::error_latency_stride_alignment(sizeof(uintptr_t) + 1, sizeof(uintptr_t))},
-      {"one-node buffer", false, LATENCY_STRIDE_BYTES, LATENCY_STRIDE_BYTES,
-       Messages::error_buffer_stride_invalid_latency_chain(1, LATENCY_STRIDE_BYTES, LATENCY_STRIDE_BYTES)},
-      {"locality too small", false, LATENCY_STRIDE_BYTES * 16, LATENCY_STRIDE_BYTES,
-       Messages::error_buffer_stride_invalid_latency_chain(1, LATENCY_STRIDE_BYTES, LATENCY_STRIDE_BYTES),
-       LATENCY_STRIDE_BYTES},
-      {"box without locality", false, LATENCY_STRIDE_BYTES * 128, LATENCY_STRIDE_BYTES,
-       Messages::error_latency_chain_mode_requires_locality("diff-random-in-box"), 0,
-       LatencyChainMode::DiffRandomInBoxIncreasingBox},
+TEST(MemoryUtilsTest, LatencyChainModeFromStringParsesCanonicalTokensAliasesAndRejectsInvalid) {
+  const std::vector<std::pair<std::string, LatencyChainMode>> valid_cases = {
+      {"auto", LatencyChainMode::Auto},
+      {"AUTO", LatencyChainMode::Auto},
+      {"global-random", LatencyChainMode::GlobalRandom},
+      {"global", LatencyChainMode::GlobalRandom},
+      {"global_random", LatencyChainMode::GlobalRandom},
+      {"Global Random", LatencyChainMode::GlobalRandom},
+      {"random-box", LatencyChainMode::RandomInBoxRandomBox},
+      {"random-in-box-random-box", LatencyChainMode::RandomInBoxRandomBox},
+      {"RANDOM_BOX", LatencyChainMode::RandomInBoxRandomBox},
+      {"same-random-in-box", LatencyChainMode::SameRandomInBoxIncreasingBox},
+      {"same-random-in-box-increasing-box", LatencyChainMode::SameRandomInBoxIncreasingBox},
+      {"SAME_RANDOM_IN_BOX", LatencyChainMode::SameRandomInBoxIncreasingBox},
+      {"diff-random-in-box", LatencyChainMode::DiffRandomInBoxIncreasingBox},
+      {"diff-random-in-box-increasing-box", LatencyChainMode::DiffRandomInBoxIncreasingBox},
+      {"Diff Random In Box", LatencyChainMode::DiffRandomInBoxIncreasingBox},
   };
 
-  for (const InvalidInputCase& test_case : cases) {
-    SCOPED_TRACE(test_case.name);
-    testing::internal::CaptureStderr();
-    const int result = setup_latency_chain(test_case.null_buffer ? nullptr : storage.data(), test_case.buffer_size,
-                                           test_case.stride, test_case.locality, test_case.mode);
-    const std::string error = testing::internal::GetCapturedStderr();
+  for (const auto& [token, expected] : valid_cases) {
+    SCOPED_TRACE(token);
+    LatencyChainMode parsed = LatencyChainMode::Auto;
+    EXPECT_TRUE(latency_chain_mode_from_string(token, parsed));
+    EXPECT_EQ(parsed, expected);
+  }
 
-    EXPECT_EQ(result, EXIT_FAILURE);
-    EXPECT_EQ(error, Messages::error_prefix() + test_case.expected_reason + "\n");
+  for (const LatencyChainMode mode : {
+           LatencyChainMode::Auto,
+           LatencyChainMode::GlobalRandom,
+           LatencyChainMode::RandomInBoxRandomBox,
+           LatencyChainMode::SameRandomInBoxIncreasingBox,
+           LatencyChainMode::DiffRandomInBoxIncreasingBox,
+       }) {
+    LatencyChainMode round_tripped = LatencyChainMode::Auto;
+    ASSERT_TRUE(latency_chain_mode_from_string(latency_chain_mode_to_string(mode), round_tripped));
+    EXPECT_EQ(round_tripped, mode);
+  }
+
+  for (const std::string& invalid : {"", "unknown", " random-box", "random-box ", "auto-extra"}) {
+    SCOPED_TRACE(invalid);
+    LatencyChainMode out_mode = LatencyChainMode::DiffRandomInBoxIncreasingBox;
+    EXPECT_FALSE(latency_chain_mode_from_string(invalid, out_mode));
+    EXPECT_EQ(out_mode, LatencyChainMode::DiffRandomInBoxIncreasingBox);
   }
 }
 
-// Test that setup_latency_chain creates a valid linked list
-TEST_F(MemoryUtilsTest, SetupLatencyChainCreatesValidChain) {
-  using namespace Constants;
+TEST(MemoryUtilsTest, ResolveLatencyChainModeResolvesAutoAndPreservesExplicitModes) {
+  EXPECT_EQ(resolve_latency_chain_mode(LatencyChainMode::Auto, 0), LatencyChainMode::GlobalRandom);
+  EXPECT_EQ(resolve_latency_chain_mode(LatencyChainMode::Auto, 4096),
+            LatencyChainMode::RandomInBoxRandomBox);
+  EXPECT_EQ(resolve_latency_chain_mode(LatencyChainMode::Auto, 16384),
+            LatencyChainMode::RandomInBoxRandomBox);
 
-  for (const size_t stride : {sizeof(uintptr_t), LATENCY_STRIDE_BYTES}) {
-    for (const size_t pointer_count : {size_t{2}, size_t{4}}) {
-      SCOPED_TRACE(::testing::Message() << stride << "/" << pointer_count);
-      const size_t buffer_size = stride * pointer_count;
-      AlignedBuffer buffer(buffer_size);
-
-      int result = setup_latency_chain(buffer.data(), buffer_size, stride);
-      EXPECT_EQ(result, EXIT_SUCCESS);
-
-      const uintptr_t buffer_start = reinterpret_cast<uintptr_t>(buffer.data());
-      const uintptr_t buffer_end = buffer_start + buffer_size;
-      std::vector<bool> visited(pointer_count, false);
-
-      uintptr_t current = buffer_start;
-      for (size_t step = 0; step < pointer_count; ++step) {
-        ASSERT_GE(current, buffer_start);
-        ASSERT_LT(current, buffer_end);
-        const size_t offset = static_cast<size_t>(current - buffer_start);
-        ASSERT_EQ(offset % stride, 0u);
-        const size_t index = offset / stride;
-        ASSERT_LT(index, pointer_count);
-        EXPECT_FALSE(visited[index]) << "chain repeated node at step " << step;
-        visited[index] = true;
-        current = *reinterpret_cast<const uintptr_t*>(current);
-      }
-
-      EXPECT_EQ(current, buffer_start);
-      for (size_t index = 0; index < pointer_count; ++index) {
-        EXPECT_TRUE(visited[index]) << "chain omitted node " << index;
-      }
-    }
+  for (const LatencyChainMode explicit_mode : {
+           LatencyChainMode::GlobalRandom,
+           LatencyChainMode::RandomInBoxRandomBox,
+           LatencyChainMode::SameRandomInBoxIncreasingBox,
+           LatencyChainMode::DiffRandomInBoxIncreasingBox,
+       }) {
+    EXPECT_EQ(resolve_latency_chain_mode(explicit_mode, 0), explicit_mode);
+    EXPECT_EQ(resolve_latency_chain_mode(explicit_mode, 16384), explicit_mode);
   }
 }
 
-TEST_F(MemoryUtilsTest, ExplicitSeedsAreReproducibleAndSameRandomModeReusesBoxPermutation) {
-  const size_t stride = 64;
-  const size_t page_size = page_size_bytes;
-  const size_t buffer_size = 4 * page_size;
-  AlignedBuffer buffer(buffer_size);
-
-  ASSERT_EQ(setup_latency_chain(buffer.data(), buffer_size, stride, page_size, LatencyChainMode::RandomInBoxRandomBox,
-                                uint64_t{12345}),
-            EXIT_SUCCESS);
-  const std::vector<size_t> first = snapshot_next_indices(buffer.data(), buffer_size, stride);
-
-  ASSERT_EQ(setup_latency_chain(buffer.data(), buffer_size, stride, page_size, LatencyChainMode::RandomInBoxRandomBox,
-                                uint64_t{12345}),
-            EXIT_SUCCESS);
-  const std::vector<size_t> second = snapshot_next_indices(buffer.data(), buffer_size, stride);
-
-  ASSERT_EQ(setup_latency_chain(buffer.data(), buffer_size, stride, page_size, LatencyChainMode::RandomInBoxRandomBox,
-                                uint64_t{54321}),
-            EXIT_SUCCESS);
-  const std::vector<size_t> different = snapshot_next_indices(buffer.data(), buffer_size, stride);
-
-  EXPECT_EQ(first, second);
-  EXPECT_NE(first, different);
-
-  ASSERT_EQ(setup_latency_chain(buffer.data(), buffer_size, stride, page_size,
-                                LatencyChainMode::SameRandomInBoxIncreasingBox, uint64_t{12345}),
-            EXIT_SUCCESS);
-  expect_same_permutation_per_box(snapshot_next_indices(buffer.data(), buffer_size, stride), page_size / stride);
+TEST(MemoryUtilsTest, LatencyChainModeUsesLocalityReflectsModeSemantics) {
+  EXPECT_FALSE(latency_chain_mode_uses_locality(LatencyChainMode::GlobalRandom));
+  EXPECT_TRUE(latency_chain_mode_uses_locality(LatencyChainMode::Auto));
+  EXPECT_TRUE(latency_chain_mode_uses_locality(LatencyChainMode::RandomInBoxRandomBox));
+  EXPECT_TRUE(latency_chain_mode_uses_locality(LatencyChainMode::SameRandomInBoxIncreasingBox));
+  EXPECT_TRUE(latency_chain_mode_uses_locality(LatencyChainMode::DiffRandomInBoxIncreasingBox));
+  EXPECT_TRUE(latency_chain_mode_uses_locality(static_cast<LatencyChainMode>(99)));
 }

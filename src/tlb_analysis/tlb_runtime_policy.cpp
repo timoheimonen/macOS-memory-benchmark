@@ -18,14 +18,14 @@
  * @brief Deterministic workload, convergence, and memory policy for TLB analysis
  */
 
-#include "benchmark/tlb_runtime_policy.h"
+#include "tlb_analysis/tlb_runtime_policy.h"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <random>
 #include <vector>
 
+#include "core/audit/deterministic_rng.h"
 #include "core/config/constants.h"
 #include "utils/numeric_utils.h"
 
@@ -72,8 +72,8 @@ double bootstrap_median_ci_width(const std::vector<double>& samples,
     return std::numeric_limits<double>::infinity();
   }
 
-  std::mt19937_64 random(seed);
-  std::uniform_int_distribution<size_t> sample_index(0, samples.size() - 1);
+  uint64_t rng_state = seed;
+  const uint64_t sample_count = static_cast<uint64_t>(samples.size());
   scratch.resample.resize(samples.size());
   scratch.medians.clear();
   if (scratch.medians.capacity() < resamples) {
@@ -81,7 +81,9 @@ double bootstrap_median_ci_width(const std::vector<double>& samples,
   }
   for (size_t iteration = 0; iteration < resamples; ++iteration) {
     for (double& value : scratch.resample) {
-      value = samples[sample_index(random)];
+      const size_t idx =
+          static_cast<size_t>(splitmix64_bounded_draw(rng_state, sample_count));
+      value = samples[idx];
     }
     scratch.medians.push_back(median_in_place(scratch.resample));
   }
@@ -252,6 +254,53 @@ bool tlb_buffer_fits_memory_budget(size_t candidate_buffer_mb,
           ? std::numeric_limits<size_t>::max()
           : memory_budget_mb * Constants::BYTES_PER_MB;
   return estimated_peak_memory_bytes <= budget_bytes;
+}
+
+TlbMemoryBudget build_tlb_memory_budget(size_t available_memory_mb,
+                                        size_t memory_budget_mb,
+                                        size_t requested_data_bytes,
+                                        size_t committed_data_bytes,
+                                        size_t estimated_peak_memory_bytes) {
+  TlbMemoryBudget budget;
+  budget.used_fallback = (available_memory_mb == 0);
+  budget.available_memory_bytes = NumericUtils::saturating_multiply(
+      available_memory_mb, Constants::BYTES_PER_MB);
+  budget.admitted_budget_bytes = NumericUtils::saturating_multiply(
+      memory_budget_mb, Constants::BYTES_PER_MB);
+  if (budget.used_fallback) {
+    budget.allowed_memory_bytes = budget.admitted_budget_bytes;
+  } else {
+    const size_t eighty_pct_bytes = static_cast<size_t>(
+        static_cast<double>(budget.available_memory_bytes) *
+        Constants::MEMORY_LIMIT_FACTOR);
+    budget.allowed_memory_bytes =
+        std::max(budget.admitted_budget_bytes, eighty_pct_bytes);
+  }
+  budget.requested_data_bytes = requested_data_bytes;
+  budget.committed_data_bytes = committed_data_bytes;
+  budget.resource_rounding_bytes =
+      committed_data_bytes > requested_data_bytes
+          ? committed_data_bytes - requested_data_bytes
+          : 0;
+  const size_t effective_peak = std::max(
+      estimated_peak_memory_bytes,
+      committed_data_bytes);
+  budget.known_owned_peak_bytes = effective_peak;
+  budget.runtime_peak_bytes = effective_peak;
+  budget.setup_peak_bytes = 0;
+  budget.transient_peak_bytes =
+      effective_peak > committed_data_bytes
+          ? effective_peak - committed_data_bytes
+          : 0;
+  if (committed_data_bytes == 0 ||
+      budget.known_owned_peak_bytes > budget.admitted_budget_bytes) {
+    budget.valid = false;
+    budget.reason_code = "memory-budget-exceeded";
+  } else {
+    budget.valid = true;
+    budget.reason_code = "valid";
+  }
+  return budget;
 }
 
 TlbWorkEstimate estimate_tlb_work(size_t point_count,

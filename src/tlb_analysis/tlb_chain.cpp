@@ -20,23 +20,57 @@
  * @date 2026
  */
 
-#include "benchmark/tlb_chain.h"
+#include "tlb_analysis/tlb_chain.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <limits>
 #include <new>
 #include <numeric>
-#include <random>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
+#include "core/audit/deterministic_rng.h"
 #include "core/config/constants.h"
-#include "utils/seed_utils.h"
+#include "utils/hash_utils.h"
 
 namespace {
+
+constexpr size_t kShaChunkEntries = 4096;
+
+void append_uint64_le(uint64_t v, uint8_t* dst) noexcept {
+  dst[0] = static_cast<uint8_t>(v & 0xFFU);
+  dst[1] = static_cast<uint8_t>((v >> 8U) & 0xFFU);
+  dst[2] = static_cast<uint8_t>((v >> 16U) & 0xFFU);
+  dst[3] = static_cast<uint8_t>((v >> 24U) & 0xFFU);
+  dst[4] = static_cast<uint8_t>((v >> 32U) & 0xFFU);
+  dst[5] = static_cast<uint8_t>((v >> 40U) & 0xFFU);
+  dst[6] = static_cast<uint8_t>((v >> 48U) & 0xFFU);
+  dst[7] = static_cast<uint8_t>((v >> 56U) & 0xFFU);
+}
+
+std::string compute_chain_permutation_sha256(
+    const std::vector<size_t>& physical_offsets,
+    const std::vector<size_t>& traversal) {
+  HashUtils::Sha256Hasher hasher;
+  std::array<uint8_t, kShaChunkEntries * sizeof(uint64_t)> buf{};
+  size_t offset = 0;
+  while (offset < traversal.size()) {
+    const size_t count = std::min(kShaChunkEntries, traversal.size() - offset);
+    for (size_t i = 0; i < count; ++i) {
+      const uint64_t phys_off =
+          static_cast<uint64_t>(physical_offsets[traversal[offset + i]]);
+      append_uint64_le(phys_off, &buf[i * sizeof(uint64_t)]);
+    }
+    hasher.update(buf.data(), count * sizeof(uint64_t));
+    offset += count;
+  }
+  return hasher.finalize_hex();
+}
 
 bool add_would_overflow(size_t left, size_t right) {
   return left > std::numeric_limits<size_t>::max() - right;
@@ -140,7 +174,7 @@ uint64_t derive_tlb_chain_layout_seed(uint64_t task_seed,
                                       TlbChainLayout layout) {
   constexpr uint64_t kSpreadSalt = 0x535052454144ULL;
   constexpr uint64_t kPackedSalt = 0x5041434b4544ULL;
-  return SeedUtils::splitmix64(
+  return splitmix64_mix(
       task_seed ^ (layout == TlbChainLayout::Spread ? kSpreadSalt
                                                     : kPackedSalt));
 }
@@ -354,19 +388,17 @@ TlbChainBuildResult build_tlb_chain(
   try {
     auto& physical_offsets = scratch.physical_offsets;
     physical_offsets.resize(requested_pages);
-    std::mt19937_64 offset_rng(
-        SeedUtils::splitmix64(seed ^ 0x4f464653455453ULL));
+    uint64_t offset_state = splitmix64_mix(seed ^ 0x4f464653455453ULL);
 
     if (layout == TlbChainLayout::Spread) {
       const size_t slot_count =
           1 + (page_size_bytes - cache_line_bytes) /
                   effective_spacing_bytes;
-      std::uniform_int_distribution<size_t> slot_distribution(0,
-                                                               slot_count - 1);
       size_t shared_slot = 0;
       if (traversal_policy ==
           TlbChainTraversalPolicy::IncreasingPagesSharedOffset) {
-        shared_slot = slot_distribution(offset_rng);
+        shared_slot = static_cast<size_t>(
+            splitmix64_bounded_draw(offset_state, slot_count));
       }
       for (size_t page_index = 0; page_index < requested_pages;
            ++page_index) {
@@ -374,7 +406,8 @@ TlbChainBuildResult build_tlb_chain(
             traversal_policy ==
                     TlbChainTraversalPolicy::IncreasingPagesSharedOffset
                 ? shared_slot
-                : slot_distribution(offset_rng);
+                : static_cast<size_t>(
+                      splitmix64_bounded_draw(offset_state, slot_count));
         physical_offsets[page_index] =
             page_index * page_size_bytes + slot * effective_spacing_bytes;
       }
@@ -390,10 +423,13 @@ TlbChainBuildResult build_tlb_chain(
     std::iota(traversal.begin(), traversal.end(), 0);
     if (traversal_policy ==
         TlbChainTraversalPolicy::RandomPagesRandomOffsets) {
-      std::mt19937_64 traversal_rng(
-          SeedUtils::splitmix64(seed ^ 0x5452415645525345ULL));
-      std::shuffle(traversal.begin(), traversal.end(), traversal_rng);
+      uint64_t traversal_state =
+          splitmix64_mix(seed ^ 0x5452415645525345ULL);
+      fisher_yates_rejection_shuffle_with_state(traversal, traversal_state);
     }
+
+    result.diagnostics.chain_permutation_sha256 =
+        compute_chain_permutation_sha256(physical_offsets, traversal);
 
     auto& physical_writes = scratch.physical_writes;
     physical_writes.clear();

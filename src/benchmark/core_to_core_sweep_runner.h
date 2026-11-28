@@ -23,7 +23,7 @@
 
 #include <cstddef>
 
-#include "benchmark/sweep_runner.h"
+#include "core/sweep/sweep_runner.h"
 
 struct CoreToCoreLatencyConfig;
 class JsonOutputSession;

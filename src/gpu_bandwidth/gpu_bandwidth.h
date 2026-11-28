@@ -52,7 +52,7 @@ void set_gpu_bandwidth_parser_test_hooks(
  *
  * This boundary performs all syntax/methodology validation that must fail
  * before a Metal device or output checkpoint is created. It never calls the
- * general `BenchmarkConfig` parser.
+ * no-primary-mode fallback handler.
  */
 int parse_gpu_bandwidth_arguments(int argc, char* argv[],
                                   GpuBandwidthConfig& config);

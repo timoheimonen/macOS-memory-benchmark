@@ -17,7 +17,7 @@
 
 #include <algorithm>
 
-#include "benchmark/tlb_sweep_planner.h"
+#include "tlb_analysis/tlb_sweep_planner.h"
 #include "core/config/constants.h"
 
 TEST(TlbSweepPlannerTest, HighDensityBasePlanIsPageConsistent) {
@@ -106,4 +106,13 @@ TEST(TlbSweepPlannerTest, RefinementPlanIsAlignedDeduplicatedAndTracksSources) {
       std::find_if(refinement_points.begin(), refinement_points.end(),
                    [](const TlbSweepPoint& point) { return point.locality_bytes == 8 * Constants::BYTES_PER_MB; }),
       refinement_points.end());
+
+  TlbSweepDensity parsed_density = TlbSweepDensity::Medium;
+  EXPECT_TRUE(tlb_sweep_density_from_string("low", parsed_density));
+  EXPECT_EQ(parsed_density, TlbSweepDensity::Low);
+  EXPECT_TRUE(tlb_sweep_density_from_string("medium", parsed_density));
+  EXPECT_EQ(parsed_density, TlbSweepDensity::Medium);
+  EXPECT_TRUE(tlb_sweep_density_from_string("high", parsed_density));
+  EXPECT_EQ(parsed_density, TlbSweepDensity::High);
+  EXPECT_FALSE(tlb_sweep_density_from_string("ultra", parsed_density));
 }

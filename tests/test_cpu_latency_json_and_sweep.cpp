@@ -26,7 +26,7 @@
 #include <vector>
 
 #include "asm/asm_functions.h"
-#include "benchmark/sweep_runner.h"
+#include "core/sweep/sweep_runner.h"
 #include "core/audit/build_manifest.h"
 #include "core/audit/host_environment.h"
 #include "core/system/benchmark_qos.h"

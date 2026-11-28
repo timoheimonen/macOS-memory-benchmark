@@ -20,13 +20,13 @@
  * @date 2026
  */
 
-#include "benchmark/tlb_measurement_scheduler.h"
-#include "utils/seed_utils.h"
+#include "tlb_analysis/tlb_measurement_scheduler.h"
 
 #include <algorithm>
 #include <limits>
 #include <numeric>
-#include <random>
+
+#include "core/audit/deterministic_rng.h"
 
 const char* tlb_measurement_pass_to_string(TlbMeasurementPass pass) {
   switch (pass) {
@@ -47,9 +47,9 @@ uint64_t derive_tlb_measurement_seed(uint64_t base_seed,
                                      size_t round_index,
                                      size_t point_index) {
   uint64_t value =
-      SeedUtils::splitmix64(base_seed ^ static_cast<uint64_t>(pass));
-  value = SeedUtils::splitmix64(value ^ static_cast<uint64_t>(round_index));
-  return SeedUtils::splitmix64(value ^ static_cast<uint64_t>(point_index));
+      splitmix64_mix(base_seed ^ static_cast<uint64_t>(pass));
+  value = splitmix64_mix(value ^ static_cast<uint64_t>(round_index));
+  return splitmix64_mix(value ^ static_cast<uint64_t>(point_index));
 }
 
 bool tlb_measure_spread_first(const TlbMeasurementTask& task) {
@@ -71,8 +71,9 @@ std::vector<TlbMeasurementTask> build_tlb_measurement_schedule(
 
   std::vector<size_t> seeded_point_order(points.size());
   std::iota(seeded_point_order.begin(), seeded_point_order.end(), 0);
-  std::mt19937_64 rng(derive_tlb_measurement_seed(base_seed, pass, 0, points.size()));
-  std::shuffle(seeded_point_order.begin(), seeded_point_order.end(), rng);
+  uint64_t order_state =
+      derive_tlb_measurement_seed(base_seed, pass, 0, points.size());
+  fisher_yates_rejection_shuffle_with_state(seeded_point_order, order_state);
 
   schedule.reserve(points.size() * round_count);
   for (size_t round_index = 0; round_index < round_count; ++round_index) {
@@ -123,6 +124,8 @@ TlbScheduleExecutionResult execute_tlb_measurement_schedule(
         task.seed,
         sample.latency_ns,
         sample.paired,
+        "measured",
+        "measured",
     });
 
     const bool round_complete =

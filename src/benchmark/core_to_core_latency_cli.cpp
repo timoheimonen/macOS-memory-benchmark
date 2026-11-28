@@ -39,7 +39,6 @@
 #include <utility>
 
 #include "core/config/cli_parser.h"
-#include "core/config/config.h"
 #include "core/config/constants.h"
 #include "core/config/sweep_utils.h"
 #include "core/signal/signal_handler.h"

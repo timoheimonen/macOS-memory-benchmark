@@ -23,7 +23,6 @@
 #include <string>
 
 #include "core/config/cli_parser.h"
-#include "core/config/config.h"
 #include "core/config/version.h"
 #include "core/signal/signal_handler.h"
 #include "core/system/benchmark_qos.h"

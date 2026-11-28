@@ -165,13 +165,18 @@ test-patterns-verifier:
 test-cpu-verifiers:
 	python3 -m unittest -v tests/test_cpu_bandwidth_verifier.py tests/test_cpu_latency_verifier.py tests/test_patterns_verifier.py
 
-# All tests (unit, integration, bundled examples, LLM verifier, and CPU verifiers)
+# Independent TLB schema-5 and sweep-envelope artifact contract and mutation tests.
+test-tlb-verifier:
+	python3 -m unittest -v tests/test_tlb_verifier.py
+
+# All tests (unit, integration, bundled examples, LLM verifier, CPU verifiers, and TLB verifier)
 test-all: $(TARGET) $(TEST_TARGET)
-	@echo "Running all tests (unit + integration + bundled examples + LLM verifier + CPU verifiers)..."
+	@echo "Running all tests (unit + integration + bundled examples + LLM verifier + CPU verifiers + TLB verifier)..."
 	./$(TEST_TARGET)
 	$(MAKE) test-script-examples
 	$(MAKE) test-llm-verifier
 	$(MAKE) test-cpu-verifiers
+	$(MAKE) test-tlb-verifier
 
 # Reproducible production C++ source coverage in an isolated /tmp build.
 coverage-unit:
@@ -249,7 +254,7 @@ uninstall:
 	@echo "$(TARGET) uninstalled successfully."
 
 # Define targets that don't correspond to files
-.PHONY: all clean test test-integration test-script-examples test-llm-verifier test-cpu-verifiers test-patterns-verifier test-all \
+.PHONY: all clean test test-integration test-script-examples test-llm-verifier test-cpu-verifiers test-patterns-verifier test-tlb-verifier test-all \
 	coverage-unit coverage-all clean-test docs clean-docs install uninstall
 
 # Missing dependency files are expected on a clean tree. Existing files carry

@@ -24,7 +24,7 @@
 #include <cstddef>
 #include <vector>
 
-#include "benchmark/sweep_runner.h"
+#include "core/sweep/sweep_runner.h"
 #include "output/json/json_output/json_output_session.h"
 #include "pattern_benchmark/patterns.h"
 #include "pattern_benchmark/patterns_work_plan.h"

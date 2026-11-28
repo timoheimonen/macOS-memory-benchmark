@@ -27,7 +27,7 @@
 #include <string>
 #include <vector>
 
-#include "benchmark/sweep_runner.h"
+#include "core/sweep/sweep_runner.h"
 #include "core/timing/timer.h"
 #include "output/json/json_output/json_output_session.h"
 #include "pattern_benchmark/patterns.h"

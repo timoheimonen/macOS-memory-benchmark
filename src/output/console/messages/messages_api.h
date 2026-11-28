@@ -119,12 +119,7 @@ std::string error_command_execution_exception(const std::string& command_name,
 std::string error_file_permission_denied(const std::string& file_path);
 std::string error_file_directory_creation_failed(const std::string& dir_path, const std::string& error_details);
 std::string error_buffer_size_zero(const std::string& buffer_name);
-const std::string& error_buffer_pointer_null_latency_chain();
-const std::string& error_stride_zero_latency_chain();
 std::string error_buffer_stride_invalid_latency_chain(size_t num_pointers, size_t buffer_size, size_t stride);
-const std::string& error_buffer_too_small_for_pointers();
-std::string error_offset_exceeds_bounds(size_t offset, size_t max_offset);
-std::string error_next_pointer_offset_exceeds_bounds(size_t offset, size_t max_offset);
 std::string error_mutually_exclusive_modes(const std::string& mode1, const std::string& mode2);
 const std::string& error_gpu_bandwidth_must_be_used_alone();
 std::string error_gpu_buffer_size_below_minimum(unsigned long requested_mb,

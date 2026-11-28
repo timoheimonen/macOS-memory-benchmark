@@ -364,37 +364,10 @@ std::string error_buffer_size_zero(const std::string& buffer_name) {
   return "Buffer size is zero for " + buffer_name;
 }
 
-const std::string& error_buffer_pointer_null_latency_chain() {
-  static const std::string msg = "Buffer pointer is null for latency chain setup";
-  return msg;
-}
-
-const std::string& error_stride_zero_latency_chain() {
-  static const std::string msg = "Stride is zero for latency chain setup";
-  return msg;
-}
-
 std::string error_buffer_stride_invalid_latency_chain(size_t num_pointers, size_t buffer_size, size_t stride) {
   std::ostringstream oss;
   oss << "Buffer/stride invalid for latency chain setup (num_pointers=" << num_pointers 
       << "). Buffer size: " << buffer_size << ", Stride: " << stride;
-  return oss.str();
-}
-
-const std::string& error_buffer_too_small_for_pointers() {
-  static const std::string msg = "Buffer size too small to store pointers";
-  return msg;
-}
-
-std::string error_offset_exceeds_bounds(size_t offset, size_t max_offset) {
-  std::ostringstream oss;
-  oss << "Calculated offset exceeds buffer bounds (offset=" << offset << ", max=" << max_offset << ")";
-  return oss.str();
-}
-
-std::string error_next_pointer_offset_exceeds_bounds(size_t offset, size_t max_offset) {
-  std::ostringstream oss;
-  oss << "Next pointer offset exceeds buffer bounds (offset=" << offset << ", max=" << max_offset << ")";
   return oss.str();
 }
 

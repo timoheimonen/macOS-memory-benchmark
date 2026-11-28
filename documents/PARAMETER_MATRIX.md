@@ -11,7 +11,7 @@ Runtime platform: macOS 26 or later on Apple Silicon (ARM64).
 | `-B` | `--cpu-bandwidth` | — | Run the standalone audited CPU memory bandwidth benchmark |
 | `-L` | `--cpu-latency` | — | Run the standalone audited CPU pointer-chasing latency benchmark |
 | `-P` | `--patterns` | — | Run the standalone audited CPU access-pattern benchmark |
-| `-T` | `--analyze-tlb` | — | Run standalone TLB analysis |
+| `-T` | `--analyze-tlb` | — | Run standalone audited TLB analysis (schema 5) |
 | `-C` | `--analyze-core2core` | — | Run standalone two-thread acquire/release token-protocol handoff analysis |
 | `-G` | `--gpu-bandwidth` | — | Run standalone Metal GPU memory bandwidth |
 | `-M` | `--llm-memory` | — | Run the standalone CPU/Metal synthetic LLM memory profile |
@@ -42,9 +42,9 @@ Runtime platform: macOS 26 or later on Apple Silicon (ARM64).
 | `-t` | `--threads` | `<count>` | Positive requested bandwidth worker count. `--cpu-bandwidth` and `--patterns` accept `1..UINT32_MAX` (`4,294,967,295`; `--cpu-bandwidth` defaults to logical cores for main memory and `1` for caches, explicit applies to all targets; `--patterns` defaults to logical cores, preserves `requested_workers`, and clamps `effective_workers` per pattern); CPU LLM accepts `1..(2^53 - 1)` and preserves requested, detected, and executable effective counts separately, while `--cpu-latency` and Metal LLM reject this option |
 | `-k` | `--cache-size` | `<KB>` | Custom cache target: `16..1048576` KB, or `0` in `--cpu-bandwidth` and `--cpu-latency` to omit cache targets |
 | `-u` | `--non-cacheable` | — | Apply best-effort `madvise(MADV_RANDOM)` cache-discouraging allocation hints; does not create truly uncached memory |
-| `-o` | `--output` | `<target>` | Result target syntax. Exact `-` selects one final stdout document for result-producing modes. An empty direct value disables JSON; every other non-empty value is a file. Direct `--cpu-bandwidth`, `--cpu-latency`, `--patterns`, and `--llm-memory` file outputs snapshot every `K=max(1,ceil(count/8))` completed loops and at command terminal; sweep files checkpoint after each attempted run without intra-run snapshots |
+| `-o` | `--output` | `<target>` | Result target syntax. Exact `-` selects one final stdout document for result-producing modes. An empty direct value disables JSON; every other non-empty value is a file. Direct `--cpu-bandwidth`, `--cpu-latency`, `--patterns`, and `--llm-memory` file outputs snapshot every `K=max(1,ceil(count/8))` completed loops and at command terminal; direct `--analyze-tlb` file outputs checkpoint atomically at completed pass boundaries (`base`, non-empty `refinement`/`validation`) and command terminal; sweep files checkpoint after each attempted run without intra-run snapshots |
 | `-S` | `--sweep` | `<key=a,b>` | Add a Cartesian sweep parameter; repeat once per distinct key and use with `--output` |
-| `-X` | `--sweep-max-runs` | `<count>` | Positive generated-run limit; default `256`, or `16` with `--analyze-tlb`; effective only with `--sweep`. Upper bound is `2^53 - 1` (`9,007,199,254,740,991`) in `--cpu-bandwidth`, `--cpu-latency`, `--patterns`, and active `--llm-memory --sweep`; `LLONG_MAX` in `--analyze-tlb`; `INT_MAX` in `--analyze-core2core`; rejected by `--gpu-bandwidth` |
+| `-X` | `--sweep-max-runs` | `<count>` | Positive generated-run limit; default `256`, or `16` with `--analyze-tlb`; effective only with `--sweep`. Upper bound is `2^53 - 1` (`9,007,199,254,740,991`) in `--cpu-bandwidth`, `--cpu-latency`, `--patterns`, `--analyze-tlb`, and active `--llm-memory --sweep`; `INT_MAX` in `--analyze-core2core`; rejected by `--gpu-bandwidth` |
 | `-h` | `--help` | — | Show help across all seven primary modes (including `--analyze-tlb`) after syntactic, whitelist, duplicate, and value-parse validation |
 
 Short and long forms are equivalent. The compatibility tables below use long forms as canonical names; the standalone
@@ -148,17 +148,19 @@ Patterns mode (`-P` / `--patterns`) uses an exact 11-option whitelist (`patterns
 
 ### Modifiers with `--analyze-tlb` (standalone mode)
 
+TLB analysis (`-T` / `--analyze-tlb`) uses an exact **9-option whitelist** (`tlb-analysis-v5-arm64-paired-seeded-audited`, schema 5). Short and long aliases are equivalent, `--seed` is long-only, and every non-sweep option may appear at most once.
+
 | Modifier | Compatible | Notes |
 |----------|------------|-------|
-| `--output <target>` | ✅ | Exact `-` selects final JSON stdout; an empty direct value disables JSON and an empty sweep value is invalid; every other non-empty value is a file, including `./-` and `-G` |
-| `--latency-stride-bytes <n>` | ✅ | Must be positive, pointer-aligned (8 bytes on Apple Silicon), and no larger than the system page size; exact page-size divisibility is not required |
-| `--latency-chain-mode <mode>` | ✅ | `global-random` is rejected with `--analyze-tlb` |
-| `--tlb-density <low\|medium\|high>` | ✅ | Default `medium`/standard; low=quick, high=exhaustive |
-| `--seed <uint64>` | ✅ | Fixed reproducibility seed; generated once when omitted |
-| `--sweep <key=a,b>` | ✅ | Requires `--output`; supported keys: `latency-stride-bytes`, `latency-chain-mode`, `tlb-density`; cannot be combined with the matching direct option |
-| `--sweep-max-runs <n>` | ✅ | Default `16`; accepted without `--sweep` but has no effect then |
-| `--help` | ✅ | Prints general help to stdout and exits `0` after syntactic/whitelist/duplicate/value checks, before semantic validation, OS queries, timer creation, seed generation, or output-session setup (including with `--output -`) |
-| All others | ❌ | Rejected by the standalone whitelist (`Unsupported option '<token>': ...`) |
+| `-D, --tlb-density <low\|medium\|high>` | ✅ | Exact lowercase `low`, `medium` (default), or `high`. (`quick`/`standard`/`exhaustive` are profile names in output, not CLI inputs) |
+| `-s, --latency-stride-bytes <bytes>` | ✅ | Positive, 8-byte aligned, and no larger than system page size (`16384` B on Apple Silicon); default `256`; exact page-size divisibility is not required |
+| `-m, --latency-chain-mode <mode>` | ✅ | `auto` (default), `random-box`, `same-random-in-box`, `diff-random-in-box` (aliases accepted); `global-random` is rejected (`error_analyze_tlb_global_random_unsupported`) |
+| `--seed <uint64>` | ✅ | `0..UINT64_MAX` (`0` allowed); generated once when omitted and shared across all runs in a sweep |
+| `-o, --output <target>` | ✅ | Exact `-` emits one final schema-5 document (or schema-1 sweep envelope) on stdout; empty disables direct JSON (invalid for sweeps); every other non-empty token (including `./-` and `-G`) is an atomic file checkpointed at completed pass boundaries (`base`, non-empty `refinement`/`validation`) and command terminal |
+| `-S, --sweep <key=v1,v2,...>` | ✅ | Requires non-empty `--output`; supported keys: `latency-stride-bytes`, `latency-chain-mode`, `tlb-density`; cannot be combined with the matching direct flag; all combinations preflight-validated against page size and `global-random` before run `0` |
+| `-X, --sweep-max-runs <n>` | ✅ | `1..9007199254740991` (`1..2^53 - 1`); default `16`; accepted without `--sweep` with no effect |
+| `-h, --help` | ✅ | Prints dedicated `-T` / `--analyze-tlb` help (`print_tlb_analysis_help`) to stdout and exits `0` after syntactic/whitelist/duplicate/value checks, before semantic validation, OS queries, timer creation, seed generation, or output-session setup (including with `--output -`) |
+| All others (`-b`, `-k`, `-t`, `-i`, `-r`, `-n`, `-l`, `-u`, `--compare-locality`, core-to-core/GPU/LLM modifiers) | ❌ | Rejected by the standalone 9-option whitelist (`Unsupported option '<token>': ...`) |
 
 ### Modifiers with `--analyze-core2core` (standalone mode)
 
@@ -301,8 +303,8 @@ and LLM-memory envelopes use `configuration.sweep_schema_version: 1`; each neste
 Additional sweep rules:
 
 - `--sweep-max-runs <n>` limits the generated Cartesian product; default is `16` with `--analyze-tlb` and `256` otherwise.
-  Upper bounds are `2^53 - 1` (`9,007,199,254,740,991`) in `--cpu-bandwidth`, `--cpu-latency`, `--patterns`, and active `--llm-memory --sweep`
-  (`json-integer-out-of-range` for LLM), `LLONG_MAX` (`--analyze-tlb`), and `INT_MAX` (`--analyze-core2core`).
+  Upper bounds are `2^53 - 1` (`9,007,199,254,740,991`) in `--cpu-bandwidth`, `--cpu-latency`, `--patterns`, `--analyze-tlb`, and active `--llm-memory --sweep`
+  (`json-integer-out-of-range` for LLM), and `INT_MAX` (`--analyze-core2core`).
 - In `--cpu-bandwidth`, `--cpu-latency`, `--patterns`, core-to-core, and LLM modes, `--sweep-max-runs` is
   accepted without `--sweep` but has no effect in that case (in direct `--llm-memory` without `--sweep`, any positive
   `size_t` is accepted without enforcing `2^53 - 1`). The GPU standalone parser rejects it.
@@ -327,14 +329,15 @@ Additional sweep rules:
   only with nested `mode: "cpu_latency"`, `schema_version: 1`, `status: "complete"`, `results_complete: true`,
   `run_accepted: true`, and `configuration.output_file: ""`. A pattern attempt requires nested `mode: "patterns"`,
   `schema_version: 1`, `status: "complete"`, `results_complete: true`, `run_accepted: true`, `configuration.output_file: ""`,
-  and a non-empty `measurements[]` array in which every scheduled entry is `status: "measured"`; TLB requires nested `tlb_analysis.status: "complete"` and `tlb_analysis.conclusions_valid: true`;
+  and a non-empty `measurements[]` array in which every scheduled entry is `status: "measured"`; TLB requires nested `mode: "analyze_tlb"`, `schema_version: 5`, `status: "complete"`, `results_complete: true`, and `run_accepted: true`;
   core-to-core requires nested `core_to_core_latency.status: "complete"` and `measurements_complete: true`; LLM-memory
   requires nested `mode: "llm_memory"`, `schema_version: 2`, `status: "complete"`, `results_complete: true`,
   `run_accepted: true`, and every planned `measurements[]` entry having `status: "measured"`. The authoritative schema-1
   sweep acceptance predicate is exactly `status == "complete" && conclusions_valid == true`. Producers maintain
   `completed_runs == planned_runs` for an envelope satisfying that predicate; consumers may check the equality separately
-  as a defensive consistency check, but it is not another completeness condition. A nested TLB `status: "error"` is
-  retained in `runs[].result` and maps the attempt to failed without adding a TLB `status_reason` field. A nested
+  as a defensive consistency check, but it is not another completeness condition. A nested TLB status of `"interrupted"`,
+  `"unsupported"`, `"failed"`, or `"partial"` retains the nested payload and maps its `reason_code` (or fallback
+  `nested-tlb-run-*` / `nested-tlb-result-incomplete`) to the sweep attempt `status_reason`. A nested
   LLM-memory `status: "unsupported"` (or CPU `status: "unsupported"`) maps to a failed sweep attempt while retaining the
   nested payload; pre-initialization failures record `result: null` with the specific stable `status_reason`, and an
   interruption during pre-runner or backend resource preparation records `result: null`, `status: "interrupted"`,

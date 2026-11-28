@@ -26,7 +26,7 @@
 #include <string>
 #include <vector>
 
-#include "core/config/config.h"
+#include "tlb_analysis/tlb_sweep_planner.h"
 
 struct TlbRuntimeProfile {
   std::string name;
@@ -62,6 +62,22 @@ struct TlbWorkEstimate {
   double estimated_max_duration_sec = 0.0;
 };
 
+struct TlbMemoryBudget {
+  size_t available_memory_bytes = 0;
+  size_t allowed_memory_bytes = 0;
+  size_t admitted_budget_bytes = 0;
+  size_t requested_data_bytes = 0;
+  size_t committed_data_bytes = 0;
+  size_t resource_rounding_bytes = 0;
+  size_t setup_peak_bytes = 0;
+  size_t transient_peak_bytes = 0;
+  size_t runtime_peak_bytes = 0;
+  size_t known_owned_peak_bytes = 0;
+  bool used_fallback = false;
+  bool valid = false;
+  std::string reason_code = "insufficient-memory";
+};
+
 /** Resolve the quick, standard, or exhaustive runtime policy. */
 TlbRuntimeProfile tlb_runtime_profile_for_density(TlbSweepDensity density);
 
@@ -94,6 +110,13 @@ bool tlb_buffer_fits_memory_budget(size_t candidate_buffer_mb,
                                    size_t page_size_bytes,
                                    size_t memory_budget_mb,
                                    size_t& estimated_peak_memory_bytes);
+
+/** Build the auditable memory-budget evidence block. */
+TlbMemoryBudget build_tlb_memory_budget(size_t available_memory_mb,
+                                        size_t memory_budget_mb,
+                                        size_t requested_data_bytes,
+                                        size_t committed_data_bytes,
+                                        size_t estimated_peak_memory_bytes);
 
 /** Build a conservative paired-measurement work and timed-window estimate. */
 TlbWorkEstimate estimate_tlb_work(size_t point_count,

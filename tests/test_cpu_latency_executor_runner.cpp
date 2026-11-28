@@ -233,6 +233,94 @@ TEST_F(CpuLatencyExecutorRunnerTest, ExecutorFaultAndPointerCorruptionInjection)
   release_cpu_latency_resources(res);
 }
 
+TEST_F(CpuLatencyExecutorRunnerTest,
+       SampleWindowsClampAndContinueFromPriorTerminalPointer) {
+  const auto cfg = make_small_config(1, 1, 0, false);
+  const auto plan = build_cpu_latency_work_plan(cfg, make_sys_info());
+  ASSERT_TRUE(plan.valid);
+
+  CpuLatencyResourceSet res;
+  ASSERT_TRUE(prepare_cpu_latency_resources(plan, false, res));
+  const auto& custom_tplan = *plan.find_target(CpuLatencyTarget::Custom);
+  const auto& custom_buf =
+      res.targets[cpu_latency_target_index(CpuLatencyTarget::Custom)];
+  const auto exec_plan =
+      build_cpu_latency_target_execution_plan(custom_tplan, 1, true);
+  ASSERT_TRUE(exec_plan.valid);
+  ASSERT_EQ(custom_tplan.node_count, 64u);
+  ASSERT_EQ(exec_plan.access_count, 64u);
+
+  uintptr_t* const base_ptr = static_cast<uintptr_t*>(custom_buf.buffer.ptr.get());
+
+  auto run_sampling_case = [&](size_t requested_samples,
+                               const std::vector<size_t>& expected_window_steps) {
+    g_mock_ticks.store(1000000ULL, std::memory_order_relaxed);
+    g_mock_step_ticks = 1000ULL;
+    TimerSystemCalls timer_calls;
+    timer_calls.absolute_time = mock_absolute_time;
+    timer_calls.timebase_info = mock_timebase_info;
+    set_timer_system_calls_for_testing(timer_calls);
+    auto mock_timer_opt = HighResTimer::create();
+    ASSERT_TRUE(mock_timer_opt.has_value());
+
+    std::vector<uintptr_t*> observed_starts;
+    std::vector<uintptr_t*> observed_ends;
+    std::vector<size_t> observed_steps;
+    CpuLatencyExecutorTestControl ctrl;
+    ctrl.chase_override = [&](uintptr_t* ptr, size_t steps) -> uintptr_t* {
+      observed_starts.push_back(ptr);
+      observed_steps.push_back(steps);
+      uintptr_t* cur = ptr;
+      for (size_t step = 0; step < steps; ++step) {
+        cur = reinterpret_cast<uintptr_t*>(*cur);
+      }
+      observed_ends.push_back(cur);
+      return cur;
+    };
+
+    const auto ex = execute_cpu_latency_attempt(
+        custom_tplan, exec_plan, custom_buf, *mock_timer_opt,
+        requested_samples, &ctrl);
+    reset_timer_system_calls_for_testing();
+
+    EXPECT_TRUE(ex.valid);
+    EXPECT_EQ(ex.reason_code, CpuLatencyExecutorReason::VALID);
+    EXPECT_EQ(ex.validation_checks[3].valid, std::optional<bool>(true));
+    EXPECT_EQ(ex.validation_checks[4].valid, std::optional<bool>(true));
+    ASSERT_TRUE(ex.sample_windows.has_value());
+    EXPECT_EQ(ex.sample_windows->sample_count, expected_window_steps.size());
+    EXPECT_TRUE(ex.sample_windows->validation_valid);
+    EXPECT_TRUE(ex.sample_windows->all_end_pointers_valid);
+    ASSERT_EQ(observed_steps.size(), 1u + expected_window_steps.size());
+    EXPECT_EQ(observed_steps[0], exec_plan.access_count);
+    EXPECT_EQ(observed_starts[0], base_ptr);
+    EXPECT_EQ(observed_ends[0], base_ptr);
+    EXPECT_EQ(observed_starts[1], base_ptr);
+
+    size_t cum_steps = 0;
+    for (size_t i = 0; i < expected_window_steps.size(); ++i) {
+      EXPECT_EQ(observed_steps[1u + i], expected_window_steps[i]);
+      if (i > 0) {
+        EXPECT_EQ(observed_starts[1u + i], observed_ends[i]);
+        EXPECT_NE(observed_starts[1u + i], base_ptr);
+      }
+      cum_steps += expected_window_steps[i];
+      EXPECT_EQ(ex.sample_windows->end_node_indices[i],
+                std::optional<size_t>(
+                    static_cast<size_t>(custom_buf.indices[cum_steps % custom_tplan.node_count])));
+    }
+    EXPECT_EQ(observed_ends.back(), base_ptr);
+  };
+
+  // Remainder distribution across early sample windows: 64 / 6 = 10 rem 4.
+  run_sampling_case(6, {11, 11, 11, 11, 10, 10});
+
+  // Requested samples > access_count clamps to access_count (64 windows of 1 access each).
+  run_sampling_case(100, std::vector<size_t>(64, 1u));
+
+  release_cpu_latency_resources(res);
+}
+
 TEST_F(CpuLatencyExecutorRunnerTest, AutoCalibrationScalesAndFreezesBeforeLoopZero) {
   // Mock Mach timer so 1 pilot call = 0.04167s (1,000,000 ticks * 125 / 3 ns)
   // -> scales up to ~6x, then hits target window cleanly.

@@ -764,7 +764,7 @@ TEST(LlmMemoryConfigTest, ParserRejectsDuplicateOptionsAndMalformedNumericTokens
               Messages::error_prefix() + Messages::error_duplicate_option(test_case.canonical_option));
   }
 
-  // Full decimal-token grammar is owned by ConfigTest; retain each LLM dispatch and the seed's zero boundary.
+  // Full decimal-token grammar is owned by CliParserTest; retain each LLM dispatch and the seed's zero boundary.
   const std::vector<std::string> numeric_options = {
       "--weight-size-mb", "--layers", "--query-heads", "--kv-heads", "--head-dim", "--kv-element-bytes",
       "--context-tokens", "--kv-block-tokens", "--batch-size", "--threads", "--iterations", "--count", "--seed",

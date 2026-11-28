@@ -152,6 +152,34 @@ std::string_view extract_long_option_name(std::string_view token) noexcept;
  */
 bool is_known_cli_value_option(std::string_view token) noexcept;
 
+/**
+ * @enum StrictIntegerParseStatus
+ * @brief Result of parsing one complete base-10 CLI integer token.
+ */
+enum class StrictIntegerParseStatus {
+  Success = 0,
+  Invalid,
+  OutOfRange,
+};
+
+/**
+ * @brief Parse a complete signed base-10 token without whitespace or a leading plus sign.
+ */
+StrictIntegerParseStatus parse_strict_signed_decimal(const std::string& value,
+                                                     long long& out_value);
+
+/**
+ * @brief Parse a complete unsigned base-10 token without whitespace or any sign.
+ */
+StrictIntegerParseStatus parse_strict_unsigned_decimal(const std::string& value,
+                                                       uint64_t& out_value);
+
+/** @brief Stable user-facing reason for a failed signed-token parse. */
+const char* strict_signed_decimal_error_reason(StrictIntegerParseStatus status);
+
+/** @brief Stable user-facing reason for a failed unsigned-token parse. */
+const char* strict_unsigned_decimal_error_reason(StrictIntegerParseStatus status);
+
 /** Result of parsing a strict non-negative base-10 `unsigned long` token. */
 enum class StrictNonNegativeUlongStatus : uint8_t {
   Success = 0,

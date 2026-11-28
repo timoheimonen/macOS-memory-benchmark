@@ -27,11 +27,10 @@
 #include <vector>
 
 #include "benchmark/core_to_core_latency_json.h"
-#include "benchmark/tlb_analysis_json.h"
-#include "core/config/config.h"
 #include "core/config/constants.h"
 #include "output/console/messages/messages_api.h"
 #include "output/json/json_output/json_output_api.h"
+#include "tlb_analysis/tlb_json.h"
 
 namespace {
 
@@ -86,13 +85,21 @@ TlbMeasurementRecord make_paired_tlb_record(TlbMeasurementPass pass,
                               spread_latency_ns};
   const size_t page_size = 16384;
   const size_t requested_pages = locality_bytes / page_size;
+  record.status = "measured";
+  record.reason_code = "measured";
   record.paired.available = true;
   record.paired.spread_measured_first = (round_index % 2) == 0;
   record.paired.spread.seed = task_seed + 1;
   record.paired.spread.latency_ns = spread_latency_ns;
   record.paired.spread.pilot_access_count = 4096;
   record.paired.spread.pilot_duration_ns = 40960.0;
+  record.paired.spread.pilot_end_pointer_verified = true;
   record.paired.spread.access_count = 1000000;
+  record.paired.spread.duration_ns = 1000000.0 * spread_latency_ns;
+  record.paired.spread.main_end_pointer_verified = true;
+  record.paired.spread.chain_protected_read_only = true;
+  record.paired.spread.status = "measured";
+  record.paired.spread.reason_code = "measured";
   record.paired.spread.diagnostics = {
       TlbChainLayout::Spread,
       TlbChainTraversalPolicy::RandomPagesRandomOffsets,
@@ -107,12 +114,19 @@ TlbMeasurementRecord make_paired_tlb_record(TlbMeasurementPass pass,
       64,
       task_seed + 1,
       true,
+      std::string(64, 'a'),
   };
   record.paired.packed.seed = task_seed + 2;
   record.paired.packed.latency_ns = spread_latency_ns - 5.0;
   record.paired.packed.pilot_access_count = 4096;
   record.paired.packed.pilot_duration_ns = 32768.0;
+  record.paired.packed.pilot_end_pointer_verified = true;
   record.paired.packed.access_count = 1250000;
+  record.paired.packed.duration_ns = 1250000.0 * (spread_latency_ns - 5.0);
+  record.paired.packed.main_end_pointer_verified = true;
+  record.paired.packed.chain_protected_read_only = true;
+  record.paired.packed.status = "measured";
+  record.paired.packed.reason_code = "measured";
   record.paired.packed.diagnostics = {
       TlbChainLayout::Packed,
       TlbChainTraversalPolicy::RandomPagesRandomOffsets,
@@ -127,13 +141,14 @@ TlbMeasurementRecord make_paired_tlb_record(TlbMeasurementPass pass,
       64,
       task_seed + 2,
       true,
+      std::string(64, 'b'),
   };
   record.paired.translation_delta_ns = 5.0;
   return record;
 }
 
 struct TlbSchemaFixture {
-  BenchmarkConfig config;
+  TlbAnalysisConfig config;
   std::string cpu_name = "test-cpu";
   std::vector<size_t> localities_bytes = {16 * Constants::BYTES_PER_KB};
   std::vector<TlbSweepPoint> sweep_points = {{0, 1, 1, 16 * Constants::BYTES_PER_KB, 64, 256, "base",
@@ -143,15 +158,17 @@ struct TlbSchemaFixture {
   TlbBoundaryDetection l2_boundary;
   PrivateCacheKneeDetection private_cache_knee;
 
-  TlbAnalysisJsonContext make_context(const std::string& status, bool conclusions_valid) const {
-    return TlbAnalysisJsonContext{
+  TlbAnalysisJsonContext make_context(const std::string& status, bool run_accepted) const {
+    TlbAnalysisJsonContext ctx{
         config,
         cpu_name,
         4,
         6,
+        10,
         16384,
         131072,
         1024 * 1024,
+        4 * 1024 * 1024,
         64,
         2,
         1000,
@@ -160,32 +177,34 @@ struct TlbSchemaFixture {
         1024,
         true,
         status,
+        run_accepted ? "complete" : status,
+        run_accepted,
+        run_accepted,
+        false,
+        "",
         1,
         1,
         1,
         1,
-        conclusions_valid,
-        conclusions_valid,
+        run_accepted,
+        run_accepted,
         sweep_points,
         measurement_records,
         localities_bytes,
         l1_boundary,
         l2_boundary,
         private_cache_knee,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        false,
-        0,
-        0,
-        true,
-        false,
-        3.0,
     };
+    ctx.can_measure_page_walk_penalty = true;
+    ctx.total_execution_time_sec = 3.0;
+    ctx.environment_start.thermal_state = "nominal";
+    ctx.environment_start.low_power_mode_available = true;
+    ctx.environment_start.low_power_mode_enabled = false;
+    ctx.environment_start.physical_memory_bytes = 16ULL * 1024ULL * 1024ULL * 1024ULL;
+    ctx.environment_end = ctx.environment_start;
+    ctx.snapshot_request = "terminal";
+    ctx.snapshot_interval_loops = 1;
+    return ctx;
   }
 };
 
@@ -197,12 +216,14 @@ TEST(JsonSchemaTest, TlbAnalysisExporterIncludesModeAndCoreCounts) {
   const TemporaryJsonFile output_file("tlb_schema");
   TlbSchemaFixture fixture;
   fixture.config.output_file = output_file.path().string();
+  fixture.config.argv = {"./memory_benchmark", "-T", "-D", "high", "-o", output_file.path().string()};
   fixture.config.tlb_sweep_density = TlbSweepDensity::High;
+  fixture.config.user_specified_tlb_density = true;
   fixture.config.tlb_seed = kConfigSeed;
   fixture.config.user_specified_tlb_seed = true;
-  fixture.config.main_thread_qos_requested = true;
-  fixture.config.main_thread_qos_applied = true;
-  fixture.config.main_thread_qos_code = 0;
+  fixture.config.main_thread_qos.requested = true;
+  fixture.config.main_thread_qos.applied = true;
+  fixture.config.main_thread_qos.code = 0;
 
   fixture.measurement_records = {
       make_paired_tlb_record(TlbMeasurementPass::Base, 0, 16 * Constants::BYTES_PER_KB, 0, 0, kFirstTaskSeed, 15.0),
@@ -276,100 +297,117 @@ TEST(JsonSchemaTest, TlbAnalysisExporterIncludesModeAndCoreCounts) {
   context.estimated_peak_memory_bytes = 1050 * Constants::BYTES_PER_MB;
   context.base_work_estimate = estimate_tlb_work(1, 1050 * Constants::BYTES_PER_MB, 1, context.runtime_profile);
   context.pass_summaries = {
-      {TlbMeasurementPass::Base, 1, 2, true, true},
-      {TlbMeasurementPass::Validation, 1, 2, true, true},
-      {TlbMeasurementPass::LargeLocality, 1, 2, true, true},
+      {TlbMeasurementPass::Base, 1, 2, true, true, TlbScheduleExecutionStatus::Complete},
+      {TlbMeasurementPass::Validation, 1, 2, true, true, TlbScheduleExecutionStatus::Complete},
+      {TlbMeasurementPass::LargeLocality, 1, 2, true, true, TlbScheduleExecutionStatus::Complete},
   };
 
   ASSERT_EQ(save_tlb_analysis_to_json(context), EXIT_SUCCESS);
   const nlohmann::json output_json = read_json_file(fixture.config.output_file);
 
-  EXPECT_EQ(output_json[JsonKeys::CONFIGURATION][JsonKeys::MODE], Constants::TLB_ANALYSIS_JSON_MODE_NAME);
-  EXPECT_EQ(output_json[JsonKeys::CONFIGURATION][JsonKeys::PERFORMANCE_CORES], 4);
-  EXPECT_EQ(output_json[JsonKeys::CONFIGURATION][JsonKeys::EFFICIENCY_CORES], 6);
-  EXPECT_EQ(output_json[JsonKeys::CONFIGURATION]["schema_version"], 4);
-  EXPECT_EQ(output_json[JsonKeys::CONFIGURATION]["methodology_version"], "page-native-paired-adaptive-validated-v4");
-  EXPECT_EQ(output_json[JsonKeys::CONFIGURATION]["boundary_signal"], "translation_delta_ns");
-  EXPECT_NE(output_json[JsonKeys::CONFIGURATION]["latency_interpretation"]
-                .get<std::string>()
-                .find("not direct DRAM latency"),
-            std::string::npos);
-  EXPECT_EQ(output_json[JsonKeys::CONFIGURATION]["seed"], "18446744073709551615");
-  EXPECT_EQ(output_json[JsonKeys::CONFIGURATION]["seed_encoding"], "uint64-decimal-string");
-  EXPECT_EQ(output_json[JsonKeys::CONFIGURATION]["seed_source"], "user");
-  EXPECT_TRUE(output_json[JsonKeys::CONFIGURATION]["seed_derivation"].contains("measurement_task"));
-  EXPECT_TRUE(output_json[JsonKeys::CONFIGURATION]["seed_derivation"].contains("chain_layout"));
-  EXPECT_TRUE(output_json[JsonKeys::CONFIGURATION]["main_thread_qos"]["requested"]);
-  EXPECT_TRUE(output_json[JsonKeys::CONFIGURATION]["main_thread_qos"]["applied"]);
-  EXPECT_FALSE(output_json[JsonKeys::CONFIGURATION].contains(JsonKeys::LATENCY_SAMPLE_COUNT));
-  EXPECT_FALSE(output_json[JsonKeys::CONFIGURATION].contains("buffer_locked"));
-  EXPECT_EQ(output_json[JsonKeys::CONFIGURATION]["schedule_policy"], "seeded-cyclic-latin");
-  EXPECT_EQ(output_json[JsonKeys::CONFIGURATION]["latency_chain_mode_requested"], "auto");
-  EXPECT_TRUE(output_json[JsonKeys::CONFIGURATION].contains(JsonKeys::LATENCY_CHAIN_MODE));
-  EXPECT_EQ(output_json[JsonKeys::CONFIGURATION][JsonKeys::LATENCY_CHAIN_MODE], "random-box");
-  EXPECT_NE(output_json[JsonKeys::CONFIGURATION]["chain_mode_comparability"]
-                .get<std::string>()
-                .find("identical effective chain mode"),
-            std::string::npos);
-  EXPECT_TRUE(output_json[JsonKeys::CONFIGURATION].contains(JsonKeys::TLB_DENSITY));
-  EXPECT_EQ(output_json[JsonKeys::CONFIGURATION][JsonKeys::TLB_DENSITY], "high");
-  EXPECT_TRUE(output_json[JsonKeys::CONFIGURATION].contains("fine_sweep_added_points"));
-  EXPECT_EQ(output_json[JsonKeys::CONFIGURATION]["runtime_profile"], "exhaustive");
-  EXPECT_EQ(output_json[JsonKeys::CONFIGURATION]["adaptive_rounds"]["minimum"], 2);
-  EXPECT_EQ(output_json[JsonKeys::CONFIGURATION]["adaptive_rounds"]["maximum"], 4);
-  EXPECT_EQ(output_json[JsonKeys::CONFIGURATION]["memory_budget"]["budget_mb"], 1228);
-  EXPECT_EQ(output_json[JsonKeys::CONFIGURATION]["buffer_lock"]["errno"], 0);
-  EXPECT_EQ(output_json[JsonKeys::CONFIGURATION]["base_work_estimate"]["point_count"], 1);
-  EXPECT_TRUE(output_json[JsonKeys::CONFIGURATION]["base_work_estimate"].contains(
-      "maximum_pilot_accesses_per_measurement"));
-  EXPECT_TRUE(output_json["tlb_analysis"].contains("private_cache_knee"));
-  EXPECT_EQ(output_json["tlb_analysis"]["l1_tlb_detection"]["inferred_entries"], 248);
-  EXPECT_EQ(output_json["tlb_analysis"]["l1_tlb_detection"]["inferred_entries_method"],
+  EXPECT_EQ(output_json["schema_version"], 5);
+  EXPECT_EQ(output_json["mode"], Constants::TLB_ANALYSIS_JSON_MODE_NAME);
+  EXPECT_EQ(output_json["methodology_version"], "tlb-analysis-v5-arm64-paired-seeded-audited");
+  EXPECT_TRUE(output_json.contains("component_identities"));
+  EXPECT_TRUE(output_json.contains("software"));
+  EXPECT_TRUE(output_json.contains("build_manifest"));
+  EXPECT_TRUE(output_json.contains("environment"));
+  EXPECT_EQ(output_json["environment"]["processor_name"], "test-cpu");
+  EXPECT_EQ(output_json["environment"]["performance_core_count"], 4);
+  EXPECT_EQ(output_json["environment"]["efficiency_core_count"], 6);
+  EXPECT_EQ(output_json["environment"]["main_thread_qos"]["requested"], true);
+  EXPECT_EQ(output_json["environment"]["main_thread_qos"]["applied"], true);
+
+  const nlohmann::json& cfg = output_json[JsonKeys::CONFIGURATION];
+  EXPECT_EQ(cfg["boundary_signal"], "translation_delta_ns");
+  EXPECT_EQ(cfg["base_seed_uint64_decimal"], "18446744073709551615");
+  EXPECT_EQ(cfg["seed_encoding"], "uint64-decimal-string");
+  EXPECT_EQ(cfg["seed_source"], "user");
+  EXPECT_TRUE(cfg["seed_derivation"].contains("measurement_task"));
+  EXPECT_TRUE(cfg["seed_derivation"].contains("chain_layout"));
+  EXPECT_FALSE(cfg["non_cacheable"]);
+  EXPECT_EQ(cfg["resolved_sources"]["tlb_density"], "explicit");
+  EXPECT_EQ(cfg["schedule_policy"], "seeded-cyclic-latin");
+  EXPECT_EQ(cfg["latency_chain_mode_requested"], "auto");
+  EXPECT_EQ(cfg[JsonKeys::LATENCY_CHAIN_MODE], "random-box");
+  EXPECT_EQ(cfg[JsonKeys::TLB_DENSITY], "high");
+  EXPECT_TRUE(cfg.contains("fine_sweep_added_points"));
+  EXPECT_EQ(cfg["runtime_profile"], "exhaustive");
+  EXPECT_EQ(cfg["adaptive_rounds"]["minimum"], 2);
+  EXPECT_EQ(cfg["adaptive_rounds"]["maximum"], 4);
+  EXPECT_EQ(cfg["base_work_estimate"]["point_count"], 1);
+  EXPECT_TRUE(cfg["base_work_estimate"].contains("maximum_pilot_accesses_per_measurement"));
+
+  EXPECT_EQ(output_json["memory_budget"]["admitted_budget_bytes"],
+            std::to_string(1228ULL * Constants::BYTES_PER_MB));
+  EXPECT_EQ(output_json["memory_budget"]["allowed_memory_bytes"], "3435973836");
+  EXPECT_EQ(output_json["buffer_lock"]["errno"], 0);
+  EXPECT_TRUE(output_json["resolved_plan"]["valid"]);
+  EXPECT_EQ(output_json["resolved_plan"]["selected_buffer_mb"], 1024);
+
+  EXPECT_EQ(output_json["status"], "complete");
+  EXPECT_EQ(output_json["reason_code"], "complete");
+  EXPECT_TRUE(output_json["results_complete"]);
+  EXPECT_TRUE(output_json["run_accepted"]);
+  EXPECT_TRUE(output_json["conclusions_valid"]);
+  EXPECT_FALSE(output_json["interruption_requested"]);
+  EXPECT_TRUE(output_json["diagnostic"].is_null());
+
+  EXPECT_TRUE(output_json.contains("private_cache_knee"));
+  EXPECT_EQ(output_json["l1_tlb_detection"]["inferred_entries"], 248);
+  EXPECT_EQ(output_json["l1_tlb_detection"]["inferred_entries_method"],
             "validated-bracket-range-midpoint-estimate");
-  EXPECT_TRUE(output_json["tlb_analysis"]["l1_tlb_detection"]["discovery"]["passed"]);
-  EXPECT_TRUE(output_json["tlb_analysis"]["l1_tlb_detection"]["validation"]["passed"]);
-  EXPECT_TRUE(output_json["tlb_analysis"]["l1_tlb_detection"]["candidates"][0]["accepted"]);
-  EXPECT_FALSE(output_json["tlb_analysis"]["l2_tlb_detection"]["detected"]);
-  EXPECT_EQ(output_json["tlb_analysis"]["l2_tlb_detection"]["candidates"].size(), 1u);
-  EXPECT_EQ(output_json["tlb_analysis"]["l2_tlb_detection"]["candidates"][0]["discovery"]["rejection_reason"],
+  EXPECT_TRUE(output_json["l1_tlb_detection"]["discovery"]["passed"]);
+  EXPECT_TRUE(output_json["l1_tlb_detection"]["validation"]["passed"]);
+  EXPECT_TRUE(output_json["l1_tlb_detection"]["candidates"][0]["accepted"]);
+  EXPECT_FALSE(output_json["l2_tlb_detection"]["detected"]);
+  EXPECT_EQ(output_json["l2_tlb_detection"]["candidates"].size(), 1u);
+  EXPECT_EQ(output_json["l2_tlb_detection"]["candidates"][0]["discovery"]["rejection_reason"],
             "persistence-not-confirmed");
-  EXPECT_TRUE(output_json["tlb_analysis"]["l1_tlb_detection"]["overlaps_private_cache_knee"]);
-  const nlohmann::json& tlb = output_json["tlb_analysis"];
-  EXPECT_EQ(tlb["status"], "complete");
-  EXPECT_EQ(tlb["planned_points"], 1);
-  EXPECT_EQ(tlb["measured_points"], 1);
-  EXPECT_EQ(tlb["validation_planned_points"], 1);
-  EXPECT_EQ(tlb["validation_measured_points"], 1);
-  EXPECT_TRUE(tlb["validation_required"]);
-  EXPECT_EQ(tlb["validation_status"], "complete");
-  EXPECT_TRUE(tlb["validation_complete"]);
-  EXPECT_EQ(tlb["minimum_planned_base_validation_pairs"], 4);
-  EXPECT_EQ(tlb["maximum_planned_base_validation_pairs"], 8);
-  EXPECT_EQ(tlb["planned_base_validation_pairs"], 8);
-  EXPECT_EQ(tlb["planned_base_validation_raw_measurements"], 16);
-  EXPECT_EQ(tlb["completed_base_validation_measurement_records"], 4);
-  EXPECT_EQ(tlb["completed_base_validation_pairs"], 4);
-  EXPECT_EQ(tlb["completed_base_validation_raw_measurements"], 8);
-  EXPECT_EQ(tlb["completed_large_locality_measurement_records"], 3);
-  EXPECT_EQ(tlb["completed_large_locality_pairs"], 3);
-  EXPECT_EQ(tlb["completed_large_locality_raw_measurements"], 6);
-  EXPECT_EQ(tlb["total_completed_measurement_records"], 7);
-  EXPECT_EQ(tlb["total_completed_measurement_pairs"], 7);
-  EXPECT_EQ(tlb["total_completed_raw_measurements"], 14);
-  EXPECT_EQ(tlb["measurement_counter_scope"]["total"], "all serialized measurement passes");
-  EXPECT_TRUE(tlb["conclusions_valid"]);
-  EXPECT_EQ(tlb["measurement_records"].size(), 7u);
-  EXPECT_EQ(tlb["measurement_records"][0]["pass"], "base");
-  EXPECT_EQ(tlb["measurement_records"][0]["seed"], "18446744073709551613");
-  EXPECT_EQ(tlb["measurement_records"][0]["paired_control"]["spread"]["seed"], "18446744073709551614");
-  EXPECT_EQ(tlb["measurement_records"][0]["paired_control"]["packed"]["seed"], "18446744073709551615");
-  EXPECT_EQ(tlb["measurement_records"][2]["pass"], "validation");
-  EXPECT_TRUE(tlb["measurement_records"][0]["paired_control"]["available"]);
-  EXPECT_DOUBLE_EQ(tlb["measurement_records"][0]["paired_control"]["translation_delta_ns"], 5.0);
-  EXPECT_EQ(tlb["measurement_records"][0]["paired_control"]["spread"]["access_count"], 1000000);
-  ASSERT_EQ(tlb["pass_summaries"].size(), 3u);
-  EXPECT_TRUE(tlb["pass_summaries"][0]["converged"]);
-  const nlohmann::json& sweep0 = tlb["sweep"][0];
+  EXPECT_TRUE(output_json["l1_tlb_detection"]["overlaps_private_cache_knee"]);
+
+  const nlohmann::json& counters = output_json["counters"];
+  EXPECT_EQ(counters["planned_points"], 1);
+  EXPECT_EQ(counters["measured_points"], 1);
+  EXPECT_EQ(counters["validation_planned_points"], 1);
+  EXPECT_EQ(counters["validation_measured_points"], 1);
+  EXPECT_TRUE(counters["validation_required"]);
+  EXPECT_EQ(counters["validation_status"], "complete");
+  EXPECT_TRUE(counters["validation_complete"]);
+  EXPECT_EQ(counters["minimum_planned_base_validation_pairs"], 4);
+  EXPECT_EQ(counters["maximum_planned_base_validation_pairs"], 8);
+  EXPECT_EQ(counters["planned_base_validation_pairs"], 8);
+  EXPECT_EQ(counters["planned_base_validation_raw_measurements"], 16);
+  EXPECT_EQ(counters["completed_base_validation_measurement_records"], 4);
+  EXPECT_EQ(counters["completed_base_validation_pairs"], 4);
+  EXPECT_EQ(counters["completed_base_validation_raw_measurements"], 8);
+  EXPECT_EQ(counters["completed_large_locality_measurement_records"], 3);
+  EXPECT_EQ(counters["completed_large_locality_pairs"], 3);
+  EXPECT_EQ(counters["completed_large_locality_raw_measurements"], 6);
+  EXPECT_EQ(counters["total_completed_measurement_records"], 7);
+  EXPECT_EQ(counters["total_completed_measurement_pairs"], 7);
+  EXPECT_EQ(counters["total_completed_raw_measurements"], 14);
+  EXPECT_EQ(counters["measurement_counter_scope"]["total"], "all serialized measurement passes");
+
+  EXPECT_EQ(output_json["measurement_records"].size(), 7u);
+  EXPECT_EQ(output_json["measurement_records"][0]["pass"], "base");
+  EXPECT_EQ(output_json["measurement_records"][0]["status"], "measured");
+  EXPECT_EQ(output_json["measurement_records"][0]["seed"], "18446744073709551613");
+  EXPECT_EQ(output_json["measurement_records"][0]["paired_control"]["spread"]["seed"], "18446744073709551614");
+  EXPECT_EQ(output_json["measurement_records"][0]["paired_control"]["packed"]["seed"], "18446744073709551615");
+  EXPECT_TRUE(output_json["measurement_records"][0]["paired_control"]["spread"]["pilot_end_pointer_verified"]);
+  EXPECT_TRUE(output_json["measurement_records"][0]["paired_control"]["spread"]["end_pointer_verified"]);
+  EXPECT_TRUE(output_json["measurement_records"][0]["paired_control"]["spread"]["chain_protected_read_only"]);
+  EXPECT_EQ(output_json["measurement_records"][0]["paired_control"]["spread"]["chain_permutation_sha256"],
+            std::string(64, 'a'));
+  EXPECT_EQ(output_json["measurement_records"][2]["pass"], "validation");
+  EXPECT_TRUE(output_json["measurement_records"][0]["paired_control"]["available"]);
+  EXPECT_DOUBLE_EQ(output_json["measurement_records"][0]["paired_control"]["translation_delta_ns"], 5.0);
+  EXPECT_EQ(output_json["measurement_records"][0]["paired_control"]["spread"]["access_count"], 1000000);
+  ASSERT_EQ(output_json["pass_summaries"].size(), 3u);
+  EXPECT_TRUE(output_json["pass_summaries"][0]["converged"]);
+
+  const nlohmann::json& sweep0 = output_json["sweep"][0];
   EXPECT_EQ(sweep0["requested_pages"], 1);
   EXPECT_EQ(sweep0["actual_pages"], 1);
   EXPECT_EQ(sweep0["pointer_nodes"], 1);
@@ -384,8 +422,9 @@ TEST(JsonSchemaTest, TlbAnalysisExporterIncludesModeAndCoreCounts) {
   EXPECT_TRUE(sweep0.contains("validation_translation_deltas_ns"));
   EXPECT_EQ(sweep0["spread_chain"]["pointer_nodes"], 1);
   EXPECT_EQ(sweep0["spread_chain"]["pointers_per_page_max"], 1);
-  ASSERT_TRUE(tlb.contains("large_locality_paired_comparison"));
-  const nlohmann::json& paired_large = tlb["large_locality_paired_comparison"];
+
+  ASSERT_TRUE(output_json.contains("large_locality_paired_comparison"));
+  const nlohmann::json& paired_large = output_json["large_locality_paired_comparison"];
   EXPECT_TRUE(paired_large["available"]);
   EXPECT_DOUBLE_EQ(paired_large["spread_p50_ns"], 100.0);
   EXPECT_DOUBLE_EQ(paired_large["packed_p50_ns"], 94.0);
@@ -399,6 +438,10 @@ TEST(JsonSchemaTest, TlbAnalysisExporterIncludesModeAndCoreCounts) {
   EXPECT_EQ(paired_large["pointer_nodes"], 32768);
   EXPECT_EQ(paired_large["measurements"].size(), 3u);
   EXPECT_NE(paired_large["interpretation"].get<std::string>().find("not DRAM latency"), std::string::npos);
+  EXPECT_NE(output_json["interpretation"]["latency_interpretation"].get<std::string>().find("not direct DRAM latency"),
+            std::string::npos);
+  EXPECT_EQ(output_json["checkpoint_lifecycle"]["current_request"], "terminal");
+  EXPECT_TRUE(output_json["quality_warnings"].is_array());
 }
 
 TEST(JsonSchemaTest, TlbAnalysisBuilderCoversStatusesAndExporterHandlesUnavailableComparison) {
@@ -417,40 +460,49 @@ TEST(JsonSchemaTest, TlbAnalysisBuilderCoversStatusesAndExporterHandlesUnavailab
   context.validation_measured_points = 0;
 
   struct StatusCase {
-    const char* status;
-    bool conclusions_valid;
+    const char* input_status;
+    const char* expected_status;
+    bool run_accepted;
   };
-  for (const StatusCase& status_case : {StatusCase{"complete", true}, StatusCase{"partial", false},
-                                        StatusCase{"interrupted", false}, StatusCase{"error", false}}) {
-    SCOPED_TRACE(status_case.status);
-    context.analysis_status = status_case.status;
-    context.conclusions_valid = status_case.conclusions_valid;
+  for (const StatusCase& status_case :
+       {StatusCase{"complete", "complete", true}, StatusCase{"partial", "partial", false},
+        StatusCase{"interrupted", "interrupted", false}, StatusCase{"error", "failed", false},
+        StatusCase{"failed", "failed", false}}) {
+    SCOPED_TRACE(status_case.input_status);
+    context.analysis_status = status_case.input_status;
+    context.reason_code = status_case.expected_status;
+    context.results_complete = status_case.run_accepted;
+    context.run_accepted = status_case.run_accepted;
+    context.conclusions_valid = status_case.run_accepted;
     const nlohmann::ordered_json payload = build_tlb_analysis_json(context);
-    const nlohmann::ordered_json& analysis = payload["tlb_analysis"];
 
-    EXPECT_EQ(analysis["status"], status_case.status);
-    EXPECT_EQ(analysis["conclusions_valid"], status_case.conclusions_valid);
-    EXPECT_FALSE(analysis.contains("status_reason"));
-    if (!status_case.conclusions_valid) {
-      EXPECT_FALSE(analysis["l1_tlb_detection"]["detected"]);
-      EXPECT_FALSE(analysis["l2_tlb_detection"]["detected"]);
-      EXPECT_FALSE(analysis["private_cache_knee"]["detected"]);
+    EXPECT_EQ(payload["status"], status_case.expected_status);
+    EXPECT_EQ(payload["run_accepted"], status_case.run_accepted);
+    EXPECT_EQ(payload["conclusions_valid"], status_case.run_accepted);
+    if (!status_case.run_accepted) {
+      EXPECT_FALSE(payload["l1_tlb_detection"]["detected"]);
+      EXPECT_FALSE(payload["l2_tlb_detection"]["detected"]);
+      EXPECT_FALSE(payload["private_cache_knee"]["detected"]);
     }
   }
 
   context.analysis_status = "interrupted";
+  context.reason_code = "interrupted";
+  context.results_complete = false;
+  context.run_accepted = false;
   context.conclusions_valid = false;
   ASSERT_EQ(save_tlb_analysis_to_json(context), EXIT_SUCCESS);
   const nlohmann::json output_json = read_json_file(fixture.config.output_file);
-  const nlohmann::json paired_large = output_json["tlb_analysis"]["large_locality_paired_comparison"];
+  const nlohmann::json paired_large = output_json["large_locality_paired_comparison"];
 
-  EXPECT_EQ(output_json["tlb_analysis"]["status"], "interrupted");
-  EXPECT_FALSE(output_json["tlb_analysis"]["conclusions_valid"]);
-  EXPECT_TRUE(output_json["tlb_analysis"]["validation_required"]);
-  EXPECT_EQ(output_json["tlb_analysis"]["validation_status"], "not-run");
-  EXPECT_FALSE(output_json["tlb_analysis"]["validation_complete"]);
-  EXPECT_FALSE(output_json["tlb_analysis"]["l1_tlb_detection"]["detected"]);
-  EXPECT_NE(output_json["tlb_analysis"]["l1_tlb_detection"]["reason"].get<std::string>().find("suppressed"),
+  EXPECT_EQ(output_json["status"], "interrupted");
+  EXPECT_FALSE(output_json["run_accepted"]);
+  EXPECT_FALSE(output_json["conclusions_valid"]);
+  EXPECT_TRUE(output_json["counters"]["validation_required"]);
+  EXPECT_EQ(output_json["counters"]["validation_status"], "not-run");
+  EXPECT_FALSE(output_json["counters"]["validation_complete"]);
+  EXPECT_FALSE(output_json["l1_tlb_detection"]["detected"]);
+  EXPECT_NE(output_json["l1_tlb_detection"]["reason"].get<std::string>().find("suppressed"),
             std::string::npos);
   EXPECT_FALSE(paired_large["available"]);
   EXPECT_FALSE(paired_large.contains("translation_delta_p50_ns"));
@@ -458,6 +510,9 @@ TEST(JsonSchemaTest, TlbAnalysisBuilderCoversStatusesAndExporterHandlesUnavailab
 
   fixture.config.output_file = fallback_output.path().string();
   context.analysis_status = "complete";
+  context.reason_code = "complete";
+  context.results_complete = true;
+  context.run_accepted = true;
   context.conclusions_valid = true;
   context.validation_planned_points = 0;
   context.validation_measured_points = 0;
@@ -466,10 +521,10 @@ TEST(JsonSchemaTest, TlbAnalysisBuilderCoversStatusesAndExporterHandlesUnavailab
   context.can_measure_page_walk_penalty = false;
   ASSERT_EQ(save_tlb_analysis_to_json(context), EXIT_SUCCESS);
   const nlohmann::json fallback_json = read_json_file(fixture.config.output_file);
-  const nlohmann::json fallback_large = fallback_json["tlb_analysis"]["large_locality_paired_comparison"];
-  EXPECT_FALSE(fallback_json["tlb_analysis"]["validation_required"]);
-  EXPECT_EQ(fallback_json["tlb_analysis"]["validation_status"], "not-required");
-  EXPECT_TRUE(fallback_json["tlb_analysis"]["validation_complete"]);
+  const nlohmann::json fallback_large = fallback_json["large_locality_paired_comparison"];
+  EXPECT_FALSE(fallback_json["counters"]["validation_required"]);
+  EXPECT_EQ(fallback_json["counters"]["validation_status"], "not-required");
+  EXPECT_TRUE(fallback_json["counters"]["validation_complete"]);
   EXPECT_FALSE(fallback_large["available"]);
   EXPECT_NE(fallback_large["reason"].get<std::string>().find("512 MiB"), std::string::npos);
 }

@@ -25,6 +25,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -76,6 +77,7 @@ struct TlbChainDiagnostics {
   size_t effective_node_spacing_bytes = 0;
   uint64_t seed = 0;
   bool integrity_verified = false;
+  std::string chain_permutation_sha256;
 };
 
 struct TlbChainBuildResult {
