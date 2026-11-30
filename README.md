@@ -18,14 +18,15 @@ expose calibration, workload, completion, and repeatability metadata so results 
 
 - **Apple Silicon native:** C++17 and ARM64 assembly measurement paths for macOS.
 - **Bandwidth and latency:** main-memory and cache read/write/copy throughput plus dependent pointer-chase latency.
-- **Access-pattern analysis:** sequential, reverse, strided, and random workloads with `mprotect(PROT_READ)` sources, O(1) GF(2) read checksums, cold touched/untouched-sentinel write/copy post-validation, and exact effective-payload accounting.
-- **Dedicated TLB analysis:** schema-5 paired spread/packed chains via SplitMix64, `mprotect(PROT_READ)` and end-pointer/SHA-256 verification, adaptive rounds, Mach `cpu_raw` timing, bootstrap confidence intervals, and independent boundary validation.
-- **Core-to-core analysis:** schema-3 audited calibrated acquire/release token-exchange measurements with Mach `cpu_raw` timing, bounded checkpoints, and scheduler-hint diagnostics.
-- **Metal GPU bandwidth:** standalone schema-2 audited read/write/copy compute kernels (`gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited`) with GPU timestamps, dual-mod32 validation, `build_manifest` provenance, bounded loop checkpoints (`K=max(1,ceil(count/8))`), and independent O(1) verification.
+- **Access-pattern analysis:** sequential, reverse, strided, and random workloads with read checksums, write/copy post-validation, and exact effective-payload accounting.
+- **Dedicated TLB analysis:** paired spread/packed pointer chains with adaptive rounds, bootstrap confidence intervals, and independent boundary validation.
+- **Core-to-core analysis:** calibrated two-thread acquire/release token-exchange measurements with scheduler-hint diagnostics.
+- **Metal GPU bandwidth:** standalone runtime-compiled Metal read/write/copy compute kernels timed with GPU timestamps and verified with independent checksums.
 - **Synthetic LLM memory profile:** CPU and capability-gated Metal measurements of fixed-context decode and full-prompt
   prefill with contiguous or deterministic paged KV.
-- **Reproducible experiments:** explicit seeds, repeated loops, built-in Cartesian parameter sweeps, recoverable JSON
-  file checkpoints, and final machine-readable stdout for every result-producing direct mode and supported sweep.
+- **Reproducible and auditable experiments:** explicit seeds, repeated balanced loops, built-in Cartesian parameter sweeps,
+  build/timing provenance, atomic JSON file checkpoints, and final machine-readable stdout for every result-producing
+  direct mode and supported sweep.
 
 See [Measurement Capabilities](documents/CAPABILITIES.md) for the full measurement scope and interpretation guidance.
 
@@ -179,14 +180,14 @@ checkpoints are required; see the [Machine-Readable CLI API](documents/API.md) s
 
 | Mode | Purpose |
 |---|---|
-| `--cpu-bandwidth` | Standalone audited CPU read/write/copy bandwidth benchmark (`-B`) for main memory and L1/L2 (or `--cache-size`) with GF(2) read checksums and full-buffer write/copy validation. |
-| `--cpu-latency` | Standalone audited CPU pointer-chasing latency benchmark (`-L`) for L1/L2 (or `--cache-size`) and main memory with canonical hashed chains, optional `--compare-locality`, and sample windows. |
-| `--patterns` | Standalone audited CPU access-pattern benchmark (`-P`, schema 1, default `--count 3`) for sequential-forward, sequential-reverse, 64 B, 4096 B, 16384 B and 2 MiB virtual strides, and random access with `PROT_READ` GF(2) sources, read checksums, and write/copy post-validation. |
-| `--analyze-tlb` | Standalone audited paired spread/packed TLB analysis (`-T`, schema 5) with 9-option whitelist, SplitMix64 chains, `mprotect(PROT_READ)` verification, adaptive rounds, bootstrap confidence intervals, and independent boundary validation. |
-| `--analyze-core2core` | Standalone audited two-thread acquire/release token-protocol handoff analysis (`-C`, schema 3) with exact 7-option whitelist (`--count`, `--latency-samples` with `0` disabling sample windows), Mach `cpu_raw` timing, bounded loop checkpoints (`K=max(1,ceil(count/8))`), and best-effort macOS scheduler hints. |
-| `--gpu-bandwidth` | Standalone audited Metal GPU read/write/copy effective compute-payload bandwidth (`-G`, schema 2, `gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited`) with bounded `K=max(1,ceil(count/8))` checkpoints and `run_accepted`. |
-| `--llm-memory` | Standalone synthetic LLM memory profile: CPU or Metal decode/prefill with contiguous or paged KV. |
-| `--sweep <key=a,b>` | Cartesian parameter sweep for supported CPU, pattern, TLB, core-to-core, and LLM-memory modes; requires `--output`. GPU schema 2 does not support sweeps. |
+| `-B`, `--cpu-bandwidth` | Audited CPU read/write/copy bandwidth for main memory and L1/L2 (or `--cache-size`) with read checksums and full-buffer write/copy validation. |
+| `-L`, `--cpu-latency` | Audited CPU pointer-chasing latency for L1/L2 (or `--cache-size`) and main memory with canonical hashed chains, optional `--compare-locality`, and sample windows. |
+| `-P`, `--patterns` | Audited CPU access-pattern bandwidth across sequential-forward, sequential-reverse, strided (64 B, 4096 B, 16384 B, 2 MiB virtual), and random workloads. |
+| `-T`, `--analyze-tlb` | Audited paired spread/packed TLB analysis with adaptive rounds, bootstrap confidence intervals, and independent boundary validation. |
+| `-C`, `--analyze-core2core` | Audited two-thread acquire/release token-handoff latency analysis with best-effort macOS scheduler hints. |
+| `-G`, `--gpu-bandwidth` | Audited Metal GPU read/write/copy effective compute-payload bandwidth with GPU timestamps and checksum validation. |
+| `-M`, `--llm-memory` | Synthetic LLM memory profile for CPU or Metal decode/prefill with contiguous or paged KV. |
+| `-S`, `--sweep <key=a,b>` | Cartesian parameter sweep for supported CPU, pattern, TLB, core-to-core, and LLM-memory modes; requires `--output` (`--gpu-bandwidth` does not support sweeps). |
 
 Primary modes are intentionally separate and accept different option sets. All seven primary modes share one
 descriptor-driven CLI parser: long value-taking options accept both space-separated (`--buffer-size 512`, `--output -`)
@@ -305,75 +306,52 @@ More workflows, including custom cache targets, latency-chain controls, density 
 
 Treat benchmark values as measurements of the configured workload under the observed system conditions, not as immutable hardware specifications.
 
-- Use identical commands, seeds, software versions, and system conditions when comparing runs.
-- Prefer repeated loops. When `--count > 1`, the median (P50) is the headline; output also reports tail percentiles and variability metrics where applicable.
-- Keep background load, power state, and thermal conditions consistent. Scheduling and other macOS activity can materially affect latency tails and variance.
-- Use sufficiently large buffers for main-memory-focused CPU experiments. Small working sets can be cache-dominated,
-  while buffer size alone does not prove physical DRAM service.
-- `--non-cacheable` applies best-effort cache-discouraging `madvise` hints; it does not create truly uncached memory.
-- Pattern GB/s is exact **effective kernel payload bandwidth**, not observed physical cache-bus or DRAM traffic. `strided_2mb` describes a 2 MiB virtual-address stride and does not prove superpage backing.
-- GPU GB/s is exact **effective compute-payload bandwidth** divided by Metal GPU time. Private storage is unified memory rather than separate VRAM, copy counts aggregate read plus write payload, and physical DRAM residency remains unverified.
-- CPU and GPU GB/s values are not directly comparable: the kernels, timing boundaries, parallelism, resource modes, and validation work differ.
-- LLM GB/s is exact **logical effective model payload** divided by backend-authoritative scenario time: synchronized
-  worker time for CPU or `GPUStartTime`/`GPUEndTime` for Metal. Decode uses a fixed context that
-  includes the current token; CPU and Metal prefill rewrite a complete prompt then scan tiled causal
-  prefixes. The logical prefill schedule writes tokens in ascending order, K then V for each token, before tiled reads.
-  CPU owners and Metal lanes read only their written byte ranges, with complete K ranges before V ranges per tile.
-  CPU profiles use full-size ordinary cacheable mappings; Metal uses exact-tail private/tracked segments on unified
-  memory. None of those properties proves physical DRAM service. In paged mode, uint32 block-table loads occur inside
-  the timed CPU assembly or Metal kernel path, but their bytes are reported as layout metadata and excluded from the
-  effective-model-payload GB/s numerator. Weights-only and KV-only are component baselines, while mixed is one timed
-  workload and must not be split into independent weight- and KV-bandwidth claims.
-- An LLM synthetic memory work unit is one decode step or one full-prompt prefill operation, not an inference token.
-  Prefill does not predict TTFT. The profile excludes Transformer compute, framework dispatch,
-  compute-memory overlap, ANE paths, GPU execution outside the defined Metal kernels, runtime page allocation,
-  prefix sharing, sliding-window KV, growing context, and model loading.
-- The LLM traffic classification version `llm-exact-weight-vs-kv-read-payload-v1` compares exact weight and KV-read
-  bytes only. `near_crossover` means exact equality and is not a measured hardware-bottleneck claim.
-- The repository includes two
-  [Apple M5 CPU-decode working-set samples recorded with 0.63.0](results/0.63.0/AppleM5_LLM_working_set_scaling.md)
-  with links to their complete JSON records. They illustrate scaling across 384 MiB and 1,536 MiB data mappings.
-- TLB-locality controls pointer-chain construction, not hardware TLB residency. CPU latency `--compare-locality` comparisons combine cache, locality, and translation effects; use `--analyze-tlb` for controlled translation-boundary conclusions.
-- Core-to-core results are scheduler-influenced acquire/release token-protocol measurements. They do not directly observe
-  physical cache-line migration or isolate coherence-fabric latency, and macOS user space cannot guarantee physical core
-  pinning.
+- **Controlled comparisons:** Match commands, seeds, software versions, background load, power state, and thermal
+  conditions when comparing runs. Prefer repeated loops (`--count > 1`): the median (P50) is the headline, alongside
+  tail percentiles and variability metrics where applicable.
+- **Cache vs. DRAM:** Use sufficiently large buffers for main-memory-focused CPU experiments. Small working sets can be
+  cache-dominated, while buffer size alone does not prove physical DRAM service. `--non-cacheable` applies best-effort
+  cache-discouraging `madvise` hints and does not create truly uncached memory.
+- **Access patterns:** Pattern GB/s is exact **effective kernel payload bandwidth**, not observed physical cache-bus or
+  DRAM traffic. `strided_2mb` is a 2 MiB virtual-address stride and does not prove superpage backing.
+- **GPU vs. CPU:** GPU GB/s is exact **effective compute-payload bandwidth** divided by Metal GPU time (private storage
+  is unified memory rather than separate VRAM, copy counts read plus write payload, and DRAM residency is unverified).
+  CPU and GPU GB/s values are not directly comparable because kernels, timing boundaries, parallelism, resource modes,
+  and validation work differ.
+- **LLM memory profile:** LLM GB/s is exact **logical effective model payload** divided by synchronized CPU worker time
+  or Metal GPU time, and does not prove physical DRAM service. In paged mode, block-table loads run inside the timed
+  path but are excluded from the GB/s numerator; `weights_only` and `kv_only` are component baselines, while `mixed` is
+  one timed workload and must not be split into independent weight- and KV-bandwidth claims.
+- **LLM scope limits:** One work unit is a single decode step or full-prompt prefill operation, not an inference token,
+  and prefill does not predict TTFT. The profile excludes Transformer compute, framework dispatch, compute-memory
+  overlap, ANE paths, runtime page allocation, prefix sharing, sliding-window KV, growing context, and model loading;
+  traffic classification (`near_crossover`, etc.) compares exact payload bytes only. See the
+  [LLM Memory Profile Whitepaper](documents/LLM_MEMORY_PROFILE_WHITEPAPER.md) for schedule and classification rules.
+- **TLB and locality:** TLB-locality controls pointer-chain construction, not hardware TLB residency. CPU latency
+  `--compare-locality` combines cache, locality, and translation effects; use `--analyze-tlb` for controlled
+  translation-boundary conclusions.
+- **Core-to-core:** Results are scheduler-influenced acquire/release token-protocol measurements. They do not directly
+  observe physical cache-line migration or isolate coherence-fabric latency, and macOS user space cannot guarantee
+  physical core pinning.
 
-JSON output records completion and nullable measurement state instead of using zero for unavailable results. Standalone
-CPU bandwidth (`-B`/`--cpu-bandwidth`), CPU latency (`-L`/`--cpu-latency`), and patterns (`-P`/`--patterns`) all use schema version `1` with
-`mode: "cpu_bandwidth"` (`methodology_version: "cpu-bandwidth-v1-arm64-calibrated-seeded-balanced"`),
-`mode: "cpu_latency"` (`methodology_version: "cpu-latency-v1-arm64-calibrated-seeded-balanced"`), and
-`mode: "patterns"` (`methodology_version: "patterns-v1-arm64-phase-calibrated-seeded-balanced"`), preserving raw
-`configuration.output_file`, `build_manifest`, `cpu_raw` Mach tick evidence, `results_complete`, and `run_accepted`
-(sweeps embed nested schema-1 artifacts in a schema-1 sweep envelope with `base_mode` `"cpu_bandwidth"`, `"cpu_latency"`, or `"patterns"`).
-Standalone TLB analysis (`-T`/`--analyze-tlb`) uses top-level schema version `5` (`mode: "analyze_tlb"`,
-`methodology_version: "tlb-analysis-v5-arm64-paired-seeded-audited"`), preserving `build_manifest`,
-`pilot_cpu_raw`/`cpu_raw` Mach tick evidence, `chain_permutation_sha256`, `checkpoint_lifecycle`, `results_complete`,
-`run_accepted`, and `conclusions_valid` (and `--analyze-tlb --sweep` embeds nested schema-5 artifacts in a schema-1
-sweep envelope with `base_mode: "analyze_tlb"`). Standalone core-to-core analysis (`-C`/`--analyze-core2core`) uses
-top-level schema version `3` (`mode: "analyze_core2core"`,
-`methodology_version: "core2core-v4-arm64-calibrated-balanced-128b-audited"`), preserving raw
-`configuration.output_file`, `build_manifest`, `calibration_cpu_raw`/`headline_cpu_raw`/`sample_window_delta_ticks[]`
-Mach tick evidence, `checkpoint_lifecycle`, `results_complete`, and `run_accepted` (and `--analyze-core2core --sweep`
-embeds nested schema-3 artifacts in a schema-1 sweep envelope with `base_mode: "analyze_core2core"`).
-Standalone GPU bandwidth (`-G`/`--gpu-bandwidth`) uses top-level schema version `2` (`mode: "gpu_bandwidth"`,
-`methodology_version: "gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited"`), preserving raw
-`configuration.output_file`, `component_identities`, `software`, `build_manifest`, Metal GPU timestamps, dual-mod32
-validation, `checkpoint_lifecycle`, `results_complete`, and `run_accepted`. Standalone LLM-memory (`-M`/`--llm-memory`)
-likewise uses top-level schema version `2` (`mode: "llm_memory"`). The bundled `script-examples/` accept compatible producer releases by checking `schema_version == 1`,
-mode/methodology identity, `status == "complete"`, `results_complete == true`, `run_accepted == true`, and consumed field
-shapes; they retain `software.version` as provenance only and do not translate legacy standard JSON layouts.
-Consumers making conclusions should reject incomplete or interrupted runs according to the mode-specific status fields.
-Every result-producing direct command or supported sweep using `--output -` reserves stdout for one final JSON document and
-routes its post-parse human transcript to stderr; file output is atomic. Direct CPU bandwidth, CPU latency, patterns, core-to-core, GPU, and LLM files
-receive a progress snapshot every `K=max(1,ceil(count/8))` completed loops plus a terminal snapshot: at most eight
-progress writes, with up to `3K` (or `K * active_patterns.size() * 3` for `-P`) completed attempts potentially missing after abrupt termination.
-Direct TLB (`-T`) files receive atomic pass-boundary checkpoints after `base` (plus non-empty `refinement` and `validation`
-passes) and one terminal snapshot (`checkpoint_lifecycle`, `snapshot_interval_loops: 1`). Sweep files (including
-CPU bandwidth, CPU latency, patterns, TLB, core-to-core, and LLM sweeps) checkpoint the schema-1 envelope after each attempted run without intra-run
-snapshots. Stdout emits one final document. A correct complete one-loop run can have `run_accepted: true` while
-target, pattern, or operation position balance is incomplete and quality is insufficient for a comparison. Inspect sample count,
-observed CV, duration and environment separately. Exact process acceptance rules are in the
-[Machine-Readable CLI API](documents/API.md), with schema and checkpoint details in the
+### JSON Output and Acceptance
+
+- **Explicit state, no zero-fill:** JSON output records completion and acceptance fields (`status`, `results_complete`,
+  `run_accepted`, and `conclusions_valid` where applicable) and uses `null` instead of `0` for unavailable metrics.
+  Reject incomplete, partial, or interrupted runs before drawing conclusions.
+- **Acceptance is not statistical sufficiency:** A complete one-loop run can have `run_accepted: true` while position
+  balance is incomplete or variance is too high for a reliable comparison. Always inspect sample count, observed CV,
+  duration quality, and environment metadata separately.
+- **Transport and atomic checkpoints:** Passing `--output -` reserves stdout for one final JSON document and routes the
+  human transcript to stderr. File targets are updated atomically with intermediate checkpoints (bounded loop snapshots
+  for direct modes, pass-boundary checkpoints for `--analyze-tlb`, and per-run checkpoints for schema-1 sweep envelopes).
+- **Schemas, provenance, and scripts:** Each mode publishes its own schema version, methodology identifier,
+  `build_manifest`, and raw timing evidence (Mach ticks for CPU modes; Metal GPU timestamps for GPU/Metal modes).
+  Bundled `script-examples/` require matching current schema, mode/methodology, and acceptance fields, treat
+  `software.version` as provenance only, and do not translate legacy JSON layouts.
+
+For exact per-mode schema versions, `methodology_version` strings, checkpoint cadence bounds, and the consumer
+acceptance procedure, see the [Machine-Readable CLI API](documents/API.md) alongside the
 [User Manual](documents/MANUAL.md), [Technical Specification](documents/TECHNICAL_SPECIFICATION.md), and mode
 whitepapers.
 
