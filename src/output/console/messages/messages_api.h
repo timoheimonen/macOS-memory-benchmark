@@ -443,6 +443,44 @@ std::string statistics_coefficient_of_variation(double value, int precision = 1)
 std::string statistics_median_absolute_deviation(double value, int precision = 3);
 std::string statistics_median_p50_from_samples(double value, size_t sample_count, int precision = 2);
 
+// --- Progress Reporter Messages ---
+const std::string& progress_phase_preparing();
+const std::string& progress_phase_calibrating();
+const std::string& progress_phase_warming_up();
+const std::string& progress_phase_measuring();
+std::string progress_eta_suffix(const std::string& formatted_remaining);
+std::string progress_sweep_prefix(size_t current_run, size_t total_runs);
+std::string progress_loop_detail(size_t current_loop,
+                                 size_t total_loops,
+                                 const std::string& item_label);
+std::string progress_target_name(const std::string& target_token);
+std::string progress_operation_name(const std::string& operation_token);
+std::string progress_target_operation_label(
+    const std::string& target_token,
+    const std::string& operation_token);
+std::string progress_pattern_name(const std::string& pattern_token);
+std::string progress_pattern_operation_label(
+    const std::string& pattern_token,
+    const std::string& operation_token);
+std::string progress_gpu_operation_label(const std::string& operation_token);
+const std::string& progress_cpu_latency_preparing_locality();
+std::string progress_cpu_latency_locality_round(size_t current_round,
+                                                size_t total_rounds);
+const std::string& progress_patterns_allocating_buffers();
+const std::string& progress_patterns_initializing_source();
+const std::string& progress_patterns_generating_random_indices();
+const std::string& progress_gpu_initializing_metal();
+const std::string& progress_gpu_allocating_buffers();
+const std::string& progress_llm_planning_layout();
+const std::string& progress_llm_initializing_backend();
+const std::string& progress_llm_preparing_buffers();
+const std::string& progress_tlb_allocating_buffer();
+const std::string& progress_tlb_locking_buffer();
+std::string progress_tlb_task_detail(const std::string& pass_name,
+                                     size_t current_round,
+                                     size_t max_rounds,
+                                     size_t locality_kb);
+
 } // namespace Messages
 
 #endif // MESSAGES_MESSAGES_API_H

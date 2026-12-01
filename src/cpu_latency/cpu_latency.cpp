@@ -49,6 +49,7 @@
 #include "cpu_latency/cpu_latency_work_plan.h"
 #include "output/console/messages/messages_api.h"
 #include "output/console/output_printer.h"
+#include "output/console/progress_reporter.h"
 #include "output/json/json_output/json_output_session.h"
 #include "utils/json_utils.h"
 #include "utils/numeric_utils.h"
@@ -874,7 +875,8 @@ int execute_cpu_latency_run(const CpuLatencyConfig& config,
                             bool print_banner,
                             nlohmann::ordered_json* collected_json,
                             std::string* failure_reason,
-                            bool* preparation_interrupted) noexcept {
+                            bool* preparation_interrupted,
+                            ProgressReporter* progress) noexcept {
   const auto stop_check = []() {
     if (command_hooks_active && active_command_hooks.stop_requested) {
       return active_command_hooks.stop_requested();
@@ -949,8 +951,12 @@ int execute_cpu_latency_run(const CpuLatencyConfig& config,
       return EXIT_FAILURE;
     }
 
+    ScopedProgressClear progress_clear(progress);
     if (!prepare_cpu_latency_resources(work_plan, config.non_cacheable,
-                                       resources, stop_check)) {
+                                       resources, stop_check, progress)) {
+      if (progress != nullptr) {
+        progress->clear();
+      }
       record_failure(resources.reason_code);
       const bool interrupted_in_prep =
           resources.reason_code ==
@@ -994,12 +1000,16 @@ int execute_cpu_latency_run(const CpuLatencyConfig& config,
       return interrupted_in_prep ? EXIT_SUCCESS : EXIT_FAILURE;
     }
 
+    if (progress != nullptr) {
+      progress->clear();
+    }
     if (print_banner) {
       print_cpu_latency_configuration(config, work_plan, metadata);
     }
 
     CpuLatencyRunnerHooks hooks;
     hooks.stop_requested = stop_check;
+    hooks.progress = progress;
     if (output_session != nullptr) {
       hooks.progress_snapshots = output_session->persists_checkpoints();
       hooks.observe_file_writes = [&]() {
@@ -1032,6 +1042,9 @@ int execute_cpu_latency_run(const CpuLatencyConfig& config,
 
     run_status =
         run_cpu_latency_suite(config, work_plan, resources, result, hooks);
+    if (progress != nullptr) {
+      progress->clear();
+    }
     if (command_hooks_active && active_command_hooks.after_initialized_runner) {
       active_command_hooks.after_initialized_runner();
     }
@@ -1115,11 +1128,13 @@ int execute_cpu_latency_run(const CpuLatencyConfig& config,
 int run_cpu_latency_collect(const CpuLatencyConfig& config,
                             nlohmann::ordered_json& result_json,
                             std::string* failure_reason,
-                            bool* preparation_interrupted) {
+                            bool* preparation_interrupted,
+                            ProgressReporter* progress) {
   return execute_cpu_latency_run(config, /*output_session=*/nullptr,
                                  /*install_signal_mask=*/false,
                                  /*print_banner=*/false, &result_json,
-                                 failure_reason, preparation_interrupted);
+                                 failure_reason, preparation_interrupted,
+                                 progress);
 }
 
 int run_cpu_latency_mode(int argc, char* argv[]) {
@@ -1189,7 +1204,12 @@ int run_cpu_latency_mode(int argc, char* argv[]) {
     }
   }
 
+  ProgressReporter progress;
   return execute_cpu_latency_run(config, &*output_session,
                                  /*install_signal_mask=*/true,
-                                 /*print_banner=*/true);
+                                 /*print_banner=*/true,
+                                 /*collected_json=*/nullptr,
+                                 /*failure_reason=*/nullptr,
+                                 /*preparation_interrupted=*/nullptr,
+                                 &progress);
 }

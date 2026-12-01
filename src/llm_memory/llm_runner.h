@@ -33,6 +33,8 @@
 #include "llm_memory/llm_backend.h"
 #include "utils/descriptive_statistics.h"
 
+class ProgressReporter;
+
 /** Stable machine-readable reasons owned by the LLM runner. */
 namespace LlmRunnerReason {
 inline constexpr const char* NOT_STARTED = "not-started";
@@ -311,6 +313,7 @@ struct LlmRunnerHooks {
   std::function<bool()> stop_requested;
   std::function<std::pair<size_t, size_t>()> observe_file_writes;
   std::function<int(const LlmMemoryResult&, LlmCheckpointKind)> checkpoint;
+  ProgressReporter* progress = nullptr;
 };
 
 /**

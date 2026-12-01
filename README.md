@@ -1,6 +1,6 @@
 # macOS Memory Benchmark
 
-![Platform](https://img.shields.io/badge/platform-Apple%20Silicon-000000?logo=apple) ![CLI](https://img.shields.io/badge/CLI-Tool-00A8CC?logo=terminal) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue) ![Assembly](https://img.shields.io/badge/Assembly-ARM64-6E4C13) ![C++](https://img.shields.io/badge/C++-00599C?logo=cplusplus&logoColor=white) [![Development tests](https://github.com/timoheimonen/macOS-memory-benchmark/actions/workflows/pr-tests.yml/badge.svg?branch=development&event=push)](https://github.com/timoheimonen/macOS-memory-benchmark/actions/workflows/pr-tests.yml)
+![Platform](https://img.shields.io/badge/platform-Apple%20Silicon-000000?logo=apple) ![CLI](https://img.shields.io/badge/CLI-Tool-00A8CC?logo=terminal) ![License](https://img.shields.io/badge/license-GPL--3.0--or--later-blue) ![Assembly](https://img.shields.io/badge/Assembly-ARM64-6E4C13) ![C++](https://img.shields.io/badge/C++-00599C?logo=cplusplus&logoColor=white)
 
 `memory_benchmark` is a low-level command-line tool for measuring CPU and Metal GPU memory bandwidth, synthetic LLM
 decode and prefill memory traffic, cache and main-memory latency, access-pattern performance, TLB behavior, and
@@ -345,6 +345,10 @@ Treat benchmark values as measurements of the configured workload under the obse
 - **Transport and atomic checkpoints:** Passing `--output -` reserves stdout for one final JSON document and routes the
   human transcript to stderr. File targets are updated atomically with intermediate checkpoints (bounded loop snapshots
   for direct modes, pass-boundary checkpoints for `--analyze-tlb`, and per-run checkpoints for schema-1 sweep envelopes).
+- **Interactive TTY progress:** When `stderr` is an interactive terminal (`isatty(STDERR_FILENO) == 1` and `TERM` is not
+  `dumb`), all seven benchmark modes and sweeps display a synchronous single-line progress bar on `stderr` updated
+  strictly between timed measurement windows. Non-TTY streams omit the progress bar automatically, and `stdout` JSON
+  output and timed measurements remain unaffected.
 - **Schemas, provenance, and scripts:** Each mode publishes its own schema version, methodology identifier,
   `build_manifest`, and raw timing evidence (Mach ticks for CPU modes; Metal GPU timestamps for GPU/Metal modes).
   Bundled `script-examples/` require matching current schema, mode/methodology, and acceptance fields, treat

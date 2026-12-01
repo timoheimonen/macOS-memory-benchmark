@@ -414,7 +414,7 @@ class Tier1GpuBandwidthFeatureTests(E2EAcceptanceTestCase):
             self.assertEqual(doc["mode"], "gpu_bandwidth")
             self.assertEqual(doc["methodology_version"], GPU_METHODOLOGY)
             self.assertEqual(doc["component_identities"], EXPECTED_COMPONENT_IDENTITIES)
-            self.assertEqual(doc["software"]["version"], "0.66.0")
+            self.assertEqual(doc["software"]["version"], "0.66.1")
             self.assertEqual(doc["build_manifest"]["binary_sha256"], sha256_file(self.binary_path))
             self.assertEqual(doc["status"], "complete")
             self.assertEqual(doc["reason_code"], "complete")

@@ -39,6 +39,8 @@
 #include "pattern_benchmark/patterns_work_plan.h"
 #include "utils/descriptive_statistics.h"
 
+class ProgressReporter;
+
 /** Terminal state of one measured row. */
 enum class PatternsMeasurementStatus : uint8_t {
   NotRun = 0,
@@ -220,6 +222,7 @@ struct PatternsRunnerHooks {
   const PatternsExecutorTestControl* executor_test_control = nullptr;
   std::function<void(size_t loop_index, size_t within_loop)>
       before_measurement_hook;
+  ProgressReporter* progress = nullptr;
 };
 
 /** Return frozen string token for `PatternsMeasurementStatus`. */

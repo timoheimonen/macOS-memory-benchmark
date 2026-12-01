@@ -30,6 +30,7 @@
 #include "gpu_bandwidth/gpu_runner.h"
 #include "output/console/messages/messages_api.h"
 #include "output/console/output_printer.h"
+#include "output/console/progress_reporter.h"
 #include "output/json/json_output/json_output_session.h"
 #include "utils/numeric_utils.h"
 #include "utils/seed_utils.h"
@@ -360,8 +361,12 @@ int run_gpu_bandwidth_mode(int argc, char* argv[]) {
     }
 
     std::cout << Messages::msg_running_gpu_bandwidth() << std::endl;
+    ProgressReporter progress;
+    GpuRunnerTestHooks hooks;
+    hooks.progress = &progress;
     run_status = run_gpu_bandwidth_suite(
-        config, *backend, result, *output_session);
+        config, *backend, result, *output_session, hooks);
+    progress.clear();
 
     bool any_result = false;
     for (const GpuOperationAggregate& aggregate : result.aggregates) {

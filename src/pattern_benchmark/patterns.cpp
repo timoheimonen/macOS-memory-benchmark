@@ -42,6 +42,7 @@
 #include "core/system/system_info.h"
 #include "output/console/messages/messages_api.h"
 #include "output/console/output_printer.h"
+#include "output/console/progress_reporter.h"
 #include "output/json/json_output/json_output_session.h"
 #include "pattern_benchmark/patterns_executor.h"
 #include "pattern_benchmark/patterns_json.h"
@@ -556,7 +557,8 @@ int execute_patterns_run(const PatternsConfig& config,
                          bool print_banner,
                          nlohmann::ordered_json* collected_json,
                          std::string* failure_reason,
-                         bool* preparation_interrupted) noexcept {
+                         bool* preparation_interrupted,
+                         ProgressReporter* progress) noexcept {
   const auto stop_check = []() {
     if (command_hooks_active && active_command_hooks.stop_requested) {
       return active_command_hooks.stop_requested();
@@ -632,8 +634,12 @@ int execute_patterns_run(const PatternsConfig& config,
       return EXIT_FAILURE;
     }
 
+    ScopedProgressClear progress_clear(progress);
     if (!prepare_patterns_resources(work_plan, config.non_cacheable, resources,
-                                    stop_check)) {
+                                    stop_check, progress)) {
+      if (progress != nullptr) {
+        progress->clear();
+      }
       record_failure(resources.reason_code);
       const bool interrupted_in_prep =
           resources.reason_code ==
@@ -676,12 +682,16 @@ int execute_patterns_run(const PatternsConfig& config,
       return interrupted_in_prep ? EXIT_SUCCESS : EXIT_FAILURE;
     }
 
+    if (progress != nullptr) {
+      progress->clear();
+    }
     if (print_banner) {
       print_patterns_configuration(wp_cfg, work_plan, metadata);
     }
 
     PatternsRunnerHooks hooks;
     hooks.stop_requested = stop_check;
+    hooks.progress = progress;
     if (output_session != nullptr) {
       hooks.progress_snapshots = output_session->persists_checkpoints();
       hooks.observe_file_writes = [&]() {
@@ -714,6 +724,9 @@ int execute_patterns_run(const PatternsConfig& config,
 
     run_status =
         run_patterns_suite(wp_cfg, work_plan, resources, result, hooks);
+    if (progress != nullptr) {
+      progress->clear();
+    }
     if (command_hooks_active && active_command_hooks.after_initialized_runner) {
       active_command_hooks.after_initialized_runner();
     }
@@ -798,11 +811,13 @@ int execute_patterns_run(const PatternsConfig& config,
 int run_patterns_collect(const PatternsConfig& config,
                          nlohmann::ordered_json& result_json,
                          std::string* failure_reason,
-                         bool* preparation_interrupted) {
+                         bool* preparation_interrupted,
+                         ProgressReporter* progress) {
   return execute_patterns_run(config, /*output_session=*/nullptr,
                               /*install_signal_mask=*/false,
                               /*print_banner=*/false, &result_json,
-                              failure_reason, preparation_interrupted);
+                              failure_reason, preparation_interrupted,
+                              progress);
 }
 
 int run_patterns_mode(int argc, char* argv[]) {
@@ -872,7 +887,12 @@ int run_patterns_mode(int argc, char* argv[]) {
     }
   }
 
+  ProgressReporter progress;
   return execute_patterns_run(config, &*output_session,
                               /*install_signal_mask=*/true,
-                              /*print_banner=*/true);
+                              /*print_banner=*/true,
+                              /*collected_json=*/nullptr,
+                              /*failure_reason=*/nullptr,
+                              /*preparation_interrupted=*/nullptr,
+                              &progress);
 }

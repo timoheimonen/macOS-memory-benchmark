@@ -34,6 +34,8 @@
 #include "pattern_benchmark/patterns_oracle.h"
 #include "pattern_benchmark/patterns_work_plan.h"
 
+class ProgressReporter;
+
 namespace PatternsExecutorReason {
 inline constexpr const char* VALID = "valid";
 inline constexpr const char* INVALID_RESOURCES = "invalid-resources";
@@ -132,7 +134,8 @@ bool prepare_patterns_resources(
     PatternsWorkPlan& plan,
     bool non_cacheable,
     PatternsResourceSet& resources,
-    const std::function<bool()>& stop_requested = {});
+    const std::function<bool()>& stop_requested = {},
+    ProgressReporter* progress = nullptr);
 
 /** Release all allocated buffers cleanly. */
 void release_patterns_resources(PatternsResourceSet& resources) noexcept;

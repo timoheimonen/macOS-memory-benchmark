@@ -33,6 +33,8 @@
 
 #include "asm/asm_functions.h"
 #include "core/config/constants.h"
+#include "output/console/messages/messages_api.h"
+#include "output/console/progress_reporter.h"
 
 namespace {
 
@@ -94,7 +96,8 @@ bool prepare_cpu_bandwidth_resources(
     const CpuBandwidthWorkPlan& plan,
     bool non_cacheable,
     CpuBandwidthResourceSet& resources,
-    const std::function<bool()>& stop_requested) {
+    const std::function<bool()>& stop_requested,
+    ProgressReporter* progress) {
   release_cpu_bandwidth_resources(resources);
   resources = CpuBandwidthResourceSet{};
 
@@ -103,11 +106,18 @@ bool prepare_cpu_bandwidth_resources(
     return false;
   }
 
-  for (CpuBandwidthTarget target : plan.active_targets) {
+  for (size_t target_i = 0; target_i < plan.active_targets.size(); ++target_i) {
+    const CpuBandwidthTarget target = plan.active_targets[target_i];
     if (stop_requested && stop_requested()) {
       release_cpu_bandwidth_resources(resources);
       resources.reason_code = CpuBandwidthExecutorReason::PREPARATION_INTERRUPTED;
       return false;
+    }
+
+    if (progress != nullptr) {
+      progress->phase_step(
+          ProgressPhase::Preparing, target_i + 1, plan.active_targets.size(),
+          Messages::progress_target_name(cpu_bandwidth_target_to_string(target)));
     }
 
     const size_t idx = cpu_bandwidth_target_index(target);

@@ -51,6 +51,7 @@
 #include "core/timing/timer.h"
 #include "output/console/messages/messages_api.h"
 #include "output/console/output_printer.h"
+#include "output/console/progress_reporter.h"
 #include "output/json/json_output/json_output_api.h"
 #include "output/json/json_output/json_output_session.h"
 #include "tlb_analysis/tlb_chain.h"
@@ -494,23 +495,31 @@ TlbScheduleExecutionResult measure_scheduled_points(
     const TlbStopRequested& stop_requested,
     const TlbExecutorTestControl* test_control,
     std::vector<LocalityMeasurement>& measurements,
-    std::optional<TlbMeasurementRecord>& failed_record) {
-  ProgressSpinner spinner;
+    std::optional<TlbMeasurementRecord>& failed_record,
+    ProgressReporter* progress) {
+  ScopedProgressClear pass_clear(progress);
   TlbChainScratch chain_scratch;
   TlbConvergenceScratch convergence_scratch;
   std::vector<std::vector<double>> convergence_samples(points.size());
   const std::vector<TlbMeasurementTask> schedule =
       build_tlb_measurement_schedule(points, runtime_profile.max_rounds,
                                      base_seed, pass);
+  if (progress != nullptr) {
+    progress->start_determinate(schedule.size(), /*show_eta=*/false);
+  }
+  size_t completed_tasks = 0;
+  const std::string pass_label = tlb_measurement_pass_to_string(pass);
   TlbScheduleExecutionResult result = execute_tlb_measurement_schedule(
       schedule, stop_requested,
       [&](const TlbMeasurementTask& task, TlbMeasurementSample& sample) {
         const size_t locality_kb = task.locality_bytes / Constants::BYTES_PER_KB;
-        std::ostringstream progress_message;
-        progress_message << "Measuring locality " << locality_kb << " KB"
-                         << " (loop " << task.round_index + 1 << "/"
-                         << runtime_profile.max_rounds << ")";
-        spinner.tick(progress_message.str());
+        if (progress != nullptr) {
+          progress->update(
+              completed_tasks, schedule.size(),
+              Messages::progress_tlb_task_detail(
+                  pass_label, task.round_index + 1, runtime_profile.max_rounds,
+                  locality_kb));
+        }
 
         sample.paired.available = true;
         sample.paired.spread_measured_first = tlb_measure_spread_first(task);
@@ -567,6 +576,7 @@ TlbScheduleExecutionResult measure_scheduled_points(
                                   std::distance(points.begin(), point))]
               .push_back(sample.paired.translation_delta_ns);
         }
+        ++completed_tasks;
         return TlbTaskMeasureStatus::Success;
       },
       [&](size_t completed_rounds, const std::vector<TlbMeasurementRecord>&) {
@@ -601,7 +611,9 @@ int run_tlb_analysis_impl(const TlbAnalysisConfig& config,
                           const TlbAnalysisExecutionSeam* execution_seam,
                           JsonOutputSession* output_session,
                           nlohmann::ordered_json* result_json,
-                          std::string* failure_reason) {
+                          std::string* failure_reason,
+                          ProgressReporter* progress = nullptr) {
+  ScopedProgressClear progress_clear(progress);
   if (result_json != nullptr) {
     result_json->clear();
   }
@@ -730,12 +742,19 @@ int run_tlb_analysis_impl(const TlbAnalysisConfig& config,
     buffer_context.buffer.madvise_advice = 3;
     buffer_context.buffer.madvise_applied = true;
   } else {
+    if (progress != nullptr) {
+      progress->indeterminate(ProgressPhase::Preparing,
+                              Messages::progress_tlb_allocating_buffer());
+    }
     (void)allocate_tlb_buffer_context(page_size_bytes, memory_budget_mb,
                                       buffer_context);
   }
 
   if ((execution_seam == nullptr && buffer_context.buffer.ptr == nullptr) ||
       buffer_context.selected_buffer_mb == 0) {
+    if (progress != nullptr) {
+      progress->clear();
+    }
     std::cerr << Messages::error_prefix()
               << Messages::error_tlb_analysis_insufficient_memory()
               << std::endl;
@@ -755,6 +774,9 @@ int run_tlb_analysis_impl(const TlbAnalysisConfig& config,
 
   const size_t pointer_count = selected_buffer_bytes / analysis_stride_bytes;
   if (pointer_count < 2) {
+    if (progress != nullptr) {
+      progress->clear();
+    }
     release_tlb_buffer_context(buffer_context, executor_test_control);
     std::cerr << Messages::error_prefix()
               << Messages::error_buffer_stride_invalid_latency_chain(
@@ -770,6 +792,9 @@ int run_tlb_analysis_impl(const TlbAnalysisConfig& config,
   std::vector<TlbSweepPoint> sweep_points = build_tlb_base_sweep_plan(
       analysis_stride_bytes, page_size_bytes, sweep_density);
   if (sweep_points.empty()) {
+    if (progress != nullptr) {
+      progress->clear();
+    }
     release_tlb_buffer_context(buffer_context, executor_test_control);
     std::cerr << Messages::error_prefix()
               << Messages::error_buffer_stride_invalid_latency_chain(
@@ -791,7 +816,14 @@ int run_tlb_analysis_impl(const TlbAnalysisConfig& config,
       selected_buffer_mb >= kPageWalkMinimumBufferMb;
 
   if (execution_seam == nullptr) {
+    if (progress != nullptr) {
+      progress->indeterminate(ProgressPhase::Preparing,
+                              Messages::progress_tlb_locking_buffer());
+    }
     lock_tlb_buffer(buffer_context, executor_test_control);
+    if (progress != nullptr) {
+      progress->clear();
+    }
     if (!buffer_context.buffer_locked &&
         buffer_context.buffer_lock_errno != 0) {
       std::cerr << Messages::warning_prefix()
@@ -1019,7 +1051,7 @@ int run_tlb_analysis_impl(const TlbAnalysisConfig& config,
         buffer_context, analysis_stride_bytes, page_size_bytes, points,
         effective_chain_mode, *timer_opt, config.tlb_seed, pass,
         runtime_profile, effective_stop, executor_test_control,
-        pass_measurements, failed_record);
+        pass_measurements, failed_record, progress);
     measurement_records.insert(measurement_records.end(),
                                result.records.begin(), result.records.end());
     if (failed_record.has_value()) {
@@ -1992,7 +2024,8 @@ int execute_tlb_analysis_run(const TlbAnalysisConfig& config,
                              bool install_signal_mask,
                              bool print_banner,
                              nlohmann::ordered_json* collected_json,
-                             std::string* failure_reason) noexcept {
+                             std::string* failure_reason,
+                             ProgressReporter* progress) noexcept {
   try {
     if (config.help_printed) {
       return EXIT_SUCCESS;
@@ -2017,7 +2050,7 @@ int execute_tlb_analysis_run(const TlbAnalysisConfig& config,
     nlohmann::ordered_json built_json;
     const int run_status = run_tlb_analysis_impl(
         effective_config, {}, nullptr, output_session,
-        need_in_memory_json ? &built_json : nullptr, failure_reason);
+        need_in_memory_json ? &built_json : nullptr, failure_reason, progress);
 
     if (collected_json != nullptr && !built_json.empty()) {
       *collected_json = built_json;
@@ -2119,9 +2152,13 @@ int run_tlb_analysis_mode(int argc, char* argv[]) {
     return EXIT_FAILURE;
   }
 
+  ProgressReporter progress;
   return execute_tlb_analysis_run(config, &*output_session,
                                   /*install_signal_mask=*/true,
-                                  /*print_banner=*/true);
+                                  /*print_banner=*/true,
+                                  /*collected_json=*/nullptr,
+                                  /*failure_reason=*/nullptr,
+                                  &progress);
 }
 
 int run_tlb_analysis(const TlbAnalysisConfig& config) {
@@ -2131,8 +2168,9 @@ int run_tlb_analysis(const TlbAnalysisConfig& config) {
   nlohmann::ordered_json result_json;
   nlohmann::ordered_json* result_json_out =
       config.output_file.empty() ? nullptr : &result_json;
+  ProgressReporter progress;
   const int run_status = run_tlb_analysis_impl(
-      config, {}, nullptr, nullptr, result_json_out, nullptr);
+      config, {}, nullptr, nullptr, result_json_out, nullptr, &progress);
   if (persist_tlb_analysis_payload(config.output_file, result_json) !=
       EXIT_SUCCESS) {
     return EXIT_FAILURE;
@@ -2142,11 +2180,12 @@ int run_tlb_analysis(const TlbAnalysisConfig& config) {
 
 int run_tlb_analysis_collect(const TlbAnalysisConfig& config,
                              nlohmann::ordered_json& result_json,
-                             std::string* failure_reason) {
+                             std::string* failure_reason,
+                             ProgressReporter* progress) {
   return execute_tlb_analysis_run(config, /*output_session=*/nullptr,
                                   /*install_signal_mask=*/false,
                                   /*print_banner=*/false, &result_json,
-                                  failure_reason);
+                                  failure_reason, progress);
 }
 
 int run_tlb_analysis(const TlbAnalysisConfig& config,

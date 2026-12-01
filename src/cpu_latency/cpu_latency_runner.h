@@ -37,6 +37,8 @@
 #include "cpu_latency/cpu_latency_work_plan.h"
 #include "utils/descriptive_statistics.h"
 
+class ProgressReporter;
+
 /** Terminal state of one measured row. */
 enum class CpuLatencyMeasurementStatus : uint8_t {
   NotRun = 0,
@@ -208,6 +210,7 @@ struct CpuLatencyRunnerHooks {
       before_measurement_hook;
   std::function<void(size_t loop_index, size_t round_index)>
       before_locality_round_hook;
+  ProgressReporter* progress = nullptr;
 };
 
 /** Return frozen string token for `CpuLatencyMeasurementStatus`. */

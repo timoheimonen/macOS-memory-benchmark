@@ -38,6 +38,8 @@
 #include "cpu_bandwidth/cpu_bandwidth_work_plan.h"
 #include "utils/descriptive_statistics.h"
 
+class ProgressReporter;
+
 /** Terminal state of one measured row. */
 enum class CpuBandwidthMeasurementStatus : uint8_t {
   NotRun = 0,
@@ -210,6 +212,7 @@ struct CpuBandwidthRunnerHooks {
   const CpuBandwidthExecutorTestControl* executor_test_control = nullptr;
   std::function<void(size_t loop_index, size_t within_loop)>
       before_measurement_hook;
+  ProgressReporter* progress = nullptr;
 };
 
 /** Return frozen string token for `CpuBandwidthMeasurementStatus`. */

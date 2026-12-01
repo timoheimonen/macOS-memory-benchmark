@@ -33,6 +33,8 @@
 
 #include "asm/asm_functions.h"
 #include "core/config/constants.h"
+#include "output/console/messages/messages_api.h"
+#include "output/console/progress_reporter.h"
 
 namespace {
 
@@ -129,7 +131,8 @@ bool prepare_patterns_resources(
     PatternsWorkPlan& plan,
     bool non_cacheable,
     PatternsResourceSet& resources,
-    const std::function<bool()>& stop_requested) {
+    const std::function<bool()>& stop_requested,
+    ProgressReporter* progress) {
   release_patterns_resources(resources);
   resources = PatternsResourceSet{};
 
@@ -144,6 +147,10 @@ bool prepare_patterns_resources(
     return false;
   }
 
+  if (progress != nullptr) {
+    progress->indeterminate(ProgressPhase::Preparing,
+                            Messages::progress_patterns_allocating_buffers());
+  }
   resources.src = allocate_buffer_with_evidence(plan.buffer_bytes, non_cacheable,
                                                 "patterns_src");
   resources.dst = allocate_buffer_with_evidence(plan.buffer_bytes, non_cacheable,
@@ -160,6 +167,10 @@ bool prepare_patterns_resources(
     return false;
   }
 
+  if (progress != nullptr) {
+    progress->indeterminate(ProgressPhase::Preparing,
+                            Messages::progress_patterns_initializing_source());
+  }
   initialize_patterns_src_buffer(resources.src.ptr.get(), plan.buffer_bytes,
                                  plan.src_seed, plan.buffer_worker_spans);
 
@@ -186,6 +197,11 @@ bool prepare_patterns_resources(
 
   const PatternPlanEntry* rand_plan = plan.find_pattern(PatternKind::Random);
   if (rand_plan != nullptr && rand_plan->enabled) {
+    if (progress != nullptr) {
+      progress->indeterminate(
+          ProgressPhase::Preparing,
+          Messages::progress_patterns_generating_random_indices());
+    }
     std::vector<size_t> worker_access_counts;
     worker_access_counts.reserve(rand_plan->worker_spans.size());
     for (const auto& span : rand_plan->worker_spans) {

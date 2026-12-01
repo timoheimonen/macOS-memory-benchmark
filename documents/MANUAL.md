@@ -1002,6 +1002,10 @@ leading, middle, and trailing items.
 - Post-parse human output is routed to stderr while the stdout target is active. Parse, preflight, and other pre-result
   failures leave stdout empty; `--help` remains a human-facing stdout command across all seven primary modes (including
   `--analyze-tlb --help`, `--output - --help`, and `--output=- --help`)
+- When `stderr` is an interactive terminal (`isatty(STDERR_FILENO) == 1` and `TERM` is not `dumb`), all seven modes and
+  parameter sweeps display a synchronous single-line progress indicator on `stderr` between timed measurement windows
+  (including preparation, calibration, warmup, and measurement loops), clearing it before console reports, warnings, or
+  errors. Non-TTY `stderr` streams omit it automatically, and `stdout` JSON and timed windows are never modified
 - For result-producing modes, every other non-empty value is a file target, including `./-` and flag-shaped names such
   as `-G`. Thus `--output ./-` writes an ordinary file named `-`. Relative paths write under the current working
   directory, and parent directories are created automatically. CPU bandwidth, CPU latency, patterns, TLB, core-to-core, GPU, and LLM-memory retain

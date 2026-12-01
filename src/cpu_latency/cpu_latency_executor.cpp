@@ -25,6 +25,8 @@
 #include <sys/mman.h>
 
 #include "asm/asm_functions.h"
+#include "output/console/messages/messages_api.h"
+#include "output/console/progress_reporter.h"
 #include "utils/numeric_utils.h"
 
 namespace {
@@ -106,7 +108,8 @@ bool prepare_cpu_latency_resources(
     const CpuLatencyWorkPlan& plan,
     bool non_cacheable,
     CpuLatencyResourceSet& resources,
-    const std::function<bool()>& stop_requested) {
+    const std::function<bool()>& stop_requested,
+    ProgressReporter* progress) {
   release_cpu_latency_resources(resources);
   resources = CpuLatencyResourceSet{};
 
@@ -115,11 +118,20 @@ bool prepare_cpu_latency_resources(
     return false;
   }
 
-  for (CpuLatencyTarget target : plan.active_targets) {
+  const size_t total_prep_steps =
+      plan.active_targets.size() + (plan.compare_locality ? 1U : 0U);
+  for (size_t target_i = 0; target_i < plan.active_targets.size(); ++target_i) {
+    const CpuLatencyTarget target = plan.active_targets[target_i];
     if (stop_requested && stop_requested()) {
       release_cpu_latency_resources(resources);
       resources.reason_code = CpuLatencyExecutorReason::PREPARATION_INTERRUPTED;
       return false;
+    }
+
+    if (progress != nullptr) {
+      progress->phase_step(
+          ProgressPhase::Preparing, target_i + 1, total_prep_steps,
+          Messages::progress_target_name(cpu_latency_target_to_string(target)));
     }
 
     const size_t idx = cpu_latency_target_index(target);
@@ -214,6 +226,12 @@ bool prepare_cpu_latency_resources(
       release_cpu_latency_resources(resources);
       resources.reason_code = CpuLatencyExecutorReason::PREPARATION_INTERRUPTED;
       return false;
+    }
+
+    if (progress != nullptr) {
+      progress->phase_step(ProgressPhase::Preparing, total_prep_steps,
+                           total_prep_steps,
+                           Messages::progress_cpu_latency_preparing_locality());
     }
 
     std::string reason;
