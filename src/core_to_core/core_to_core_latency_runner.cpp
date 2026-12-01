@@ -57,6 +57,7 @@
 #include "core_to_core/core_to_core_latency_json.h"
 #include "output/console/messages/messages_api.h"
 #include "output/console/output_printer.h"
+#include "output/console/progress_reporter.h"
 #include "output/console/statistics_renderer.h"
 #include "output/json/json_output/json_output_session.h"
 #include "utils/descriptive_statistics.h"
@@ -633,6 +634,8 @@ int run_core_to_core_latency_with_hooks(const CoreToCoreLatencyConfig& config,
   if (collected_json != nullptr) {
     collected_json->clear();
   }
+  ProgressReporter* progress = (hooks != nullptr) ? hooks->progress : nullptr;
+  ScopedProgressClear progress_clear(progress);
   const auto analysis_start = std::chrono::steady_clock::now();
 
   const auto capture_env = [hooks]() {
@@ -832,6 +835,11 @@ int run_core_to_core_latency_with_hooks(const CoreToCoreLatencyConfig& config,
         break;
       }
 
+      if (progress != nullptr) {
+        progress->phase_step(ProgressPhase::Calibrating, scenario_index + 1,
+                             scenarios.size(), scenarios[scenario_index].name);
+      }
+
       ScenarioMeasurement pilot;
       CoreToCoreLatencyScenarioResult& scenario_result = scenario_results[scenario_index];
       const bool pilot_ok = execute_scenario_fn(scenarios[scenario_index], pilot_plan, 0, pilot);
@@ -864,6 +872,12 @@ int run_core_to_core_latency_with_hooks(const CoreToCoreLatencyConfig& config,
   }
 
   if (!run_failed && !interrupted) {
+    const size_t total_measurements =
+        static_cast<size_t>(config.loop_count) * scenarios.size();
+    size_t completed_measurements = 0;
+    if (progress != nullptr) {
+      progress->start_determinate(total_measurements);
+    }
     for (int loop_index = 0; loop_index < config.loop_count; ++loop_index) {
       const std::vector<size_t> scenario_order =
           build_core_to_core_scenario_order(scenarios.size(), static_cast<size_t>(loop_index));
@@ -885,9 +899,19 @@ int run_core_to_core_latency_with_hooks(const CoreToCoreLatencyConfig& config,
           }
         }
 
-        std::cout << Messages::msg_core_to_core_scenario_progress(static_cast<size_t>(loop_index + 1),
-                                                                  static_cast<size_t>(config.loop_count), scenario.name)
-                  << std::endl;
+        if (progress != nullptr && progress->enabled()) {
+          progress->update(
+              completed_measurements, total_measurements,
+              Messages::progress_loop_detail(
+                  static_cast<size_t>(loop_index + 1),
+                  static_cast<size_t>(config.loop_count), scenario.name));
+        } else {
+          std::cout << Messages::msg_core_to_core_scenario_progress(
+                           static_cast<size_t>(loop_index + 1),
+                           static_cast<size_t>(config.loop_count),
+                           scenario.name)
+                    << std::endl;
+        }
 
         ScenarioMeasurement measurement;
         const bool execution_succeeded =
@@ -908,6 +932,9 @@ int run_core_to_core_latency_with_hooks(const CoreToCoreLatencyConfig& config,
 
         if (!execution_succeeded || measurement.status == CoreToCoreMeasurementStatus::Failed ||
             measurement.status == CoreToCoreMeasurementStatus::Invalid) {
+          if (progress != nullptr) {
+            progress->clear();
+          }
           scenario_result.status = (measurement.status == CoreToCoreMeasurementStatus::Invalid)
                                        ? CoreToCoreMeasurementStatus::Invalid
                                        : CoreToCoreMeasurementStatus::Failed;
@@ -919,6 +946,7 @@ int run_core_to_core_latency_with_hooks(const CoreToCoreLatencyConfig& config,
           run_failed = true;
           break;
         }
+        ++completed_measurements;
 
         const bool has_remaining_work =
             (order_position + 1 < scenario_order.size()) || (loop_index + 1 < config.loop_count);
@@ -968,6 +996,9 @@ int run_core_to_core_latency_with_hooks(const CoreToCoreLatencyConfig& config,
     }
   }
 
+  if (progress != nullptr) {
+    progress->clear();
+  }
   if (interrupted && !run_failed) {
     std::cout << std::endl << Messages::msg_interrupted_by_user() << std::endl;
   }
@@ -1069,12 +1100,21 @@ int run_core_to_core_latency_with_hooks(const CoreToCoreLatencyConfig& config,
 
 int run_core_to_core_latency_collect(
     const CoreToCoreLatencyConfig& config,
-    nlohmann::ordered_json& result_json) {
+    nlohmann::ordered_json& result_json,
+    ProgressReporter* progress) {
+  if (progress != nullptr) {
+    CoreToCoreRunnerTestHooks hooks;
+    hooks.progress = progress;
+    return run_core_to_core_latency_with_hooks(config, nullptr, &result_json, &hooks);
+  }
   return run_core_to_core_latency_with_hooks(config, nullptr, &result_json, nullptr);
 }
 
 int run_core_to_core_latency(const CoreToCoreLatencyConfig& config,
                              JsonOutputSession& output_session) {
   print_runtime_banner();
-  return run_core_to_core_latency_with_hooks(config, &output_session, nullptr, nullptr);
+  ProgressReporter progress;
+  CoreToCoreRunnerTestHooks hooks;
+  hooks.progress = &progress;
+  return run_core_to_core_latency_with_hooks(config, &output_session, nullptr, &hooks);
 }

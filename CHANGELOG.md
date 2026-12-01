@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.66.1] - 2026-12-01
+
+### Added
+  - **Unified interactive terminal progress indicator across all 7 modes and 6 sweep runners**: Synchronous, zero-measurement-impact single-line progress bar (`src/output/console/progress_reporter.{h,cpp}`) with centralized `Messages::progress_*` labels (`src/output/console/messages/progress_messages.cpp`, `src/output/console/messages/messages_api.h`), enabled automatically when `stderr` is an interactive TTY (`TERM != "dumb"`) with no CLI flags. Updates run strictly between timed windows across `-B`/`--cpu-bandwidth`, `-L`/`--cpu-latency`, `-P`/`--patterns`, `-G`/`--gpu-bandwidth`, `-M`/`--llm-memory`, `-C`/`--analyze-core2core`, `-T`/`--analyze-tlb`, and all sweep runners (`Sweep i/N | ...`), clearing cleanly before summaries, errors, and `--output -` stdout JSON. Includes unit tests in `tests/test_progress_reporter.cpp` and `tests/test_messages.cpp` plus documentation updates in `README.md` and `documents/MANUAL.md`.
+
+### Changed
+  - **Interactive TTY output cleanup for `-C` / `--analyze-core2core` and `-T` / `--analyze-tlb`**: Core-to-core mode suppresses permanent per-loop `[Loop X/Y] Scenario:` lines on `stdout` while interactive `stderr` progress is active (retaining them in non-TTY logs/pipes), and TLB analysis replaces its local per-point spinner with the shared `ProgressReporter`.
+
 ## [0.66.0] - 2026-11-28
 
 ### Added

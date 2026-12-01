@@ -32,6 +32,7 @@
 #include "core/timing/timer.h"
 #include "output/console/messages/messages_api.h"
 #include "output/console/output_printer.h"
+#include "output/console/progress_reporter.h"
 #include "output/json/json_output/json_output_api.h"
 #include "output/json/json_output/json_output_session.h"
 #include "third_party/nlohmann/json.hpp"
@@ -151,12 +152,18 @@ SweepExecutionResult run_core_to_core_latency_sweep(
     run_parameters.push_back(build_assignment_json(assignment));
   }
 
+  ProgressReporter progress;
+  ScopedProgressClear progress_clear(&progress);
+
   SweepExecutionHooks hooks;
   hooks.execute_run = [&](size_t run_index) {
+    progress.clear();
     std::cout << Messages::msg_sweep_run_progress(run_index + 1, assignments.size()) << std::endl;
+    progress.set_prefix(Messages::progress_sweep_prefix(run_index + 1, assignments.size()));
     CoreToCoreLatencyConfig run_config = build_run_config(base_config, assignments[run_index]);
     SweepRunOutcome outcome;
-    outcome.exit_code = run_core_to_core_latency_collect(run_config, outcome.result_json);
+    outcome.exit_code = run_core_to_core_latency_collect(run_config, outcome.result_json, &progress);
+    progress.clear();
     if (outcome.exit_code != EXIT_SUCCESS && outcome.result_json.empty()) {
       outcome.failure_reason = "nested-core-to-core-run-failed";
     }

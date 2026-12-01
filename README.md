@@ -345,6 +345,10 @@ Treat benchmark values as measurements of the configured workload under the obse
 - **Transport and atomic checkpoints:** Passing `--output -` reserves stdout for one final JSON document and routes the
   human transcript to stderr. File targets are updated atomically with intermediate checkpoints (bounded loop snapshots
   for direct modes, pass-boundary checkpoints for `--analyze-tlb`, and per-run checkpoints for schema-1 sweep envelopes).
+- **Interactive TTY progress:** When `stderr` is an interactive terminal (`isatty(STDERR_FILENO) == 1` and `TERM` is not
+  `dumb`), all seven benchmark modes and sweeps display a synchronous single-line progress bar on `stderr` updated
+  strictly between timed measurement windows. Non-TTY streams omit the progress bar automatically, and `stdout` JSON
+  output and timed measurements remain unaffected.
 - **Schemas, provenance, and scripts:** Each mode publishes its own schema version, methodology identifier,
   `build_manifest`, and raw timing evidence (Mach ticks for CPU modes; Metal GPU timestamps for GPU/Metal modes).
   Bundled `script-examples/` require matching current schema, mode/methodology, and acceptance fields, treat

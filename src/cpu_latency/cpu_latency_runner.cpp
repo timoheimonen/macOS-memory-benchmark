@@ -27,6 +27,8 @@
 
 #include "core/audit/checkpoint_policy.h"
 #include "core/config/constants.h"
+#include "output/console/messages/messages_api.h"
+#include "output/console/progress_reporter.h"
 #include "utils/cyclic_order.h"
 #include "utils/numeric_utils.h"
 
@@ -465,9 +467,11 @@ int run_cpu_latency_suite(const CpuLatencyConfig& config,
 
   populate_loop_schedule(config, work_plan, result);
   result.initialized = true;
+  ScopedProgressClear progress_clear(hooks.progress);
 
   // Phase 1: Calibration & excluded warmup.
   const bool explicit_iterations = config.iterations.has_value();
+  const size_t total_phase1_steps = work_plan.active_targets.size();
   if (explicit_iterations) {
     for (CpuLatencyTarget target : work_plan.active_targets) {
       const size_t t_idx = cpu_latency_target_index(target);
@@ -488,6 +492,7 @@ int run_cpu_latency_suite(const CpuLatencyConfig& config,
     }
     assign_frozen_plans_to_measurements(config, work_plan, result);
 
+    size_t warm_step = 0;
     for (CpuLatencyTarget target : work_plan.active_targets) {
       if (stop_requested(hooks)) {
         result.interruption_requested = true;
@@ -498,6 +503,12 @@ int run_cpu_latency_suite(const CpuLatencyConfig& config,
         const bool ck_ok = invoke_checkpoint(
             result, CpuLatencyCheckpointKind::CommandTerminal, hooks);
         return ck_ok ? EXIT_SUCCESS : EXIT_FAILURE;
+      }
+      ++warm_step;
+      if (hooks.progress != nullptr) {
+        hooks.progress->phase_step(
+            ProgressPhase::WarmingUp, warm_step, total_phase1_steps,
+            Messages::progress_target_name(cpu_latency_target_to_string(target)));
       }
       const size_t t_idx = cpu_latency_target_index(target);
       const CpuLatencyTargetPlan& tplan = work_plan.targets[t_idx];
@@ -518,6 +529,7 @@ int run_cpu_latency_suite(const CpuLatencyConfig& config,
     }
   } else {
     // Automatic calibration per active target, then atomic freeze & warmup.
+    size_t cal_step = 0;
     for (CpuLatencyTarget target : work_plan.active_targets) {
       if (stop_requested(hooks)) {
         result.interruption_requested = true;
@@ -529,6 +541,12 @@ int run_cpu_latency_suite(const CpuLatencyConfig& config,
         const bool ck_ok = invoke_checkpoint(
             result, CpuLatencyCheckpointKind::CommandTerminal, hooks);
         return ck_ok ? EXIT_SUCCESS : EXIT_FAILURE;
+      }
+      ++cal_step;
+      if (hooks.progress != nullptr) {
+        hooks.progress->phase_step(
+            ProgressPhase::Calibrating, cal_step, total_phase1_steps,
+            Messages::progress_target_name(cpu_latency_target_to_string(target)));
       }
 
       const size_t t_idx = cpu_latency_target_index(target);
@@ -704,6 +722,7 @@ int run_cpu_latency_suite(const CpuLatencyConfig& config,
     // Freeze plans atomically before loop 0 and run frozen_measurement_warmup.
     assign_frozen_plans_to_measurements(config, work_plan, result);
 
+    size_t warm_step = 0;
     for (CpuLatencyTarget target : work_plan.active_targets) {
       if (stop_requested(hooks)) {
         result.interruption_requested = true;
@@ -714,6 +733,12 @@ int run_cpu_latency_suite(const CpuLatencyConfig& config,
         const bool ck_ok = invoke_checkpoint(
             result, CpuLatencyCheckpointKind::CommandTerminal, hooks);
         return ck_ok ? EXIT_SUCCESS : EXIT_FAILURE;
+      }
+      ++warm_step;
+      if (hooks.progress != nullptr) {
+        hooks.progress->phase_step(
+            ProgressPhase::WarmingUp, warm_step, total_phase1_steps,
+            Messages::progress_target_name(cpu_latency_target_to_string(target)));
       }
       const size_t t_idx = cpu_latency_target_index(target);
       const CpuLatencyTargetPlan& tplan = work_plan.targets[t_idx];
@@ -735,6 +760,16 @@ int run_cpu_latency_suite(const CpuLatencyConfig& config,
   }
 
   // Phase 2: Timed measurement loops in cyclic target order.
+  const size_t locality_steps =
+      config.compare_locality
+          ? (config.loop_count * kCpuLatencyCompareLocalityRoundsPerLoop)
+          : 0U;
+  const size_t phase2_total =
+      result.counters.planned_measurements + locality_steps;
+  size_t phase2_completed = 0;
+  if (hooks.progress != nullptr) {
+    hooks.progress->start_determinate(phase2_total);
+  }
   for (auto& loop : result.loops) {
     if (config.compare_locality) {
       const size_t main_idx =
@@ -765,6 +800,15 @@ int run_cpu_latency_suite(const CpuLatencyConfig& config,
                 result, CpuLatencyCheckpointKind::CommandTerminal, hooks);
             return ck_ok ? EXIT_SUCCESS : EXIT_FAILURE;
           }
+        }
+
+        if (hooks.progress != nullptr) {
+          hooks.progress->update(
+              phase2_completed, phase2_total,
+              Messages::progress_loop_detail(
+                  loop.loop_index + 1, config.loop_count,
+                  Messages::progress_cpu_latency_locality_round(
+                      r_idx + 1, kCpuLatencyCompareLocalityRoundsPerLoop)));
         }
 
         CpuLatencyLocalityRound rnd;
@@ -820,6 +864,7 @@ int run_cpu_latency_suite(const CpuLatencyConfig& config,
                             hooks);
           return EXIT_FAILURE;
         }
+        ++phase2_completed;
       }
     }
 
@@ -859,6 +904,15 @@ int run_cpu_latency_suite(const CpuLatencyConfig& config,
       row.attempted = true;
       ++result.counters.attempted_measurements;
       loop.realized_order.push_back(row.target);
+
+      if (hooks.progress != nullptr) {
+        hooks.progress->update(
+            phase2_completed, phase2_total,
+            Messages::progress_loop_detail(
+                loop.loop_index + 1, config.loop_count,
+                Messages::progress_target_name(
+                    cpu_latency_target_to_string(row.target))));
+      }
 
       row.execution = execute_cpu_latency_attempt(
           tplan, exec_plan, resources.targets[t_idx], timer,
@@ -908,6 +962,7 @@ int run_cpu_latency_suite(const CpuLatencyConfig& config,
                           hooks);
         return EXIT_FAILURE;
       }
+      ++phase2_completed;
 
       const bool has_remaining_work =
           (pos + 1 < loop.measurement_indexes.size()) ||

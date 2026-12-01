@@ -29,6 +29,7 @@
 
 struct LlmMemoryConfig;
 class JsonOutputSession;
+class ProgressReporter;
 
 /** Calculate the total Cartesian run count for an LLM sweep configuration. */
 size_t calculate_llm_sweep_run_count(const LlmMemoryConfig& config);
@@ -64,7 +65,8 @@ std::vector<LlmMemoryConfig> build_llm_sweep_run_configs(
 int run_llm_memory_collect(const LlmMemoryConfig& config,
                            nlohmann::ordered_json& result_json,
                            std::string* failure_reason = nullptr,
-                           bool* preparation_interrupted = nullptr);
+                           bool* preparation_interrupted = nullptr,
+                           ProgressReporter* progress = nullptr);
 
 /**
  * Execute an LLM parameter sweep through one command-owned output session.

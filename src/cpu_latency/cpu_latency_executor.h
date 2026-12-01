@@ -34,6 +34,8 @@
 #include "cpu_latency/cpu_latency_chain.h"
 #include "cpu_latency/cpu_latency_work_plan.h"
 
+class ProgressReporter;
+
 namespace CpuLatencyExecutorReason {
 inline constexpr const char* VALID = "valid";
 inline constexpr const char* INVALID_RESOURCES = "invalid-resources";
@@ -173,7 +175,8 @@ bool prepare_cpu_latency_resources(
     const CpuLatencyWorkPlan& plan,
     bool non_cacheable,
     CpuLatencyResourceSet& resources,
-    const std::function<bool()>& stop_requested = {});
+    const std::function<bool()>& stop_requested = {},
+    ProgressReporter* progress = nullptr);
 
 /** Release all allocated buffers cleanly. */
 void release_cpu_latency_resources(CpuLatencyResourceSet& resources) noexcept;

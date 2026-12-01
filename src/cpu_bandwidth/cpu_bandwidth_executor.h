@@ -34,6 +34,8 @@
 #include "cpu_bandwidth/cpu_bandwidth_oracle.h"
 #include "cpu_bandwidth/cpu_bandwidth_work_plan.h"
 
+class ProgressReporter;
+
 namespace CpuBandwidthExecutorReason {
 inline constexpr const char* VALID = "valid";
 inline constexpr const char* INVALID_RESOURCES = "invalid-resources";
@@ -128,7 +130,8 @@ bool prepare_cpu_bandwidth_resources(
     const CpuBandwidthWorkPlan& plan,
     bool non_cacheable,
     CpuBandwidthResourceSet& resources,
-    const std::function<bool()>& stop_requested = {});
+    const std::function<bool()>& stop_requested = {},
+    ProgressReporter* progress = nullptr);
 
 /** Release all allocated buffers cleanly. */
 void release_cpu_bandwidth_resources(CpuBandwidthResourceSet& resources) noexcept;

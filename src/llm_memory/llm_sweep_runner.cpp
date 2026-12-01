@@ -32,6 +32,7 @@
 #include "llm_memory/llm_memory.h"
 #include "output/console/messages/messages_api.h"
 #include "output/console/output_printer.h"
+#include "output/console/progress_reporter.h"
 #include "output/json/json_output/json_output_api.h"
 #include "output/json/json_output/json_output_session.h"
 #include "third_party/nlohmann/json.hpp"
@@ -185,11 +186,17 @@ SweepExecutionResult run_llm_memory_sweep(
     run_parameters.push_back(build_assignment_json(assignment));
   }
 
+  ProgressReporter progress;
+  ScopedProgressClear progress_clear(&progress);
+
   SweepExecutionHooks hooks;
   hooks.execute_run = [&](size_t run_index) {
+    progress.clear();
     std::cout << Messages::msg_sweep_run_progress(run_index + 1,
                                                   assignments.size())
               << std::endl;
+    progress.set_prefix(
+        Messages::progress_sweep_prefix(run_index + 1, assignments.size()));
     const LlmMemoryConfig run_config =
         build_run_config(base_config, assignments[run_index]);
     SweepRunOutcome outcome;
@@ -197,7 +204,8 @@ SweepExecutionResult run_llm_memory_sweep(
     bool preparation_interrupted = false;
     outcome.exit_code = run_llm_memory_collect(
         run_config, outcome.result_json, &failure_reason,
-        &preparation_interrupted);
+        &preparation_interrupted, &progress);
+    progress.clear();
     outcome.interrupted = preparation_interrupted;
     if (preparation_interrupted) {
       outcome.failure_reason = failure_reason.empty()

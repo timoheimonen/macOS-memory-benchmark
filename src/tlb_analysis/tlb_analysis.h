@@ -40,6 +40,7 @@
 #include "tlb_analysis/tlb_sweep_planner.h"
 
 class JsonOutputSession;
+class ProgressReporter;
 
 inline constexpr int kTlbJsonSchemaVersion = 5;
 inline constexpr const char* kTlbJsonModeName =
@@ -334,7 +335,8 @@ int execute_tlb_analysis_run(const TlbAnalysisConfig& config,
                              bool install_signal_mask,
                              bool print_banner,
                              nlohmann::ordered_json* collected_json = nullptr,
-                             std::string* failure_reason = nullptr) noexcept;
+                             std::string* failure_reason = nullptr,
+                             ProgressReporter* progress = nullptr) noexcept;
 
 /** Run standalone TLB analysis mode from main(argc, argv). */
 int run_tlb_analysis_mode(int argc, char* argv[]);
@@ -345,7 +347,8 @@ int run_tlb_analysis(const TlbAnalysisConfig& config);
 /** Run standalone TLB analysis and collect its schema-5 JSON payload in memory. */
 int run_tlb_analysis_collect(const TlbAnalysisConfig& config,
                              nlohmann::ordered_json& result_json,
-                             std::string* failure_reason = nullptr);
+                             std::string* failure_reason = nullptr,
+                             ProgressReporter* progress = nullptr);
 
 /** Run the production coordinator with injected setup and pass execution. */
 int run_tlb_analysis(const TlbAnalysisConfig& config,
