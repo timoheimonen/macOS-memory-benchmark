@@ -26,6 +26,8 @@
 #include "core/config/constants.h"
 #include "core/signal/signal_handler.h"
 #include "gpu_bandwidth/gpu_json.h"
+#include "output/console/messages/messages_api.h"
+#include "output/console/progress_reporter.h"
 #include "output/json/json_output/json_output_session.h"
 #include "utils/json_utils.h"
 #include "utils/numeric_utils.h"
@@ -533,6 +535,13 @@ int calibrate_operation(const GpuBandwidthConfig& config,
       return EXIT_FAILURE;
     }
 
+    if (hooks.progress != nullptr) {
+      hooks.progress->phase_step(
+          ProgressPhase::Calibrating, index + 1, kGpuOperationCount,
+          Messages::progress_gpu_operation_label(
+              gpu_operation_to_string(operation)));
+    }
+
     const AttemptExecution executed =
         execute_backend_attempt(backend, latest_plan);
     GpuCalibrationAttempt attempt;
@@ -791,6 +800,7 @@ int run_gpu_bandwidth_suite_impl(
     return EXIT_FAILURE;
   };
 
+  ScopedProgressClear progress_clear(hooks.progress);
   try {
     size_t planned_measurements = 0;
     if (!initialize_result(config, result, hooks, planned_measurements)) {
@@ -799,6 +809,10 @@ int run_gpu_bandwidth_suite_impl(
       return finish_pre_run_failure();
     }
 
+    if (hooks.progress != nullptr) {
+      hooks.progress->indeterminate(ProgressPhase::Preparing,
+                                    Messages::progress_gpu_initializing_metal());
+    }
     result.backend_initialization = backend.initialize();
     backend_initialized_attempted = true;
     result.environment_start = backend.snapshot_environment();
@@ -845,6 +859,10 @@ int run_gpu_bandwidth_suite_impl(
         Constants::GPU_AUXILIARY_BUFFER_BYTES;
     allocation_request.memory_budget_bytes =
         result.memory_budget.memory_budget_bytes;
+    if (hooks.progress != nullptr) {
+      hooks.progress->indeterminate(ProgressPhase::Preparing,
+                                    Messages::progress_gpu_allocating_buffers());
+    }
     result.allocation = backend.allocate_resources(allocation_request);
     if (result.allocation.status != GpuBackendStatus::Success) {
       drop_schedule(result);
@@ -881,6 +899,10 @@ int run_gpu_bandwidth_suite_impl(
     }
     assign_frozen_plans_to_slots(result);
 
+    if (hooks.progress != nullptr) {
+      hooks.progress->start_determinate(result.counters.planned_measurements);
+    }
+
     bool stop_all = false;
     for (GpuLoopRecord& loop : result.loops) {
       for (size_t position = 0; position < loop.planned_order.size();
@@ -898,6 +920,15 @@ int run_gpu_bandwidth_suite_impl(
             result.measurements[measurement_index];
         measurement.attempted = true;
         loop.realized_order.push_back(measurement.operation);
+        if (hooks.progress != nullptr) {
+          hooks.progress->update(
+              result.counters.validated_measurements,
+              result.counters.planned_measurements,
+              Messages::progress_loop_detail(
+                  loop.loop_index + 1, config.loop_count,
+                  Messages::progress_gpu_operation_label(
+                      gpu_operation_to_string(measurement.operation))));
+        }
         measurement.environment_before = backend.snapshot_environment();
         const AttemptExecution attempt = execute_backend_attempt(
             backend, measurement.work_plan);
@@ -953,6 +984,9 @@ int run_gpu_bandwidth_suite_impl(
     release_backend(backend, result);
     resources_allocated = false;
     update_elapsed();
+    if (hooks.progress != nullptr) {
+      hooks.progress->clear();
+    }
 
     if (!result.checkpoint_failed &&
         write_bounded_checkpoint("terminal") != EXIT_SUCCESS) {

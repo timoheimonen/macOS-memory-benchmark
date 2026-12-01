@@ -33,6 +33,7 @@
 #include "third_party/nlohmann/json.hpp"
 
 class JsonOutputSession;
+class ProgressReporter;
 struct CpuLatencyWorkPlan;
 
 /** Supported sweepable axes for standalone `-L` / `--cpu-latency`. */
@@ -172,13 +173,15 @@ int execute_cpu_latency_run(const CpuLatencyConfig& config,
                             bool print_banner,
                             nlohmann::ordered_json* collected_json = nullptr,
                             std::string* failure_reason = nullptr,
-                            bool* preparation_interrupted = nullptr) noexcept;
+                            bool* preparation_interrupted = nullptr,
+                            ProgressReporter* progress = nullptr) noexcept;
 
 /** Execute one concrete `CpuLatencyConfig` and return its JSON document. */
 int run_cpu_latency_collect(const CpuLatencyConfig& config,
                             nlohmann::ordered_json& result_json,
                             std::string* failure_reason = nullptr,
-                            bool* preparation_interrupted = nullptr);
+                            bool* preparation_interrupted = nullptr,
+                            ProgressReporter* progress = nullptr);
 
 /** Standalone command entrypoint for `-L` / `--cpu-latency`. */
 int run_cpu_latency_mode(int argc, char* argv[]);

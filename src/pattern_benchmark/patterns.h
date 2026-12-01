@@ -33,6 +33,7 @@
 #include "third_party/nlohmann/json.hpp"
 
 class JsonOutputSession;
+class ProgressReporter;
 
 /** Supported sweepable axes for standalone `-P` / `--patterns`. */
 enum class PatternsSweepParameter : uint8_t {
@@ -145,13 +146,15 @@ int execute_patterns_run(const PatternsConfig& config,
                          bool print_banner,
                          nlohmann::ordered_json* collected_json = nullptr,
                          std::string* failure_reason = nullptr,
-                         bool* preparation_interrupted = nullptr) noexcept;
+                         bool* preparation_interrupted = nullptr,
+                         ProgressReporter* progress = nullptr) noexcept;
 
 /** Execute one concrete `PatternsConfig` and return its JSON document. */
 int run_patterns_collect(const PatternsConfig& config,
                          nlohmann::ordered_json& result_json,
                          std::string* failure_reason = nullptr,
-                         bool* preparation_interrupted = nullptr);
+                         bool* preparation_interrupted = nullptr,
+                         ProgressReporter* progress = nullptr);
 
 /** Standalone command entrypoint for `-P` / `--patterns`. */
 int run_patterns_mode(int argc, char* argv[]);

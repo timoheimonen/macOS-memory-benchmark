@@ -28,6 +28,8 @@
 
 #include "core/audit/checkpoint_policy.h"
 #include "core/config/constants.h"
+#include "output/console/messages/messages_api.h"
+#include "output/console/progress_reporter.h"
 #include "utils/cyclic_order.h"
 #include "utils/numeric_utils.h"
 
@@ -502,9 +504,12 @@ int run_cpu_bandwidth_suite(const CpuBandwidthConfig& config,
 
   populate_loop_schedule(config, work_plan, result);
   result.initialized = true;
+  ScopedProgressClear progress_clear(hooks.progress);
 
   // Phase 1: Calibration & excluded warmup.
   const bool explicit_iterations = config.iterations.has_value();
+  const size_t total_phase1_steps =
+      work_plan.active_targets.size() * kCpuBandwidthOperationCount;
   if (explicit_iterations) {
     for (CpuBandwidthTarget target : work_plan.active_targets) {
       const size_t t_idx = cpu_bandwidth_target_index(target);
@@ -528,6 +533,7 @@ int run_cpu_bandwidth_suite(const CpuBandwidthConfig& config,
     }
     assign_frozen_plans_to_measurements(config, work_plan, result);
 
+    size_t warm_step = 0;
     for (CpuBandwidthTarget target : work_plan.active_targets) {
       const size_t t_idx = cpu_bandwidth_target_index(target);
       const CpuBandwidthTargetPlan& tplan = work_plan.targets[t_idx];
@@ -541,6 +547,14 @@ int run_cpu_bandwidth_suite(const CpuBandwidthConfig& config,
           const bool ck_ok = invoke_checkpoint(
               result, CpuBandwidthCheckpointKind::CommandTerminal, hooks);
           return ck_ok ? EXIT_SUCCESS : EXIT_FAILURE;
+        }
+        ++warm_step;
+        if (hooks.progress != nullptr) {
+          hooks.progress->phase_step(
+              ProgressPhase::WarmingUp, warm_step, total_phase1_steps,
+              Messages::progress_target_operation_label(
+                  cpu_bandwidth_target_to_string(target),
+                  cpu_bandwidth_operation_to_string(kOperations[op_i])));
         }
         const size_t plan_ref = *result.frozen_plan_refs[t_idx][op_i];
         double elapsed = 0.0;
@@ -562,6 +576,7 @@ int run_cpu_bandwidth_suite(const CpuBandwidthConfig& config,
     }
   } else {
     // Automatic calibration per (target, op), then freeze and run frozen warmup.
+    size_t cal_step = 0;
     for (CpuBandwidthTarget target : work_plan.active_targets) {
       const size_t t_idx = cpu_bandwidth_target_index(target);
       const CpuBandwidthTargetPlan& tplan = work_plan.targets[t_idx];
@@ -577,6 +592,14 @@ int run_cpu_bandwidth_suite(const CpuBandwidthConfig& config,
           const bool ck_ok = invoke_checkpoint(
               result, CpuBandwidthCheckpointKind::CommandTerminal, hooks);
           return ck_ok ? EXIT_SUCCESS : EXIT_FAILURE;
+        }
+        ++cal_step;
+        if (hooks.progress != nullptr) {
+          hooks.progress->phase_step(
+              ProgressPhase::Calibrating, cal_step, total_phase1_steps,
+              Messages::progress_target_operation_label(
+                  cpu_bandwidth_target_to_string(target),
+                  cpu_bandwidth_operation_to_string(op)));
         }
 
         const size_t max_passes =
@@ -765,6 +788,7 @@ int run_cpu_bandwidth_suite(const CpuBandwidthConfig& config,
     // Freeze plans atomically before loop 0 and run frozen_measurement_warmup.
     assign_frozen_plans_to_measurements(config, work_plan, result);
 
+    size_t warm_step = 0;
     for (CpuBandwidthTarget target : work_plan.active_targets) {
       const size_t t_idx = cpu_bandwidth_target_index(target);
       const CpuBandwidthTargetPlan& tplan = work_plan.targets[t_idx];
@@ -778,6 +802,14 @@ int run_cpu_bandwidth_suite(const CpuBandwidthConfig& config,
           const bool ck_ok = invoke_checkpoint(
               result, CpuBandwidthCheckpointKind::CommandTerminal, hooks);
           return ck_ok ? EXIT_SUCCESS : EXIT_FAILURE;
+        }
+        ++warm_step;
+        if (hooks.progress != nullptr) {
+          hooks.progress->phase_step(
+              ProgressPhase::WarmingUp, warm_step, total_phase1_steps,
+              Messages::progress_target_operation_label(
+                  cpu_bandwidth_target_to_string(target),
+                  cpu_bandwidth_operation_to_string(kOperations[op_i])));
         }
         const size_t plan_ref = *result.frozen_plan_refs[t_idx][op_i];
         double elapsed = 0.0;
@@ -799,6 +831,9 @@ int run_cpu_bandwidth_suite(const CpuBandwidthConfig& config,
   }
 
   // Phase 2: Timed measurement loops in cyclic Latin-square order.
+  if (hooks.progress != nullptr) {
+    hooks.progress->start_determinate(result.counters.planned_measurements);
+  }
   for (auto& loop : result.loops) {
     for (size_t pos = 0; pos < loop.measurement_indexes.size(); ++pos) {
       if (stop_requested(hooks)) {
@@ -848,6 +883,17 @@ int run_cpu_bandwidth_suite(const CpuBandwidthConfig& config,
       row.attempted = true;
       ++result.counters.attempted_measurements;
       loop.realized_order.push_back({row.target, row.operation});
+
+      if (hooks.progress != nullptr) {
+        hooks.progress->update(
+            result.counters.measured_measurements,
+            result.counters.planned_measurements,
+            Messages::progress_loop_detail(
+                loop.loop_index + 1, config.loop_count,
+                Messages::progress_target_operation_label(
+                    cpu_bandwidth_target_to_string(row.target),
+                    cpu_bandwidth_operation_to_string(row.operation))));
+      }
 
       row.execution = execute_cpu_bandwidth_operation(
           config, tplan, op_plan, resources.targets[t_idx], timer, write_seed,

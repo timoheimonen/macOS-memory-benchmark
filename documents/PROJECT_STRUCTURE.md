@@ -596,4 +596,4 @@ only the history policy documented in their own row below.
 |---|---|
 | `.github/pull_request_template.md` | Default pull request description template |
 | `.github/ISSUE_TEMPLATE/bug_report.md` | Structured bug report template |
-| `.github/workflows/pr-tests.yml` | Runs `make test-all` on `macos-26` after installing GoogleTest, for pushes to `development` and pull requests targeting `main` or `development` |
+| `.github/workflows/pr-tests.yml` | Runs `make test-all` on `macos-26` after installing GoogleTest, for pull requests targeting `main` or `development` |

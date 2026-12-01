@@ -32,6 +32,7 @@
 #include "third_party/nlohmann/json.hpp"
 
 class JsonOutputSession;
+class ProgressReporter;
 struct CpuBandwidthWorkPlan;
 
 /** Supported sweepable axes for standalone `-B` / `--cpu-bandwidth`. */
@@ -150,13 +151,15 @@ int execute_cpu_bandwidth_run(const CpuBandwidthConfig& config,
                               bool print_banner,
                               nlohmann::ordered_json* collected_json = nullptr,
                               std::string* failure_reason = nullptr,
-                              bool* preparation_interrupted = nullptr) noexcept;
+                              bool* preparation_interrupted = nullptr,
+                              ProgressReporter* progress = nullptr) noexcept;
 
 /** Execute one concrete `CpuBandwidthConfig` and return its JSON document. */
 int run_cpu_bandwidth_collect(const CpuBandwidthConfig& config,
                               nlohmann::ordered_json& result_json,
                               std::string* failure_reason = nullptr,
-                              bool* preparation_interrupted = nullptr);
+                              bool* preparation_interrupted = nullptr,
+                              ProgressReporter* progress = nullptr);
 
 /** Standalone command entrypoint for `-B` / `--cpu-bandwidth`. */
 int run_cpu_bandwidth_mode(int argc, char* argv[]);

@@ -37,6 +37,8 @@
 #include "core_to_core/core_to_core_latency.h"
 #include "third_party/nlohmann/json.hpp"
 
+class ProgressReporter;
+
 struct ScenarioDescriptor {
   std::string name;
   bool apply_affinity = false;
@@ -84,6 +86,7 @@ struct CoreToCoreRunnerTestHooks {
   std::function<double()> elapsed_seconds;
   std::function<std::string()> utc_timestamp;
   std::optional<mach_timebase_info_data_t> timebase_override;
+  ProgressReporter* progress = nullptr;
 };
 
 std::string classify_core_to_core_duration_quality(double elapsed_seconds);

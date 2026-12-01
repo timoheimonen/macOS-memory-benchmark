@@ -27,6 +27,7 @@
 #include "utils/descriptive_statistics.h"
 
 class JsonOutputSession;
+class ProgressReporter;
 
 enum class GpuMeasurementStatus {
   NotRun = 0,
@@ -160,6 +161,7 @@ struct GpuRunnerTestHooks {
   std::function<bool()> stop_requested;
   std::function<int(const GpuRunResult&)> checkpoint;
   std::function<nlohmann::ordered_json()> build_manifest;
+  ProgressReporter* progress = nullptr;
 };
 
 GpuMemoryBudget calculate_gpu_memory_budget(size_t buffer_size_bytes,

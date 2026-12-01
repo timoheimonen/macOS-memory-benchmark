@@ -35,6 +35,7 @@
 #include "third_party/nlohmann/json.hpp"
 
 class JsonOutputSession;
+class ProgressReporter;
 
 enum class CoreToCoreSweepParameter {
   Count = 0,
@@ -193,7 +194,8 @@ int run_core_to_core_latency(const CoreToCoreLatencyConfig& config,
  */
 int run_core_to_core_latency_collect(
     const CoreToCoreLatencyConfig& config,
-    nlohmann::ordered_json& result_json);
+    nlohmann::ordered_json& result_json,
+    ProgressReporter* progress = nullptr);
 
 /**
  * @brief Parse and run standalone core-to-core mode from main().

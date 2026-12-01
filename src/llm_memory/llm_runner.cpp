@@ -33,6 +33,8 @@
 #include "core/audit/checkpoint_policy.h"
 #include "core/config/constants.h"
 #include "core/signal/signal_handler.h"
+#include "output/console/messages/messages_api.h"
+#include "output/console/progress_reporter.h"
 #include "utils/numeric_utils.h"
 
 LlmColdChecks required_llm_cold_checks(const LlmMemoryWorkPlan& model, LlmScenario scenario) noexcept {
@@ -1249,6 +1251,17 @@ CalibrationOutcome run_excluded(const LlmMemoryWorkPlan& model_plan, const LlmSc
     result.interruption_requested = true;
     return CalibrationOutcome::Interrupted;
   }
+  if (hooks.progress != nullptr) {
+    const ProgressPhase phase =
+        (kind == LlmRunnerTaskKind::Warmup &&
+         purpose == "frozen_measurement_warmup")
+            ? ProgressPhase::WarmingUp
+            : ProgressPhase::Calibrating;
+    hooks.progress->phase_step(
+        phase, scenario_index(task_plan.scenario) + 1, kLlmScenarioCount,
+        Messages::report_llm_memory_scenario_name(
+            llm_scenario_to_string(task_plan.scenario)));
+  }
   const ExcludedTaskOutcome outcome =
       execute_excluded_task(model_plan, task_plan, kind, purpose, backend,
                             result);
@@ -1512,6 +1525,9 @@ int run_measurements(const LlmMemoryWorkPlan& model_plan, LlmBackend& backend,
                      LlmMemoryResult& result,
                      const LlmRunnerHooks& hooks,
                      bool& release_attempted) {
+  if (hooks.progress != nullptr) {
+    hooks.progress->start_determinate(result.counters.planned_measurements);
+  }
   for (LlmLoopRecord& loop : result.loops) {
     for (size_t position = 0; position < kLlmScenarioCount; ++position) {
       if (stop_requested(hooks)) {
@@ -1528,6 +1544,15 @@ int run_measurements(const LlmMemoryWorkPlan& model_plan, LlmBackend& backend,
       measurement.attempted = true;
       ++result.counters.attempted_measurements;
       loop.realized_order[loop.realized_order_count++] = measurement.scenario;
+      if (hooks.progress != nullptr) {
+        hooks.progress->update(
+            result.counters.measured_measurements,
+            result.counters.planned_measurements,
+            Messages::progress_loop_detail(
+                loop.loop_index + 1, result.counters.planned_loops,
+                Messages::report_llm_memory_scenario_name(
+                    llm_scenario_to_string(measurement.scenario))));
+      }
       bool measurement_checkpoint_attempted = false;
       try {
         LlmRunnerTaskContext context;
@@ -2055,6 +2080,7 @@ int run_llm_memory_suite(const LlmMemoryConfig& config,
                          const LlmMemoryWorkPlan& model_plan,
                          LlmBackend& backend, LlmMemoryResult& result,
                          const LlmRunnerHooks& hooks) {
+  ScopedProgressClear progress_clear(hooks.progress);
   bool release_attempted = false;
   try {
     result = LlmMemoryResult{};
@@ -2158,6 +2184,11 @@ int run_llm_memory_suite(const LlmMemoryConfig& config,
     }
 
     if (initialization.status == LlmBackendStatus::NotStarted) {
+      if (hooks.progress != nullptr) {
+        hooks.progress->indeterminate(
+            ProgressPhase::Preparing,
+            Messages::progress_llm_initializing_backend());
+      }
       initialization = backend.initialize(config);
     }
     if (initialization.status == LlmBackendStatus::Unsupported) {
@@ -2209,6 +2240,10 @@ int run_llm_memory_suite(const LlmMemoryConfig& config,
           release_attempted);
     }
 
+    if (hooks.progress != nullptr) {
+      hooks.progress->indeterminate(ProgressPhase::Preparing,
+                                    Messages::progress_llm_preparing_buffers());
+    }
     const LlmBackendLifecycleResult preparation =
         backend.prepare_resources(model_plan);
     if (preparation.status == LlmBackendStatus::Unsupported) {

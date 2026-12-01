@@ -52,6 +52,7 @@
 #include "llm_memory/llm_work_plan.h"
 #include "output/console/messages/messages_api.h"
 #include "output/console/output_printer.h"
+#include "output/console/progress_reporter.h"
 #include "output/json/json_output/json_output_session.h"
 #include "utils/json_utils.h"
 #include "utils/numeric_utils.h"
@@ -1108,7 +1109,8 @@ int execute_llm_memory_run(const LlmMemoryConfig& config,
                            bool install_signal_mask, bool print_banner,
                            nlohmann::ordered_json* collected_json,
                            std::string* failure_reason,
-                           bool* preparation_interrupted) noexcept {
+                           bool* preparation_interrupted,
+                           ProgressReporter* progress = nullptr) noexcept {
   const auto stop_check = []() {
     if (llm_command_hooks_active && active_llm_command_hooks.stop_requested) {
       return active_llm_command_hooks.stop_requested();
@@ -1135,6 +1137,7 @@ int execute_llm_memory_run(const LlmMemoryConfig& config,
   LlmResultMetadata metadata;
   LlmMemoryResult result;
   bool post_run_exception = false;
+  ScopedProgressClear progress_clear(progress);
   try {
     if (print_banner) {
       print_runtime_banner();
@@ -1182,10 +1185,17 @@ int execute_llm_memory_run(const LlmMemoryConfig& config,
       }
     }
 
+    if (progress != nullptr) {
+      progress->indeterminate(ProgressPhase::Preparing,
+                              Messages::progress_llm_planning_layout());
+    }
     LlmMemoryWorkPlanDraft model_draft = prepare_llm_memory_work_plan(
         config, config.available_workers, metadata.available_memory_bytes,
         metadata.page_size_bytes, stop_check);
     if (!model_draft.valid) {
+      if (progress != nullptr) {
+        progress->clear();
+      }
       record_failure(model_draft.reason_code);
       if (collected_json != nullptr &&
           model_draft.reason_code == LlmKvLayoutReason::PREPARATION_INTERRUPTED) {
@@ -1224,6 +1234,9 @@ int execute_llm_memory_run(const LlmMemoryConfig& config,
             preflight_execution.reason_code;
         if (!attach_llm_metal_execution_plan(
                 model_draft, std::move(preflight_execution))) {
+          if (progress != nullptr) {
+            progress->clear();
+          }
           const std::string effective_reason =
               preflight_reason.empty()
                   ? std::string(LlmBackendReason::EXECUTION_PLAN_MISMATCH)
@@ -1250,6 +1263,9 @@ int execute_llm_memory_run(const LlmMemoryConfig& config,
           calculate_llm_json_peak_estimate(
               config, model_draft.auxiliary_preflight);
       if (!metadata.json_peak_estimate.valid) {
+        if (progress != nullptr) {
+          progress->clear();
+        }
         record_failure(metadata.json_peak_estimate.reason_code);
         std::cerr << Messages::error_prefix()
                   << Messages::error_llm_memory_run_failed(std::string(metadata.json_peak_estimate.reason_code))
@@ -1263,6 +1279,9 @@ int execute_llm_memory_run(const LlmMemoryConfig& config,
           !NumericUtils::checked_add(backend_auxiliary.orchestration_auxiliary_bytes,
                                      runner_auxiliary.orchestration_auxiliary_bytes,
                                      runner_and_backend_orchestration_bytes)) {
+        if (progress != nullptr) {
+          progress->clear();
+        }
         const std::string reason_code =
             !backend_auxiliary.valid
                 ? std::string(backend_auxiliary.reason_code)
@@ -1275,6 +1294,9 @@ int execute_llm_memory_run(const LlmMemoryConfig& config,
       if (!NumericUtils::checked_add(runner_and_backend_orchestration_bytes,
                                      metadata.json_peak_estimate.total_bytes,
                                      orchestration_auxiliary_bytes)) {
+        if (progress != nullptr) {
+          progress->clear();
+        }
         record_failure(LlmJsonReason::PEAK_BYTES_OVERFLOW);
         std::cerr << Messages::error_prefix()
                   << Messages::error_llm_memory_run_failed(LlmJsonReason::PEAK_BYTES_OVERFLOW) << std::endl;
@@ -1294,6 +1316,9 @@ int execute_llm_memory_run(const LlmMemoryConfig& config,
                   .planner_storage_bytes,
               command_auxiliary_bytes,
               additional_owned_bytes)) {
+        if (progress != nullptr) {
+          progress->clear();
+        }
         record_failure(LlmRunnerReason::AUXILIARY_BYTES_OVERFLOW);
         std::cerr << Messages::error_prefix()
                   << Messages::error_llm_memory_run_failed(
@@ -1324,6 +1349,9 @@ int execute_llm_memory_run(const LlmMemoryConfig& config,
           orchestration_auxiliary_bytes, stop_check);
     }
     if (!model_plan.valid) {
+      if (progress != nullptr) {
+        progress->clear();
+      }
       record_failure(model_plan.reason_code);
       if (collected_json != nullptr &&
           model_plan.reason_code == LlmKvLayoutReason::PREPARATION_INTERRUPTED) {
@@ -1349,6 +1377,7 @@ int execute_llm_memory_run(const LlmMemoryConfig& config,
 
     LlmRunnerHooks hooks;
     hooks.stop_requested = stop_check;
+    hooks.progress = progress;
     if (output_session != nullptr) {
       hooks.progress_snapshots = output_session->persists_checkpoints();
       hooks.observe_file_writes = [&]() {
@@ -1378,6 +1407,9 @@ int execute_llm_memory_run(const LlmMemoryConfig& config,
     }
     run_status =
         run_llm_memory_suite(config, model_plan, *backend, result, hooks);
+    if (progress != nullptr) {
+      progress->clear();
+    }
     if (!result.initialized) {
       record_failure(result.reason_code);
       if (result.reason_code == LlmBackendReason::TIMER_UNAVAILABLE) {
@@ -1434,11 +1466,17 @@ int execute_llm_memory_run(const LlmMemoryConfig& config,
       std::cerr << Messages::error_prefix() << Messages::error_llm_memory_run_failed(result.reason_code) << std::endl;
     }
   } catch (const std::exception& error) {
+    if (progress != nullptr) {
+      progress->clear();
+    }
     record_failure(LlmRunnerReason::RUNNER_EXCEPTION);
     report_llm_command_exception(error.what());
     run_status = EXIT_FAILURE;
     post_run_exception = result.initialized;
   } catch (...) {
+    if (progress != nullptr) {
+      progress->clear();
+    }
     record_failure(LlmRunnerReason::RUNNER_UNKNOWN_EXCEPTION);
     report_llm_command_exception("");
     run_status = EXIT_FAILURE;
@@ -1525,11 +1563,13 @@ int execute_llm_memory_run(const LlmMemoryConfig& config,
 int run_llm_memory_collect(const LlmMemoryConfig& config,
                            nlohmann::ordered_json& result_json,
                            std::string* failure_reason,
-                           bool* preparation_interrupted) {
+                           bool* preparation_interrupted,
+                           ProgressReporter* progress) {
   return execute_llm_memory_run(config, /*output_session=*/nullptr,
                                 /*install_signal_mask=*/false,
                                 /*print_banner=*/false, &result_json,
-                                failure_reason, preparation_interrupted);
+                                failure_reason, preparation_interrupted,
+                                progress);
 }
 
 int run_llm_memory_mode(int argc, char* argv[]) {
@@ -1602,12 +1642,14 @@ int run_llm_memory_mode(int argc, char* argv[]) {
     }
   }
 
+  ProgressReporter progress;
   return execute_llm_memory_run(config, &*output_session,
                                 /*install_signal_mask=*/true,
                                 /*print_banner=*/true,
                                 /*collected_json=*/nullptr,
                                 /*failure_reason=*/nullptr,
-                                /*preparation_interrupted=*/nullptr);
+                                /*preparation_interrupted=*/nullptr,
+                                &progress);
 }
 
 LlmMemoryConfigValidation validate_llm_memory_config(

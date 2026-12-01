@@ -33,6 +33,7 @@
 #include "core/timing/timer.h"
 #include "output/console/messages/messages_api.h"
 #include "output/console/output_printer.h"
+#include "output/console/progress_reporter.h"
 #include "output/json/json_output/json_output_api.h"
 #include "third_party/nlohmann/json.hpp"
 
@@ -218,18 +219,25 @@ SweepExecutionResult run_tlb_sweep(const TlbAnalysisConfig& base_config,
     run_parameters.push_back(build_assignment_json(assignment));
   }
 
+  ProgressReporter progress;
+  ScopedProgressClear progress_clear(&progress);
+
   SweepExecutionHooks hooks;
   hooks.execute_run = [&](size_t run_index) {
+    progress.clear();
     std::cout << Messages::msg_sweep_run_progress(run_index + 1,
                                                   assignments.size())
               << std::endl;
+    progress.set_prefix(
+        Messages::progress_sweep_prefix(run_index + 1, assignments.size()));
     TlbAnalysisConfig run_config =
         build_run_config(base_config, assignments[run_index]);
     run_config.main_thread_qos = qos_result;
     SweepRunOutcome outcome;
     std::string failure_reason;
     outcome.exit_code = run_tlb_analysis_collect(
-        run_config, outcome.result_json, &failure_reason);
+        run_config, outcome.result_json, &failure_reason, &progress);
+    progress.clear();
     if (outcome.exit_code != EXIT_SUCCESS && outcome.result_json.empty()) {
       outcome.failure_reason = failure_reason.empty()
                                    ? "nested-tlb-run-failed"
