@@ -25,5 +25,8 @@ jobs:
       - name: Install GoogleTest
         run: brew install googletest
 
+      - name: Build
+        run: make -j"$(sysctl -n hw.ncpu)" all test_runner
+
       - name: Run all tests
         run: make test-all
