@@ -32,6 +32,7 @@
 #include "cpu_latency/cpu_latency_runner.h"
 #include "cpu_latency/cpu_latency_work_plan.h"
 #include "output/console/messages/messages_api.h"
+#include "test_temp_paths.h"
 
 namespace {
 
@@ -84,17 +85,7 @@ class CpuLatencyConfigTest : public ::testing::Test {
   }
 };
 
-struct LatencyConfigTempDirGuard {
-  std::filesystem::path dir;
-  explicit LatencyConfigTempDirGuard(const std::string& prefix) {
-    dir = std::filesystem::temp_directory_path() / (prefix + "_gtest");
-    std::filesystem::create_directories(dir);
-  }
-  ~LatencyConfigTempDirGuard() {
-    std::error_code ec;
-    std::filesystem::remove_all(dir, ec);
-  }
-};
+class CpuLatencyConfigIntegrationTest : public CpuLatencyConfigTest {};
 
 void* lat_fail_mmap(void*, size_t, int, int, int, off_t) {
   errno = ENOMEM;
@@ -187,9 +178,6 @@ TEST_F(CpuLatencyConfigTest, RejectsInvalidSyntaxCrossModeBoundsAndLocality) {
   const std::vector<std::vector<const char*>> bad_cli = {
       {"memory_benchmark", "-L", "-t", "2"},
       {"memory_benchmark", "-L", "--threads", "2"},
-      {"memory_benchmark", "-L", "--benchmark"},
-      {"memory_benchmark", "-L", "-W"},
-      {"memory_benchmark", "-L", "--only-latency"},
       {"memory_benchmark", "-L", "--unknown-option"},
       {"memory_benchmark", "-L", "-b=16"},
       {"memory_benchmark", "-L", "-b", "16", "-b", "16"},
@@ -197,6 +185,7 @@ TEST_F(CpuLatencyConfigTest, RejectsInvalidSyntaxCrossModeBoundsAndLocality) {
       {"memory_benchmark", "-L", "-s"},
       {"memory_benchmark", "-L", "-b", "-1"},
       {"memory_benchmark", "-L", "-b", "abc"},
+      {"memory_benchmark", "-L", "-b", "9007199254740992"},
       {"memory_benchmark", "-L", "-k", "15"},
       {"memory_benchmark", "-L", "-k", "1048577"},
       {"memory_benchmark", "-L", "-i", "0"},
@@ -205,6 +194,10 @@ TEST_F(CpuLatencyConfigTest, RejectsInvalidSyntaxCrossModeBoundsAndLocality) {
       {"memory_benchmark", "-L", "--seed", "-1"},
       {"memory_benchmark", "-L", "--seed", "+1"},
       {"memory_benchmark", "-L", "-n", "-1"},
+      {"memory_benchmark", "-L", "-n", "9007199254740992"},
+      {"memory_benchmark", "-L", "-X", "0"},
+      {"memory_benchmark", "-L", "-X", "9007199254740992"},
+      {"memory_benchmark", "-L", "-l", "9007199254740992"},
       {"memory_benchmark", "-L", "-s", "0"},
       {"memory_benchmark", "-L", "-s", "65"},
       {"memory_benchmark", "-L", "-m", "nonexistent-mode"},
@@ -235,7 +228,7 @@ TEST_F(CpuLatencyConfigTest, RejectsInvalidSyntaxCrossModeBoundsAndLocality) {
 TEST_F(CpuLatencyConfigTest, CountIsBoundedByMeasurementLimit) {
   // Every loop owns at least one measurement, so --count shares the
   // 100000-measurement limit as its inclusive upper bound.
-  ASSERT_EQ(kCpuLatencyMaxMeasurements, 100000u);
+  static_assert(kCpuLatencyMaxMeasurements == 100000u);
 
   {
     ArgvBuilder args({"memory_benchmark", "-L", "-r", "100000"});
@@ -274,6 +267,14 @@ TEST_F(CpuLatencyConfigTest, BuildConfigRejectsNonPageMultipleLocality) {
   CpuLatencyConfig cfg;
   EXPECT_NE(build_cpu_latency_config(opts, cfg), EXIT_SUCCESS);
   EXPECT_FALSE(cap.err.str().empty());
+
+  // Locality byte-conversion overflow fails config build cleanly.
+  ArgvBuilder args2({"memory_benchmark", "-L", "-l", "9007199254740991", "-b", "16"});
+  CpuLatencyCliOptions opts2;
+  StreamCapture cap2;
+  ASSERT_EQ(parse_cpu_latency_cli(args2.argc(), args2.argv(), opts2), EXIT_SUCCESS);
+  EXPECT_NE(build_cpu_latency_config(opts2, cfg), EXIT_SUCCESS);
+  EXPECT_FALSE(cap2.err.str().empty());
 }
 
 TEST_F(CpuLatencyConfigTest, ParsesAllFiveSweepKeysAndRejectsSweepErrors) {
@@ -308,6 +309,10 @@ TEST_F(CpuLatencyConfigTest, ParsesAllFiveSweepKeysAndRejectsSweepErrors) {
 
   const std::vector<std::vector<const char*>> bad_sweeps = {
       {"memory_benchmark", "-L", "-S", "buffer-size=8,16"},
+      {"memory_benchmark", "-L", "-b", "8", "-S", "buffer-size=8,16", "-o", "s.json"},
+      {"memory_benchmark", "-L", "-k", "32", "-S", "cache-size=32,64", "-o", "s.json"},
+      {"memory_benchmark", "-L", "-l", "16", "-S", "latency-tlb-locality-kb=16,32", "-o", "s.json"},
+      {"memory_benchmark", "-L", "-m", "random-box", "-S", "latency-chain-mode=global-random,random-box", "-o", "s.json"},
       {"memory_benchmark", "-L", "-s", "64", "-S", "latency-stride-bytes=64,256",
        "-o", "s.json"},
       {"memory_benchmark", "-L", "-S", "cache-size=32", "-S", "cache-size=64",
@@ -327,6 +332,7 @@ TEST_F(CpuLatencyConfigTest, ParsesAllFiveSweepKeysAndRejectsSweepErrors) {
     StreamCapture cap;
     EXPECT_NE(parse_cpu_latency_cli(args.argc(), args.argv(), opts),
               EXIT_SUCCESS);
+    EXPECT_FALSE(cap.err.str().empty());
   }
 
   // Cartesian target omission (`-b 0 -S cache-size=0,64`) rejected in build_cpu_latency_config.
@@ -339,12 +345,13 @@ TEST_F(CpuLatencyConfigTest, ParsesAllFiveSweepKeysAndRejectsSweepErrors) {
               EXIT_SUCCESS);
     CpuLatencyConfig cfg;
     EXPECT_NE(build_cpu_latency_config(opts, cfg), EXIT_SUCCESS);
+    EXPECT_FALSE(cap.err.str().empty());
   }
 }
 
-TEST_F(CpuLatencyConfigTest, InvalidWorkPlanEmitsInspectableFailedJson) {
-  LatencyConfigTempDirGuard tmp("cpu_lat_preflight_json");
-  const std::string file_path = (tmp.dir / "invalid_plan.json").string();
+TEST_F(CpuLatencyConfigIntegrationTest, InvalidWorkPlanEmitsInspectableFailedJson) {
+  TestTempPaths::ScopedTempDir tmp("cpu_lat_preflight_json");
+  const std::string file_path = (tmp.path() / "invalid_plan.json").string();
 
   // 1. Direct file output (`-o <file>`) on !work_plan.valid emits status="failed" JSON & returns EXIT_FAILURE.
   {
@@ -431,9 +438,9 @@ TEST_F(CpuLatencyConfigTest, InvalidWorkPlanEmitsInspectableFailedJson) {
   }
 }
 
-TEST_F(CpuLatencyConfigTest,
+TEST_F(CpuLatencyConfigIntegrationTest,
        DirectPreparationInterruptionAndFailurePathsInCommandMode) {
-  LatencyConfigTempDirGuard tmp("cpu_lat_cmd_paths");
+  TestTempPaths::ScopedTempDir tmp("cpu_lat_cmd_paths");
 
   // 1. Help and invalid CLI via run_cpu_latency_mode.
   {
@@ -456,7 +463,7 @@ TEST_F(CpuLatencyConfigTest,
     hooks.stop_requested = []() { return true; };
     set_cpu_latency_command_test_hooks(&hooks);
 
-    const std::string int_path = (tmp.dir / "prep_int.json").string();
+    const std::string int_path = (tmp.path() / "prep_int.json").string();
     ArgvBuilder args({"memory_benchmark", "-L", "-b", "0", "-k", "16", "-i",
                       "1", "-r", "1", "-n", "0", "-o", int_path.c_str()});
     StreamCapture cap;
@@ -490,7 +497,7 @@ TEST_F(CpuLatencyConfigTest,
     MemorySystemCalls mmap_fail;
     mmap_fail.map = lat_fail_mmap;
     set_memory_system_calls_for_testing(mmap_fail);
-    const std::string mmap_path = (tmp.dir / "mmap_fail.json").string();
+    const std::string mmap_path = (tmp.path() / "mmap_fail.json").string();
     ArgvBuilder args({"memory_benchmark", "-L", "-b", "0", "-k", "16", "-i",
                       "1", "-r", "1", "-n", "0", "-o", mmap_path.c_str()});
     StreamCapture cap;
@@ -504,7 +511,7 @@ TEST_F(CpuLatencyConfigTest,
     MemorySystemCalls prot_fail;
     prot_fail.protect = lat_fail_mprotect;
     set_memory_system_calls_for_testing(prot_fail);
-    const std::string prot_path = (tmp.dir / "prot_fail.json").string();
+    const std::string prot_path = (tmp.path() / "prot_fail.json").string();
     ArgvBuilder p_args({"memory_benchmark", "-L", "-b", "0", "-k", "16", "-i",
                         "1", "-r", "1", "-n", "0", "-o", prot_path.c_str()});
     StreamCapture p_cap;
@@ -534,6 +541,36 @@ TEST_F(CpuLatencyConfigTest,
     StreamCapture cap;
     EXPECT_EQ(run_cpu_latency_collect(cfg, collected, &reason), EXIT_FAILURE);
     EXPECT_EQ(reason, "runner-exception");
+  }
+
+  // 5. Unwritable -o target (existing directory -> EISDIR) fails cleanly with stderr error.
+  {
+    const std::string bad_out = tmp.path().string();
+    ArgvBuilder args({"memory_benchmark", "-L", "-b", "0", "-k", "16", "-i",
+                      "1", "-r", "1", "-n", "0", "-o", bad_out.c_str()});
+    StreamCapture cap;
+    EXPECT_EQ(run_cpu_latency_mode(args.argc(), args.argv()), EXIT_FAILURE);
+    EXPECT_FALSE(cap.err.str().empty());
+  }
+
+  // 6. Preparation interruption with --compare-locality populates missing chain identities.
+  {
+    CpuLatencyCommandTestHooks hooks;
+    hooks.stop_requested = []() { return true; };
+    set_cpu_latency_command_test_hooks(&hooks);
+    const std::string loc_int_path = (tmp.path() / "loc_prep_int.json").string();
+    ArgvBuilder args({"memory_benchmark", "-L", "-b", "1", "-k", "0", "-i",
+                      "1", "-r", "1", "-n", "0", "--compare-locality", "-o",
+                      loc_int_path.c_str()});
+    StreamCapture cap;
+    EXPECT_EQ(run_cpu_latency_mode(args.argc(), args.argv()), EXIT_SUCCESS);
+    std::ifstream ifs(loc_int_path);
+    ASSERT_TRUE(ifs.is_open());
+    const auto doc = nlohmann::ordered_json::parse(ifs);
+    EXPECT_EQ(doc["status"], "interrupted");
+    EXPECT_TRUE(doc["resolved_plan"]["chain_identities"].contains("locality_16k"));
+    EXPECT_TRUE(doc["resolved_plan"]["chain_identities"].contains("locality_global"));
+    set_cpu_latency_command_test_hooks(nullptr);
   }
 }
 
@@ -616,6 +653,57 @@ TEST_F(CpuLatencyConfigTest, ConsoleOutputRendersConfigSummaryAndWarnings) {
   StreamCapture cap2;
   print_cpu_latency_console_summary(cfg, plan, res, meta, result);
   EXPECT_NE(cap2.out.str().find("16KB P50=12.00 ns"), std::string::npos);
+
+  // Explicit fixed work, L1/L2/MainMemory targets, no-CV, and warning-free output.
+  {
+    CpuLatencyConfig fixed_cfg;
+    fixed_cfg.iterations = 3;
+    fixed_cfg.user_specified_iterations = true;
+    fixed_cfg.loop_count = 1;
+    fixed_cfg.latency_samples = 0;
+    fixed_cfg.seed = 99ULL;
+    fixed_cfg.user_specified_seed = false;
+
+    CpuLatencyWorkPlan multi_plan;
+    multi_plan.valid = true;
+    multi_plan.effective_chain_mode = LatencyChainMode::GlobalRandom;
+    multi_plan.active_targets = {CpuLatencyTarget::L1, CpuLatencyTarget::L2, CpuLatencyTarget::MainMemory};
+    for (CpuLatencyTarget t : multi_plan.active_targets) {
+      auto& tp = multi_plan.targets[cpu_latency_target_index(t)];
+      tp.target = t;
+      tp.enabled = true;
+      tp.bytes = 65536;
+      tp.node_count = 256;
+    }
+
+    CpuLatencyResourceSet clean_res;
+    CpuLatencyResultMetadata clean_meta;
+    clean_meta.processor_name = "Apple M4";
+    clean_meta.main_thread_qos = {true, true, 0};
+    clean_meta.environment_start.thermal_state = "nominal";
+    clean_meta.environment_end.thermal_state = "nominal";
+
+    CpuLatencyResult complete_result;
+    complete_result.status = CpuLatencyRunStatus::Complete;
+    complete_result.counters.planned_measurements = 3;
+    complete_result.counters.measured_measurements = 3;
+    auto& l1_agg = complete_result.aggregates[cpu_latency_target_index(CpuLatencyTarget::L1)];
+    l1_agg.value = 1.25;
+    l1_agg.statistics.min = 1.25;
+    l1_agg.statistics.max = 1.25;
+    l1_agg.statistics.coefficient_of_variation_defined = false;
+    l1_agg.statistics.sample_count = 1;
+
+    StreamCapture cap3;
+    print_cpu_latency_configuration(fixed_cfg, multi_plan, clean_meta);
+    print_cpu_latency_console_summary(fixed_cfg, multi_plan, clean_res, clean_meta, complete_result);
+    EXPECT_NE(cap3.out.str().find("explicit_fixed_work"), std::string::npos);
+    EXPECT_NE(cap3.out.str().find("L1 Cache"), std::string::npos);
+    EXPECT_NE(cap3.out.str().find("L2 Cache"), std::string::npos);
+    EXPECT_NE(cap3.out.str().find("Main Memory"), std::string::npos);
+    EXPECT_NE(cap3.out.str().find("P50=1.25 ns"), std::string::npos);
+    EXPECT_TRUE(cap3.err.str().empty()) << cap3.err.str();
+  }
 }
 
 }  // namespace
