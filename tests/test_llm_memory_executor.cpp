@@ -1940,3 +1940,27 @@ TEST_F(LlmMemoryExecutorTest, EachTaskRevalidatesBorrowedPlansAndMaterializedRes
     }
   }
 }
+
+TEST(LlmBackendFactoryTest, CpuBackendLifecycleAndInvalidBackendKind) {
+  EXPECT_EQ(create_llm_backend(static_cast<LlmMemoryBackend>(99)), nullptr);
+
+  std::unique_ptr<LlmBackend> cpu_backend = create_llm_backend(LlmMemoryBackend::Cpu);
+  ASSERT_NE(cpu_backend, nullptr);
+  EXPECT_EQ(cpu_backend->kind(), LlmMemoryBackend::Cpu);
+
+  // Calling resolve_execution_plan or execute_task before initialize() reports NOT_INITIALIZED.
+  LlmMemoryWorkPlan resolved;
+  const LlmBackendLifecycleResult uninit_plan = cpu_backend->resolve_execution_plan(resolved);
+  EXPECT_EQ(uninit_plan.status, LlmBackendStatus::Failed);
+  EXPECT_EQ(uninit_plan.reason_code, LlmBackendReason::NOT_INITIALIZED);
+
+  LlmScenarioWorkPlan dummy_task;
+  const LlmTaskExecutionResult uninit_exec = cpu_backend->execute_task(
+      resolved, dummy_task, {LlmRunnerTaskKind::Measurement, "measured", LlmScenario::WeightsOnly, 0, 0, 0});
+  EXPECT_EQ(uninit_exec.status, LlmTaskExecutionStatus::Failed);
+  EXPECT_EQ(uninit_exec.reason_code, LlmBackendReason::RESOURCES_NOT_PREPARED);
+
+  // Release is idempotent even before initialize().
+  EXPECT_EQ(cpu_backend->release_resources().status, LlmBackendStatus::Ready);
+  EXPECT_EQ(cpu_backend->release_resources().status, LlmBackendStatus::Ready);
+}

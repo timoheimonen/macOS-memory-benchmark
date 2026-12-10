@@ -1318,7 +1318,7 @@ class BuildProvenanceTests(unittest.TestCase):
         environment = {
             "PROVENANCE_" + key: "test" for key in ("CXX", "CXXFLAGS", "TEST_CXXFLAGS", "ASFLAGS", "LDFLAGS")
         }
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(prefix="llm-prov-", dir="/tmp") as directory:
             header = Path(directory) / "manifest.h"
 
             def command(args):
@@ -1342,12 +1342,16 @@ class BuildProvenanceTests(unittest.TestCase):
                 self.assertEqual(header.stat().st_mtime_ns, before)
 
     def test_reader_enforces_structure_and_utf8_limits(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(prefix="llm-reader-", dir="/tmp") as directory:
             path = Path(directory) / "input.json"
             path.write_text("[" * 66 + "0" + "]" * 66)
             with self.assertRaises(verifier.Rejected) as caught:
                 verifier.load(path)
             self.assertEqual(caught.exception.reason, "unsupported-structure-limit")
+            path.write_text('{"schema_version": 2, "x": NaN}')
+            with self.assertRaises(verifier.Rejected) as caught:
+                verifier.load(path)
+            self.assertEqual(caught.exception.reason, "nonfinite-json-number")
             path.write_bytes("{}".encode("utf-16"))
             with self.assertRaises(UnicodeError):
                 verifier.load(path)

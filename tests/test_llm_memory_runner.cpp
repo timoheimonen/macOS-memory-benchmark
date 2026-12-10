@@ -26,6 +26,7 @@
 #include "llm_memory/llm_cpu_backend.h"
 #include "llm_memory/llm_metal_backend.h"
 #include "llm_memory/llm_runner.h"
+#include "llm_memory/llm_sweep_runner.h"
 #include "utils/numeric_utils.h"
 
 namespace {
@@ -2098,5 +2099,42 @@ TEST(LlmMemoryRunnerTest, BoundedSnapshotsObservePriorWritersAndDoNotSortBetween
         EXPECT_EQ(aggregate.effective_model_payload_gb_s.statistics.sample_count, count);
       }
     }
+  }
+}
+
+TEST(LlmMemoryRunnerTest, ResourceReleaseFailurePropagatesAndSweepRunCountHandlesAxes) {
+  // 1. Resource release failure is surfaced as RESOURCE_RELEASE_FAILED and makes run unaccepted.
+  {
+    const auto config = explicit_config(1, 1);
+    const auto model = build_runner_admitted_plan(config);
+    ASSERT_TRUE(model.valid);
+    FakeLlmBackend backend;
+    backend.release = {LlmBackendStatus::Failed, LlmBackendReason::RESOURCE_RELEASE_FAILED};
+    LlmMemoryResult result;
+    EXPECT_EQ(run_llm_memory_suite(config, model, backend, result), EXIT_FAILURE);
+    EXPECT_FALSE(result.run_accepted);
+    EXPECT_EQ(result.reason_code, LlmBackendReason::RESOURCE_RELEASE_FAILED);
+  }
+
+  // 2. calculate_llm_sweep_run_count handles empty, multi-axis, and empty-values specs.
+  {
+    LlmMemoryConfig sweep_cfg;
+    EXPECT_EQ(calculate_llm_sweep_run_count(sweep_cfg), 1u);
+
+    sweep_cfg.run_sweep = true;
+    sweep_cfg.sweep_specs.push_back(LlmSweepSpec{
+        LlmSweepParameter::ContextTokens,
+        "context-tokens",
+        {LlmSweepValue{"64", 64}, LlmSweepValue{"128", 128}},
+    });
+    sweep_cfg.sweep_specs.push_back(LlmSweepSpec{
+        LlmSweepParameter::KvBlockTokens,
+        "kv-block-tokens",
+        {LlmSweepValue{"16", 16}, LlmSweepValue{"32", 32}, LlmSweepValue{"64", 64}},
+    });
+    EXPECT_EQ(calculate_llm_sweep_run_count(sweep_cfg), 6u);
+
+    sweep_cfg.sweep_specs.push_back(LlmSweepSpec{LlmSweepParameter::PromptTokens, "prompt-tokens", {}});
+    EXPECT_EQ(calculate_llm_sweep_run_count(sweep_cfg), 0u);
   }
 }
