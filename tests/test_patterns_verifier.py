@@ -779,6 +779,8 @@ class PatternsVerifierTests(unittest.TestCase):
             ("calibration-invalid", mutate_explicit_multi_warmup, False),
             ("metric-null", lambda d: d["measurements"][0]["execution"]["timing"].update(diagnostic_elapsed_seconds=0.123), False),
             ("plan-invalid", lambda d: d["resolved_plan"].update(valid=False), False),
+            ("unsupported-plan-limit", lambda d: d["resolved_plan"].update(operation_plans=[d["resolved_plan"]["operation_plans"][0]] * 4097), True),
+            ("unsupported-measurement-limit", lambda d: d.update(measurements=[d["measurements"][0]] * 100001), True),
         ]
         for idx, (reason, mutate, unsup) in enumerate(cases):
             with self.subTest(idx=idx, reason=reason):
@@ -869,6 +871,16 @@ class PatternsVerifierTests(unittest.TestCase):
             doc["build_manifest"]["binary_sha256"] = None
             doc["build_manifest"]["status"] = "partial"
             self.assert_reason(doc, "binary-hash-unavailable", binary=bin_path)
+
+            # Verify stdin ('-') CLI transport.
+            stdin_res = subprocess.run(
+                [sys.executable, str(ROOT / "script-examples/verify_patterns_result.py"), "-"],
+                input=json.dumps(load_fixture(COMPLETE_FIXTURE)),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(stdin_res.returncode, 0, stdin_res.stdout + stdin_res.stderr)
+            self.assertTrue(json.loads(stdin_res.stdout)["run_accepted"])
 
     @staticmethod
     def _strip_cli_flag(argv, flag):
