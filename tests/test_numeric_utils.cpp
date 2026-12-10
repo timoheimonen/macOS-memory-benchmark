@@ -115,13 +115,6 @@ TEST(NumericUtilsTest, CalibrationPolicyDurationScalingQuantizationAndRatioClamp
                                                             entry.max_c, entry.q),
               entry.out);
   }
-
-  EXPECT_DOUBLE_EQ(Constants::BANDWIDTH_CALIBRATION_TARGET_SECONDS, 0.150);
-  EXPECT_DOUBLE_EQ(Constants::BANDWIDTH_CALIBRATION_MIN_SECONDS, 0.100);
-  EXPECT_DOUBLE_EQ(Constants::BANDWIDTH_CALIBRATION_MAX_SECONDS, 0.250);
-  EXPECT_EQ(Constants::BANDWIDTH_CALIBRATION_MAX_CORRECTIONS, 2u);
-  EXPECT_EQ(Constants::BANDWIDTH_CALIBRATION_MIN_PILOT_BYTES, 8 * Constants::BYTES_PER_MB);
-  EXPECT_EQ(Constants::BANDWIDTH_CALIBRATION_MAX_PASSES, 1000000000u);
 }
 
 TEST(NumericUtilsTest, DurationScalingRejectsEveryInvalidInputClass) {

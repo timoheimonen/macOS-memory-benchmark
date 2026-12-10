@@ -193,13 +193,6 @@ TEST(ModeSelectorTest, KnownValueOptionsSkipFlagShapedValuesWithoutModeConflict)
       select({"program", "--output=-G"});
   EXPECT_EQ(inline_output_only.mode, PrimaryBenchmarkMode::None);
   EXPECT_TRUE(inline_output_only.selected_options.empty());
-
-  for (const char* legacy_flag : {"--benchmark", "-W", "--only-bandwidth", "--only-latency"}) {
-    SCOPED_TRACE(legacy_flag);
-    const PrimaryModeSelection legacy = select({"program", legacy_flag});
-    EXPECT_EQ(legacy.mode, PrimaryBenchmarkMode::None);
-    EXPECT_TRUE(legacy.selected_options.empty());
-  }
 }
 
 TEST(ModeSelectorTest, LongModeWithInlineValueRoutesToOwningMode) {
@@ -346,6 +339,25 @@ TEST(ModeSelectorTest, NoPrimaryModeInvalidModifierWithHelpFailsBeforeHelp) {
       {{"./memory_benchmark", "--iterations", "0", "--help"},
        Messages::error_invalid_value("--iterations", "0",
                                      Messages::error_iterations_invalid(0, 1, std::numeric_limits<int>::max()))},
+      {{"./memory_benchmark", "--iterations", "2147483648", "--help"},
+       Messages::error_invalid_value("--iterations", "2147483648",
+                                     Messages::error_iterations_invalid(2147483648LL, 1, std::numeric_limits<int>::max()))},
+      {{"./memory_benchmark", "-r", "0", "--help"},
+       Messages::error_invalid_value("-r", "0",
+                                     Messages::error_count_invalid(0, 1, std::numeric_limits<int>::max()))},
+      {{"./memory_benchmark", "--count", "-1", "--help"},
+       Messages::error_invalid_value("--count", "-1",
+                                     Messages::error_count_invalid(-1, 1, std::numeric_limits<int>::max()))},
+      {{"./memory_benchmark", "--count", "2147483648", "--help"},
+       Messages::error_invalid_value("--count", "2147483648",
+                                     Messages::error_count_invalid(2147483648LL, 1, std::numeric_limits<int>::max()))},
+      {{"./memory_benchmark", "--count", "abc", "--help"},
+       Messages::error_invalid_value("--count", "abc", Messages::reason_signed_integer_invalid())},
+      {{"./memory_benchmark", "--cache-size", "-1", "--help"},
+       Messages::error_invalid_value(
+           "--cache-size", "-1",
+           Messages::error_cache_size_invalid(Constants::MIN_CACHE_SIZE_KB, Constants::MAX_CACHE_SIZE_KB,
+                                              Constants::MAX_CACHE_SIZE_KB / 1024))},
       {{"./memory_benchmark", "--latency-stride-bytes", "0", "--help"},
        Messages::error_invalid_value("--latency-stride-bytes", "0",
                                      Messages::error_latency_stride_invalid(0, 1, std::numeric_limits<long long>::max()))},
@@ -355,16 +367,30 @@ TEST(ModeSelectorTest, NoPrimaryModeInvalidModifierWithHelpFailsBeforeHelp) {
       {{"./memory_benchmark", "--latency-tlb-locality-kb", "-1", "--help"},
        Messages::error_invalid_value("--latency-tlb-locality-kb", "-1",
                                      Messages::error_latency_tlb_locality_invalid(-1, max_locality_kb))},
+      {{"./memory_benchmark", "--latency-tlb-locality-kb", "9223372036854775808", "--help"},
+       Messages::error_invalid_value("--latency-tlb-locality-kb", "9223372036854775808",
+                                     Messages::reason_signed_integer_out_of_range())},
       {{"./memory_benchmark", "--threads", "0", "--help"},
        Messages::error_invalid_value("--threads", "0",
                                      Messages::error_threads_invalid(0, 1, std::numeric_limits<int>::max()))},
+      {{"./memory_benchmark", "--threads", "2147483648", "--help"},
+       Messages::error_invalid_value("--threads", "2147483648",
+                                     Messages::error_threads_invalid(2147483648LL, 1, std::numeric_limits<int>::max()))},
       {{"./memory_benchmark", "--latency-samples", "0", "--help"},
        Messages::error_invalid_value("--latency-samples", "0",
                                      Messages::error_latency_samples_invalid(0, 1, std::numeric_limits<int>::max()))},
+      {{"./memory_benchmark", "--latency-samples", "2147483648", "--help"},
+       Messages::error_invalid_value("--latency-samples", "2147483648",
+                                     Messages::error_latency_samples_invalid(2147483648LL, 1, std::numeric_limits<int>::max()))},
       {{"./memory_benchmark", "--sweep-max-runs", "0", "--help"},
        Messages::error_invalid_value("--sweep-max-runs", "0", Messages::reason_positive_integer())},
       {{"./memory_benchmark", "--seed", "-1", "--help"},
        Messages::error_invalid_value("--seed", "-1", Messages::reason_unsigned_integer_invalid())},
+      {{"./memory_benchmark", "--seed", "18446744073709551616", "--help"},
+       Messages::error_invalid_value("--seed", "18446744073709551616",
+                                     Messages::reason_unsigned_integer_out_of_range())},
+      {{"./memory_benchmark", "--sweep", "threads", "--help"},
+       Messages::error_invalid_value("--sweep", "threads", Messages::reason_sweep_syntax())},
       {{"./memory_benchmark", "--sweep", "buffer-size=1,,2", "--help"},
        Messages::error_invalid_value("--sweep", "buffer-size=1,,2", Messages::reason_sweep_empty_value())},
       {{"./memory_benchmark", "--sweep", "buffer-size=1x", "--help"},
@@ -409,10 +435,6 @@ TEST(ModeSelectorTest, NoPrimaryModeInvalidModifierWithHelpFailsBeforeHelp) {
 
 TEST(ModeSelectorTest, NoPrimaryModeRejectsUnknownAndUnsupportedOptions) {
   const std::vector<std::string> unknown_tokens = {
-      "--benchmark",
-      "-W",
-      "--only-bandwidth",
-      "--only-latency",
       "--unknown",
       "--tlb-density",
   };

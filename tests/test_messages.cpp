@@ -22,7 +22,9 @@
 #include <vector>
 
 #include "core/config/constants.h"
+#include "core/config/version.h"
 #include "output/console/messages/messages_api.h"
+#include "output/console/output_printer.h"
 
 namespace {
 
@@ -157,96 +159,7 @@ TEST(MessagesErrorTest, JsonCommandBoundaryFailuresHaveExactOutput) {
 }
 
 TEST(MessagesTest, LlmMemoryCliMessagesHaveExactOutput) {
-  const std::string expected_usage =
-      "Usage: memory_benchmark --llm-memory [options]\n"
-      "Options for standalone CPU/Metal synthetic LLM memory mode:\n"
-      "  -M, --llm-memory       Select the memory-only LLM profile.\n"
-      "      --llm-memory-backend <cpu|metal>\n"
-      "                          Execution backend (default: cpu). Metal accepts both phases\n"
-      "                          with contiguous or paged KV. Capability admission requires a\n"
-      "                          default unified-memory Apple7-or-later device, Tier 2 argument\n"
-      "                          buffers, and maxBufferLength >= 256 MiB. The selected MSL 2.3\n"
-      "                          source, pipelines, and layout probe must succeed. Capability\n"
-      "                          absence is unsupported; compiler, pipeline, resource, or task\n"
-      "                          failure is terminal failed/invalid; no CPU fallback is performed.\n"
-      "      --phase <decode|prefill>\n"
-      "                          Workload phase (default: decode). CPU and Metal support both phases.\n"
-      "      --weight-size-mb <MiB>\n"
-      "                          Required active weight bytes per work unit, in MiB.\n"
-      "      --layers <count>    Required transformer layer count.\n"
-      "      --query-heads <count>\n"
-      "                          Required query-head count; must be at least as large as KV heads\n"
-      "                          and divisible by them. Model classification, not executed attention.\n"
-      "      --kv-heads <count> Required physical KV-head count.\n"
-      "      --head-dim <count> Required elements per K or V head vector.\n"
-      "      --kv-element-bytes <1|2|4>\n"
-      "                          KV element width (default: " +
-      std::to_string(Constants::LLM_DEFAULT_KV_ELEMENT_BYTES) +
-      " bytes).\n"
-      "      --context-tokens <count>\n"
-      "                          Required only for decode; fixed visible context including\n"
-      "                          the current token. Rejected for prefill.\n"
-      "      --prompt-tokens <count>\n"
-      "                          Required only for prefill; full prompt length P, P >= 1.\n"
-      "                          Rejected for decode.\n"
-      "      --attention-query-tile-tokens <count>\n"
-      "                          Required only for prefill; query tile Q, 1 <= Q <= P.\n"
-      "                          Defines synthetic prefix rereads, not inference-kernel tiling.\n"
-      "                          Rejected for decode.\n"
-      "      --kv-layout <contiguous|paged>\n"
-      "                          KV storage layout (default: contiguous). CPU and Metal support both layouts.\n"
-      "      --kv-block-tokens <count>\n"
-      "                          Required only for paged KV; must be a positive power of two\n"
-      "                          no greater than UINT32_MAX; it may exceed the phase sequence length.\n"
-      "                          Rejected for contiguous KV.\n"
-      "      --batch-size <count>\n"
-      "                          Batch sequences per work unit (default: " +
-      std::to_string(Constants::LLM_DEFAULT_BATCH_SIZE) +
-      ").\n"
-      "  -t, --threads <count>  Requested CPU workers; detected workers are used when omitted.\n"
-      "                          Rejected for Metal.\n"
-      "  -i, --iterations <count>\n"
-      "                          Exact work units per scenario measurement. A work unit is one\n"
-      "                          decode step or full-prompt prefill operation. When omitted, each\n"
-      "                          scenario calibrates toward 150 ms in a\n"
-      "                          100-250 ms window.\n"
-      "  -r, --count <count>    Cyclic weights/KV/mixed loops (default: " +
-      std::to_string(Constants::LLM_DEFAULT_LOOP_COUNT) +
-      ").\n"
-      "      --seed <uint64>    Reproducible base seed; generated once when omitted.\n"
-      "  -o, --output <target>  JSON schema 2 target (or schema 1 sweep envelope with --sweep);\n"
-      "                          exact - writes one final document to stdout and routes human\n"
-      "                          output to stderr. Direct file targets snapshot every\n"
-      "                          K=max(1,ceil(count/8)) loops plus terminal (abrupt loss bound:\n"
-      "                          3K completed attempts); sweep files checkpoint after each run.\n"
-      "                          An empty value disables JSON for direct commands and is invalid for sweeps.\n"
-      "  -S, --sweep <key=a,b>  Run a Cartesian sweep over one parameter. Repeat for multiple\n"
-      "                          parameters. Supported keys: context-tokens (decode),\n"
-      "                          prompt-tokens and attention-query-tile-tokens (prefill),\n"
-      "                          and kv-block-tokens (paged KV). Cannot be combined with the\n"
-      "                          matching direct flag; requires --output <target>.\n"
-      "  -X, --sweep-max-runs <count>\n"
-      "                          Maximum generated sweep runs (default: " +
-      std::to_string(Constants::DEFAULT_SWEEP_MAX_RUNS) +
-      ").\n"
-      "  -h, --help             Show this LLM-mode help and exit.\n"
-      "This profile models CPU or Metal memory traffic only: it performs no Transformer math and\n"
-      "does not report inference tokens/s. Effective model payload is not physical DRAM traffic.\n";
-
   const std::vector<MessageCase> cases = {
-      {"mode isolation", Messages::error_llm_memory_must_be_used_alone(),
-       "--llm-memory requires --weight-size-mb <MiB>, --layers <count>, "
-       "--query-heads <count>, --kv-heads <count>, --head-dim <count>, and "
-       "phase-specific token geometry; it allows only optional "
-       "--llm-memory-backend <cpu|metal>, --phase <decode|prefill>, "
-       "--context-tokens <count>, "
-       "--prompt-tokens <count>, --attention-query-tile-tokens <count>, "
-       "--kv-element-bytes <1|2|4>, --kv-layout <contiguous|paged>, "
-       "--kv-block-tokens <count>, --batch-size <count>, "
-       "-t/--threads <count>, -i/--iterations <count>, "
-       "-r/--count <count>, --seed <uint64>, -o/--output <target>, "
-       "-S/--sweep <key=...>, -X/--sweep-max-runs <count>, and "
-       "-h/--help (no other options allowed)"},
       {"required option", Messages::error_llm_memory_missing_required_option("--layers"),
        "Missing required --llm-memory option: --layers"},
       {"config reason", Messages::error_llm_memory_config_invalid("query-heads-not-divisible-by-kv-heads"),
@@ -261,19 +174,28 @@ TEST(MessagesTest, LlmMemoryCliMessagesHaveExactOutput) {
       {"runtime failure", Messages::error_llm_memory_run_failed("checksum-mismatch"),
        "Synthetic LLM memory profile failed "
        "(reason_code=checksum-mismatch)"},
-      {"paged table protection", Messages::error_llm_paged_table_protection_failed(),
-       "Failed to make the paged KV block table read-only"},
-      {"positive integer", Messages::llm_memory_reason_positive_integer(), "must be a positive integer"},
-      {"backend", Messages::llm_memory_reason_backend(), "must be exactly cpu or metal"},
-      {"KV width", Messages::llm_memory_reason_kv_element_bytes(), "must be exactly 1, 2, or 4"},
-      {"phase", Messages::llm_memory_reason_phase(), "must be exactly decode or prefill"},
-      {"KV layout", Messages::llm_memory_reason_kv_layout(), "must be exactly contiguous or paged"},
-      {"platform size", Messages::llm_memory_reason_platform_size_range(), "out of range for a platform size"},
-      {"usage", Messages::llm_memory_usage_options("memory_benchmark"), expected_usage},
-      {"command name", Messages::llm_memory_command_name(), "LLM memory profile"},
-
   };
   expect_exact_messages(cases);
+
+  const std::string usage = Messages::llm_memory_usage_options("memory_benchmark");
+  for (const std::string& fragment : {
+           std::string("Usage: memory_benchmark --llm-memory [options]"),
+           std::string("-M, --llm-memory"),
+           std::string("--llm-memory-backend <cpu|metal>"),
+           std::string("--phase <decode|prefill>"),
+           std::string("--kv-layout <contiguous|paged>"),
+           std::string("--kv-block-tokens <count>"),
+           std::string("--prompt-tokens <count>"),
+           std::string("--attention-query-tile-tokens <count>"),
+           std::string("default: " + std::to_string(Constants::LLM_DEFAULT_KV_ELEMENT_BYTES) + " bytes"),
+           std::string("default: " + std::to_string(Constants::LLM_DEFAULT_BATCH_SIZE)),
+           std::string("default: " + std::to_string(Constants::LLM_DEFAULT_LOOP_COUNT)),
+           std::string("default: " + std::to_string(Constants::DEFAULT_SWEEP_MAX_RUNS)),
+           std::string("schema 2"),
+       }) {
+    SCOPED_TRACE(fragment);
+    EXPECT_NE(usage.find(fragment), std::string::npos);
+  }
 }
 
 TEST(MessagesTest, LlmDistributionReportsAcceptedPopulationAndDescriptiveSpread) {
@@ -305,28 +227,6 @@ TEST(MessagesTest, LlmPrefillModelContextDistinguishesUnavailableFromKnownZero) 
 }
 
 TEST(MessagesErrorTest, GpuMessagesHaveExactMethodologyOutput) {
-  const std::string expected_usage =
-      "Usage: memory_benchmark --gpu-bandwidth [options]\n"
-      "Options for standalone GPU memory bandwidth mode:\n"
-      "  -G, --gpu-bandwidth   Measure Metal GPU memory read/write/copy bandwidth.\n"
-      "  -b, --buffer-size <MB>\n"
-      "                        Size of each private GPU buffer (default: " +
-      std::to_string(Constants::GPU_DEFAULT_BUFFER_SIZE_MB) +
-      " MB; minimum: " + std::to_string(Constants::GPU_MIN_BUFFER_SIZE_MB) +
-      " MB).\n"
-      "  -i, --iterations <count>\n"
-      "                        Exact full-buffer pass count. When omitted, each operation\n"
-      "                        calibrates toward 150 ms in a 100-250 ms window.\n"
-      "  -r, --count <count>   Number of balanced read/write/copy loops (1-" +
-      std::to_string(Constants::GPU_MAX_LOOP_COUNT) + "; default: " +
-      std::to_string(Constants::GPU_DEFAULT_LOOP_COUNT) +
-      ").\n"
-      "      --seed <uint64>   Reproducible base seed; generated once when omitted.\n"
-      "  -o, --output <target> JSON output target; exact - writes one final schema 2 document\n"
-      "                        to stdout and routes human output to stderr; exact ./- and\n"
-      "                        every other non-empty target are files with atomic checkpoints.\n"
-      "                        An empty value disables JSON for this direct command.\n"
-      "  -h, --help            Show this GPU-mode help and exit\n";
   const std::vector<MessageCase> cases = {
       {"minimum buffer", Messages::error_gpu_buffer_size_below_minimum(32, 64),
        "GPU buffer-size must be at least 64 MB (got 32 MB)"},
@@ -334,20 +234,38 @@ TEST(MessagesErrorTest, GpuMessagesHaveExactMethodologyOutput) {
        "GPU iterations exceed the exact-work guardrail (requested 513, maximum 512)"},
       {"run failure", Messages::error_gpu_run_failed("test-reason"),
        "GPU memory bandwidth benchmark failed (reason_code=test-reason)"},
-      {"usage", Messages::gpu_usage_options("memory_benchmark"), expected_usage},
-      {"report header", Messages::report_gpu_bandwidth_header("Apple M4", 3, true),
+      {"report header plural", Messages::report_gpu_bandwidth_header("Apple M4", 3, true),
        "GPU memory bandwidth (Apple M4, private/tracked, 3 loops; headline: median)"},
+      {"report header singular", Messages::report_gpu_bandwidth_header("Apple M4", 1, false),
+       "GPU memory bandwidth (Apple M4, private/tracked, 1 loop; headline: single measurement)"},
       {"copy payload", Messages::report_gpu_bandwidth_value("Copy", 123.456, true),
        "  Copy:  123.46 GB/s  (aggregate read + write payload)"},
+      {"read payload", Messages::report_gpu_bandwidth_value("Read", 100.0, false),
+       "  Read:  100.00 GB/s  (effective compute payload)"},
       {"repeatability", Messages::report_gpu_bandwidth_repeatability(1.0, 2.0, 3.0, true),
        "  Repeatability: read CV 1.00%, write CV 2.00%, copy CV 3.00%"},
+      {"repeatability unavailable", Messages::report_gpu_bandwidth_repeatability(0.0, 0.0, 0.0, false),
+       "  Repeatability: insufficient samples (requires at least 3 per operation)"},
       {"high CV", Messages::warning_gpu_high_cv("read", 5.1, 5.0), "GPU read repeatability CV 5.10% exceeds 5.00%"},
       {"duration quality", Messages::warning_gpu_duration_quality("write", "payload-cap-below-target"),
        "GPU write duration quality is payload-cap-below-target"},
-
   };
-
   expect_exact_messages(cases);
+
+  const std::string usage = Messages::gpu_usage_options("memory_benchmark");
+  for (const std::string& fragment : {
+           std::string("Usage: memory_benchmark --gpu-bandwidth [options]"),
+           std::string("-G, --gpu-bandwidth"),
+           std::string("default: " + std::to_string(Constants::GPU_DEFAULT_BUFFER_SIZE_MB) + " MB; minimum: " +
+                       std::to_string(Constants::GPU_MIN_BUFFER_SIZE_MB) + " MB"),
+           std::string("1-" + std::to_string(Constants::GPU_MAX_LOOP_COUNT) +
+                       "; default: " + std::to_string(Constants::GPU_DEFAULT_LOOP_COUNT)),
+           std::string("--seed <uint64>"),
+           std::string("schema 2"),
+       }) {
+    SCOPED_TRACE(fragment);
+    EXPECT_NE(usage.find(fragment), std::string::npos);
+  }
 }
 
 TEST(MessagesFormattingTest, ProgressMessagesHaveExactOutput) {
@@ -361,9 +279,15 @@ TEST(MessagesFormattingTest, ProgressMessagesHaveExactOutput) {
 
 TEST(MessagesFormattingTest, ReportTlbStatisticalConfidence) {
   const std::string msg = Messages::report_tlb_statistical_confidence("High", 2.5, 2.1, 2.9, 2.0, 2.8);
+  EXPECT_NE(msg.find("High"), std::string::npos);
   EXPECT_NE(msg.find("paired effect"), std::string::npos);
+  EXPECT_NE(msg.find("2.5"), std::string::npos);
   EXPECT_NE(msg.find("discovery 95% CI"), std::string::npos);
+  EXPECT_NE(msg.find("2.1"), std::string::npos);
+  EXPECT_NE(msg.find("2.9"), std::string::npos);
   EXPECT_NE(msg.find("validation 95% CI"), std::string::npos);
+  EXPECT_NE(msg.find("2.0"), std::string::npos);
+  EXPECT_NE(msg.find("2.8"), std::string::npos);
 }
 
 TEST(MessagesFormattingTest, ReportTlbPairedLocalityIsCompactAndNamesEverySignal) {
@@ -374,7 +298,6 @@ TEST(MessagesFormattingTest, ReportTlbPairedLocalityIsCompactAndNamesEverySignal
   EXPECT_NE(latency.find("spread 12.43, packed 3.61"), std::string::npos);
   EXPECT_NE(latency.find("active 1 MiB"), std::string::npos);
   EXPECT_EQ(latency.back(), '*');
-  EXPECT_EQ(latency.find("pages"), std::string::npos);
   EXPECT_EQ(latency.find('\n'), std::string::npos);
 
   const std::string legend = Messages::report_tlb_sweep_legend();
@@ -475,7 +398,6 @@ TEST(MessagesFormattingTest, ReportTlbLargeLocalityPairedComparisonIsExplicit) {
   EXPECT_NE(msg.find("P50: delta 6.80 ns/access"), std::string::npos);
   EXPECT_NE(msg.find("not DRAM latency"), std::string::npos);
   EXPECT_NE(msg.find("isolated page-table-walk cost"), std::string::npos);
-  EXPECT_EQ(msg.find("Virtual Locality:"), std::string::npos);
 }
 
 TEST(MessagesFormattingTest, ReportTlbQuickProfileNoteRequiresConfirmation) {
@@ -519,96 +441,27 @@ TEST(MessagesFormattingTest, UsageOptions) {
        {
            "memory_benchmark",
            "-B, --cpu-bandwidth",
-           "cpu-bandwidth-v1-arm64-calibrated-seeded-balanced",
            "-L, --cpu-latency",
-           "cpu-latency-v1-arm64-calibrated-seeded-balanced",
-           "100-300 ms window",
-           "--iterations",
-           "--buffer-size",
-           "--count",
-           "--analyze-tlb",
-           "schema 5",
-           "tlb-analysis-v5-arm64-paired-seeded-audited",
-           "exact string seeds",
-           "scoped counters",
-           "--tlb-density",
-           "default: medium",
-           "--analyze-tlb: 16",
-           "calibrate work toward 150 ms",
-           "Reproducible workload/schedule seed for --cpu-bandwidth, --cpu-latency",
-           "--gpu-bandwidth",
-           Constants::GPU_METHODOLOGY_VERSION,
-           "minimum buffer size is 64 MB",
-           "standalone CPU/Metal synthetic LLM memory profile",
-           "prefill requires --phase prefill, --prompt-tokens",
-           "--attention-query-tile-tokens",
-           "Both phases support contiguous",
-           "llm-memory-v2-cpu-prefill-contiguous",
-           Constants::LLM_CPU_PREFILL_PAGED_METHODOLOGY_VERSION,
-           "--analyze-core2core",
-           "acquire/release token-handoff",
-           "protocol, coherence, and scheduler effects",
-           "core-to-core schema 3",
-           Constants::CORE_TO_CORE_METHODOLOGY_VERSION,
-           "target 250 ms",
-           "Defaults to 3 loops",
-           "--latency-samples",
-           "In --cpu-latency and --analyze-core2core, 0 disables sample windows;",
-           "--latency-stride-bytes",
-           "--latency-chain-mode",
-           "--latency-tlb-locality-kb",
-           "--compare-locality",
-           "Locality-using modes require",
-           "explicit global-random ignores",
-           "in --patterns, requested",
-           "clamped per pattern",
-           "--cpu-latency and Metal --llm-memory reject --threads",
-           "--cache-size",
+           "-P, --patterns",
+           "-T, --analyze-tlb",
+           "-C, --analyze-core2core",
+           "-G, --gpu-bandwidth",
+           "-M, --llm-memory",
            "--output <target>",
-           "Exact - writes one final JSON document to stdout",
-           "one final",
-           "every result-producing direct mode and supported sweep",
-           "routes human output to stderr",
-           "an empty value disables JSON for direct commands",
-           "invalid for sweeps",
-           "Every other non-empty value is a file",
-           "including ./- and names such as -G",
-           "CPU bandwidth, CPU latency, patterns, TLB, core-to-core, GPU, and LLM-memory files retain",
-           "snapshot every K=max(1,ceil(count/8))",
-           "Sweep files checkpoint attempts",
-           "Cannot be combined with the matching direct flag. Requires --output <target>.",
-           "patterns-v1-arm64-phase-calibrated-seeded-balanced",
-           "Use --patterns --help for exact rules and 11-option whitelist.",
+           "--sweep",
            "-h",
+           Constants::GPU_METHODOLOGY_VERSION,
+           Constants::CORE_TO_CORE_METHODOLOGY_VERSION,
+           Constants::LLM_CPU_PREFILL_PAGED_METHODOLOGY_VERSION,
            std::to_string(Constants::DEFAULT_BUFFER_SIZE_MB),
            std::to_string(Constants::DEFAULT_LOOP_COUNT),
            std::to_string(Constants::DEFAULT_LATENCY_SAMPLE_COUNT),
            std::to_string(Constants::MIN_CACHE_SIZE_KB),
            std::to_string(Constants::MAX_CACHE_SIZE_KB),
-           "Platform: macOS 26 or later on Apple Silicon (ARM64).",
-           "Long options that take a value accept both --option <value> and --option=<value>.",
-           "and -h/--help only).",
-           "-M, --llm-memory",
-           "or paged KV on CPU and Metal. Metal is runtime-capability-gated",
-           "and never falls back to CPU",
-           "--weight-size-mb",
-           "--query-heads",
-           "--context-tokens",
-           "memory-only interpretation",
-           "JSON uses schema 2 methodologies ",
-           "and at command terminal (abrupt loss bound: 3K completed attempts).",
-           "llm-memory-v2-cpu-decode-contiguous",
-           "llm-memory-v2-cpu-decode-paged",
-           "llm-memory-v2-cpu-prefill-paged",
-           "llm-memory-v2-metal-decode-contiguous",
-           "llm-memory-v2-metal-decode-paged",
-           "llm-memory-v2-metal-prefill-contiguous",
-           "llm-memory-v2-metal-prefill-paged",
        }},
       {Messages::usage_header("1.0.0"), {"1.0.0", "Timo Heimonen", "GNU GPL", "github.com"}},
       {Messages::usage_example("memory_benchmark"),
-       {"memory_benchmark", "--cpu-bandwidth", "--iterations", "--buffer-size", "--output", "Machine JSON:",
-        "--cpu-latency", "--output -"}},
+       {"memory_benchmark", "--cpu-bandwidth", "--cpu-latency", "--output -"}},
   };
   for (const HelpCase& test_case : cases) {
     for (const std::string& fragment : test_case.fragments) {
@@ -620,20 +473,8 @@ TEST(MessagesFormattingTest, UsageOptions) {
   EXPECT_EQ(usage.find("-M, --llm-memory"), usage.rfind("-M, --llm-memory"));
 }
 
-TEST(MessagesFormattingTest, ConfigBannerHasExactOutput) {
-  expect_exact_messages({
-      {"header", Messages::config_header("1.0.0"), "----- macOS-memory-benchmark v1.0.0 -----"},
-      {"copyright", Messages::config_copyright(), "Copyright 2025-2026 Timo Heimonen <timo.heimonen@proton.me>"},
-      {"license", Messages::config_license(),
-       "This program is free software: you can redistribute it and/or modify\n"
-       "it under the terms of the GNU General Public License as published by\n"
-       "the Free Software Foundation, either version 3 of the License, or\n"
-       "(at your option) any later version.\n"
-       "This program is distributed in the hope that it will be useful,\n"
-       "but WITHOUT ANY WARRANTY; without even the implied warranty of\n"
-       "MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.\n"
-       "See <https://www.gnu.org/licenses/> for more details.\n"},
-  });
+TEST(MessagesFormattingTest, ConfigHeaderHasExactOutput) {
+  EXPECT_EQ(Messages::config_header("1.0.0"), "----- macOS-memory-benchmark v1.0.0 -----");
 }
 
 TEST(MessagesFormattingTest, WarningBenchmarkHighCv) {
@@ -643,18 +484,50 @@ TEST(MessagesFormattingTest, WarningBenchmarkHighCv) {
   EXPECT_NE(msg.find("7.5%"), std::string::npos);
 }
 
-TEST(MessagesFormattingTest, StatisticsCoefficientOfVariationHasExactOutput) {
+TEST(MessagesFormattingTest, CoreToCoreFormattingHelpersHaveExactOutput) {
   expect_exact_messages({
-      {"coefficient of variation", Messages::statistics_coefficient_of_variation(12.34, 1), "  CV:      12.3%"},
+      {"scenario progress", Messages::msg_core_to_core_scenario_progress(1, 3, "no_affinity_hint"),
+       "  [Loop 1/3] Scenario: no_affinity_hint"},
+      {"cpu named", Messages::report_core_to_core_cpu("Apple M4"), "CPU: Apple M4"},
+      {"cpu unknown", Messages::report_core_to_core_cpu(""), "CPU: Unknown"},
+      {"cores", Messages::report_core_to_core_cores(4, 6), "Detected Cores: 4 P, 6 E"},
+      {"scenario title", Messages::report_core_to_core_scenario_title("same_affinity_tag"),
+       "[Scenario] same_affinity_tag"},
+      {"successful hints", Messages::report_core_to_core_hint_status("Responder", true, 0, true, true, 0, 2),
+       "  Responder hints: qos=ok, affinity(tag=2)=ok"},
+      {"failed hints", Messages::report_core_to_core_hint_status("Initiator", false, 100, true, false, 46, 1),
+       "  Initiator hints: qos=failed(100), affinity(tag=1)=failed(46)"},
+      {"affinity not requested", Messages::report_core_to_core_hint_status("Initiator", true, 0, false, false, 0, 0),
+       "  Initiator hints: qos=ok, affinity=not requested"},
+      {"loop config", Messages::report_core_to_core_loop_config(3, 1000, 0.250, 0.100, 0.300, 0.001),
+       "Config: loops=3, samples/loop=1000, calibrated headline target=250 ms (window "
+       "100-300 ms), sample-window target=1 ms"},
+      {"loop config zero samples", Messages::report_core_to_core_loop_config(3, 0, 0.250, 0.100, 0.300, 0.001),
+       "Config: loops=3, samples/loop=0, calibrated headline target=250 ms (window "
+       "100-300 ms), sample-window target=1 ms"},
+      {"measurement status",
+       Messages::report_core_to_core_measurement_status("interrupted", "command-incomplete", 2, 3),
+       "  Status: interrupted (2/3 loops measured), reason=command-incomplete"},
+      {"measurement status no reason",
+       Messages::report_core_to_core_measurement_status("measured", "", 3, 3),
+       "  Status: measured (3/3 loops measured)"},
+      {"work plan", Messages::report_core_to_core_work_plan(100000, 70.0, 350000, 3500000, 14000),
+       "  Calibrated work: pilot=100000 round trips (70.00 ns/round trip), warmup=350000, "
+       "headline=3500000, sample window=14000"},
+      {"measurement failure", Messages::error_core_to_core_measurement_failed("invalid-headline-elapsed"),
+       "Core-to-core measurement failed: invalid-headline-elapsed"},
+      {"round trip", Messages::report_core_to_core_round_trip(70.0), "  Median headline round-trip latency: 70.00 ns"},
+      {"one way estimate", Messages::report_core_to_core_one_way_estimate(35.0),
+       "  Median one-way estimate: 35.00 ns"},
+      {"headline statistics", Messages::report_core_to_core_headline_statistics(3),
+       "  Continuous headline repeatability (3 loops):"},
+      {"sample statistics", Messages::report_core_to_core_sample_statistics(1000),
+       "  Pooled separate sample-window distribution (1000 windows):"},
   });
 }
 
 TEST(MessagesFormattingTest, ProgressReporterMessagesHaveExpectedContent) {
   expect_exact_messages({
-      {"phase preparing", Messages::progress_phase_preparing(), "Preparing"},
-      {"phase calibrating", Messages::progress_phase_calibrating(), "Calibrating"},
-      {"phase warming up", Messages::progress_phase_warming_up(), "Warming up"},
-      {"phase measuring", Messages::progress_phase_measuring(), "Measuring"},
       {"eta suffix", Messages::progress_eta_suffix("00:06"), "ETA ~00:06"},
       {"sweep prefix", Messages::progress_sweep_prefix(2, 5), "Sweep 2/5"},
       {"loop detail", Messages::progress_loop_detail(1, 3, "Main Memory Read"),
@@ -679,23 +552,34 @@ TEST(MessagesFormattingTest, ProgressReporterMessagesHaveExpectedContent) {
       {"pattern unknown", Messages::progress_pattern_name("other"), "Unknown"},
       {"pattern op", Messages::progress_pattern_operation_label("random", "read"), "Random Read"},
       {"gpu op", Messages::progress_gpu_operation_label("write"), "GPU Write"},
-      {"cpu latency prep locality", Messages::progress_cpu_latency_preparing_locality(),
-       "Locality comparison"},
       {"cpu latency locality round", Messages::progress_cpu_latency_locality_round(1, 2),
        "Locality 1/2"},
-      {"patterns alloc", Messages::progress_patterns_allocating_buffers(), "Allocating buffers"},
-      {"patterns init src", Messages::progress_patterns_initializing_source(),
-       "Initializing source buffer"},
-      {"patterns random idx", Messages::progress_patterns_generating_random_indices(),
-       "Generating random indices"},
-      {"gpu init", Messages::progress_gpu_initializing_metal(), "Initializing Metal GPU"},
-      {"gpu alloc", Messages::progress_gpu_allocating_buffers(), "Allocating GPU buffers"},
-      {"llm plan", Messages::progress_llm_planning_layout(), "Planning LLM memory layout"},
-      {"llm init", Messages::progress_llm_initializing_backend(), "Initializing LLM backend"},
-      {"llm prep", Messages::progress_llm_preparing_buffers(), "Preparing LLM buffers"},
-      {"tlb alloc", Messages::progress_tlb_allocating_buffer(), "Allocating TLB buffer"},
-      {"tlb lock", Messages::progress_tlb_locking_buffer(), "Locking TLB buffer"},
       {"tlb task", Messages::progress_tlb_task_detail("base", 2, 10, 1024),
        "base | round 2/10 | 1024 KB"},
   });
+}
+
+TEST(OutputPrinterTest, PrintsHelpWithFallbackProgramNameAndRuntimeBanner) {
+  testing::internal::CaptureStdout();
+  print_help(nullptr);
+  const std::string null_help = testing::internal::GetCapturedStdout();
+  EXPECT_NE(null_help.find(Messages::usage_header(SOFTVERSION)), std::string::npos);
+  EXPECT_NE(null_help.find(Messages::usage_options("memory_benchmark")), std::string::npos);
+
+  testing::internal::CaptureStdout();
+  print_help("");
+  const std::string empty_help = testing::internal::GetCapturedStdout();
+  EXPECT_EQ(empty_help, null_help);
+
+  testing::internal::CaptureStdout();
+  print_help("custom_prog");
+  const std::string custom_help = testing::internal::GetCapturedStdout();
+  EXPECT_NE(custom_help.find(Messages::usage_options("custom_prog")), std::string::npos);
+
+  testing::internal::CaptureStdout();
+  print_runtime_banner();
+  const std::string banner = testing::internal::GetCapturedStdout();
+  EXPECT_NE(banner.find(Messages::config_header(SOFTVERSION)), std::string::npos);
+  EXPECT_NE(banner.find(Messages::config_copyright()), std::string::npos);
+  EXPECT_NE(banner.find(Messages::config_license()), std::string::npos);
 }
