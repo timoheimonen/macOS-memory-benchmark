@@ -37,6 +37,15 @@ TEST(TlbRuntimePolicyTest, CalibratedAccessesAreWholeCyclesAndRespectMinimum) {
   EXPECT_EQ(accesses % node_count, 0u);
   EXPECT_GE(accesses, node_count * profile.minimum_chain_cycles);
   EXPECT_LE(accesses, profile.maximum_accesses);
+
+  // Very fast pilot clamps at maximum_accesses (rounded down to whole cycles),
+  // and very slow pilot clamps at minimum_chain_cycles * node_count.
+  const size_t fast_accesses = calculate_tlb_calibrated_accesses(node_count, pilot_accesses, 1.0, profile);
+  EXPECT_EQ(fast_accesses % node_count, 0u);
+  EXPECT_LE(fast_accesses, profile.maximum_accesses);
+  const size_t slow_accesses =
+      calculate_tlb_calibrated_accesses(node_count, pilot_accesses, 1e12, profile);
+  EXPECT_EQ(slow_accesses, node_count * profile.minimum_chain_cycles);
 }
 
 TEST(TlbRuntimePolicyTest, CalibrationRejectsInvalidPilotAndAvoidsOverflow) {
@@ -66,6 +75,11 @@ TEST(TlbRuntimePolicyTest, QuietSamplesConvergeAndNoisySamplesDoNot) {
   EXPECT_TRUE(quiet_summary.converged);
   EXPECT_DOUBLE_EQ(quiet_summary.maximum_ci_width_ns, repeated_summary.maximum_ci_width_ns);
   EXPECT_FALSE(noisy_summary.converged);
+
+  // Fewer than min_rounds or empty point vectors must not converge.
+  std::vector<std::vector<double>> short_quiet(3, std::vector<double>(profile.min_rounds - 1, 1.0));
+  EXPECT_FALSE(evaluate_tlb_convergence(short_quiet, profile, 123).converged);
+  EXPECT_FALSE(evaluate_tlb_convergence({}, profile, 123).converged);
 }
 
 TEST(TlbRuntimePolicyTest, MemoryBudgetSelectsOnlySafePeakFootprints) {

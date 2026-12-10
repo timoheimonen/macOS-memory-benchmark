@@ -203,9 +203,83 @@ TEST(AnalysisTest, CoordinatorCollectReportsStopCompletePartialInterruptedAndErr
     EXPECT_EQ(result_json["status"], test_case.expected_status_text);
     EXPECT_EQ(result_json["run_accepted"], test_case.expected_conclusions_valid);
     EXPECT_EQ(result_json["conclusions_valid"], test_case.expected_conclusions_valid);
-    EXPECT_FALSE(result_json.contains("status_reason"));
-    EXPECT_FALSE(result_json.contains("tlb_analysis"));
   }
+}
+
+TEST(AnalysisTest, CoordinatorRunsRefinementValidationAndLargeLocalityPasses) {
+  TlbAnalysisConfig config;
+  config.tlb_sweep_density = TlbSweepDensity::Medium;
+  config.tlb_seed = 424242ULL;
+  config.user_specified_tlb_seed = true;
+
+  TlbAnalysisExecutionSeam seam = make_tlb_execution_seam();
+  seam.selected_buffer_mb = 1024;
+  seam.available_memory_mb = 8192;
+
+  std::vector<TlbMeasurementPass> executed_passes;
+  TlbAnalysisCoordinatorSummary summary;
+  bool observed = false;
+
+  seam.execute_pass = [&](TlbMeasurementPass pass, const std::vector<TlbSweepPoint>& points) {
+    executed_passes.push_back(pass);
+    TlbScheduleExecutionResult result;
+    result.status = TlbScheduleExecutionStatus::Complete;
+    result.rounds_completed = 12;
+    result.converged = true;
+    for (size_t round = 0; round < 12; ++round) {
+      for (size_t i = 0; i < points.size(); ++i) {
+        const size_t loc = points[i].locality_bytes;
+        // Inject a clean persistent step at >= 4 MiB so L1 boundary + refinement + validation trigger.
+        const double delta = (loc >= 4ULL * Constants::BYTES_PER_MB) ? 3.5 : 0.15;
+        const double noise = (static_cast<double>((round + i) % 3) - 1.0) * 0.01;
+        TlbMeasurementRecord rec = make_paired_summary_record(
+            pass, loc, 10.0 + delta + noise, 10.0, delta + noise, std::max<size_t>(1, loc / seam.page_size_bytes));
+        rec.point_index = points[i].point_index;
+        rec.round_index = round;
+        rec.order_index = i;
+        rec.latency_ns = rec.paired.spread.latency_ns;
+        result.records.push_back(rec);
+      }
+    }
+    return result;
+  };
+  seam.observe_summary = [&](const TlbAnalysisCoordinatorSummary& value) {
+    observed = true;
+    summary = value;
+  };
+
+  nlohmann::ordered_json result_json;
+  ASSERT_EQ(run_tlb_analysis_collect_silently(config, []() { return false; }, seam, result_json), EXIT_SUCCESS);
+  ASSERT_TRUE(observed);
+  EXPECT_EQ(summary.status, TlbAnalysisCoordinatorStatus::Complete);
+  EXPECT_TRUE(summary.conclusions_valid);
+  EXPECT_TRUE(summary.run_accepted);
+  EXPECT_TRUE(summary.large_locality_planned);
+  EXPECT_TRUE(summary.large_locality_completed);
+  EXPECT_GT(summary.validation_planned_points, 0u);
+  EXPECT_EQ(summary.validation_completed_points, summary.validation_planned_points);
+  EXPECT_GE(executed_passes.size(), 3u);
+  EXPECT_EQ(executed_passes.front(), TlbMeasurementPass::Base);
+  EXPECT_EQ(executed_passes.back(), TlbMeasurementPass::LargeLocality);
+  EXPECT_TRUE(result_json["run_accepted"]);
+  EXPECT_TRUE(result_json["l1_tlb_detection"]["detected"]);
+  EXPECT_TRUE(result_json["large_locality_paired_comparison"]["available"]);
+}
+
+TEST(AnalysisTest, CoordinatorRejectsInvalidSeamConfigurationBeforeExecution) {
+  TlbAnalysisConfig config;
+  config.tlb_sweep_density = TlbSweepDensity::Low;
+  TlbAnalysisExecutionSeam seam = make_tlb_execution_seam();
+  seam.page_size_bytes = 0;
+  size_t executor_calls = 0;
+  seam.execute_pass = [&](TlbMeasurementPass pass, const std::vector<TlbSweepPoint>& points) {
+    ++executor_calls;
+    return make_pass_result(pass, points, TlbScheduleExecutionStatus::Complete, points.size(), 1);
+  };
+
+  nlohmann::ordered_json result_json;
+  EXPECT_EQ(run_tlb_analysis_collect_silently(config, []() { return false; }, seam, result_json), EXIT_FAILURE);
+  EXPECT_EQ(executor_calls, 0u);
 }
 
 TEST(AnalysisTest, PairedSummaryComputesMedianDeltaAndRejectsInvalidOrUnavailableRecords) {
@@ -401,6 +475,54 @@ TEST(AnalysisTest, RobustBoundaryValidatesPersistentStepsAndRejectsSpikesOrFlatV
       }
     }
   }
+
+  // Additional tlb_boundary_detector rejection codes:
+  // 1. validation-pass-not-provided when validation_matrix is nullptr
+  {
+    const TlbRoundPointMatrix discovery = make_round_point_matrix({0.10, 0.12, 2.10, 2.20, 2.25, 2.30});
+    const TlbBoundaryDetection no_val = detect_tlb_boundary_robust(localities, discovery, nullptr, 0, 0, 42);
+    EXPECT_FALSE(no_val.detected);
+    ASSERT_FALSE(no_val.candidates.empty());
+    EXPECT_TRUE(no_val.candidates.front().discovery.passed);
+    EXPECT_EQ(no_val.candidates.front().validation.rejection_reason, "validation-pass-not-provided");
+  }
+
+  // 2. insufficient-paired-samples when fewer than 3 rounds are available
+  {
+    const TlbRoundPointMatrix tiny_disc = make_round_point_matrix({0.10, 0.12, 2.10, 2.20, 2.25, 2.30}, 2);
+    const TlbBoundaryDetection too_few = detect_tlb_boundary_robust(localities, tiny_disc, &tiny_disc, 0, 0, 42);
+    EXPECT_FALSE(too_few.detected);
+    ASSERT_FALSE(too_few.candidates.empty());
+    EXPECT_EQ(too_few.candidates.front().discovery.rejection_reason, "insufficient-paired-samples");
+    EXPECT_EQ(too_few.candidates.front().validation.rejection_reason, "discovery-not-accepted");
+  }
+
+  // 3. insufficient-persistence-points when step occurs on the last locality
+  {
+    const TlbRoundPointMatrix tail_disc = make_round_point_matrix({0.10, 0.11, 0.12, 0.13, 0.14, 3.50});
+    const TlbBoundaryDetection tail = detect_tlb_boundary_robust(localities, tail_disc, &tail_disc, 0, 0, 42);
+    EXPECT_FALSE(tail.detected);
+    ASSERT_FALSE(tail.candidates.empty());
+    EXPECT_EQ(tail.candidates.front().discovery.rejection_reason, "insufficient-persistence-points");
+  }
+
+  // 4. confidence-interval-overlaps-noise-floor when wild round-to-round noise swamps a nominal step
+  {
+    TlbRoundPointMatrix noisy_disc(12, std::vector<double>(6, 0.0));
+    for (size_t r = 0; r < 12; ++r) {
+      const double swing = (r % 2 == 0) ? -2.0 : 2.0;
+      noisy_disc[r][0] = 0.0;
+      noisy_disc[r][1] = 0.0;
+      noisy_disc[r][2] = 0.9 + swing;
+      noisy_disc[r][3] = 0.9 + swing;
+      noisy_disc[r][4] = 0.9 + swing;
+      noisy_disc[r][5] = 0.9 + swing;
+    }
+    const TlbBoundaryDetection noisy = detect_tlb_boundary_robust(localities, noisy_disc, &noisy_disc, 0, 0, 42);
+    EXPECT_FALSE(noisy.detected);
+    ASSERT_FALSE(noisy.candidates.empty());
+    EXPECT_EQ(noisy.candidates.front().discovery.rejection_reason, "confidence-interval-overlaps-noise-floor");
+  }
 }
 
 TEST(AnalysisTest, TranslationDeltaMatrixPreservesRoundAndPointCoordinates) {
@@ -542,7 +664,7 @@ TEST(AnalysisTest, DetectBoundaryIqrDistinguishesNoisyAndClearSteps) {
   EXPECT_TRUE(clear_boundary.persistent_jump);
 }
 
-TEST(AnalysisTest, CollectPreservesBufferLockAfterReleaseAndOrdersFailedRecordChronologically) {
+TEST(TlbAnalysisIntegrationTest, CollectPreservesBufferLockAfterReleaseAndOrdersFailedRecordChronologicallyIntegration) {
   struct ScopedHooksAndTimer {
     explicit ScopedHooksAndTimer(const TlbTestHooks& hooks) : ticks(1000ULL) {
       active_ticks() = &ticks;

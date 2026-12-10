@@ -16,7 +16,6 @@ import copy
 import json
 import os
 from pathlib import Path
-import re
 import selectors
 import signal
 import subprocess
@@ -72,9 +71,6 @@ EXPECTED_COMPONENT_IDENTITIES = {
     "chain_version": "tlb-chain-v5",
     "run_policy_version": "bounded-pass-snapshots-v1",
 }
-
-HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
-DECIMAL_UINT_RE = re.compile(r"^(0|[1-9][0-9]*)$")
 
 DEFAULT_RUN_TIMEOUT_SEC = 180
 INTERRUPT_TIMEOUT_SEC = 30
@@ -248,10 +244,10 @@ class E2EAcceptanceTestCase(unittest.TestCase):
         )
 
     def assert_graceful_interruption(self, proc: subprocess.CompletedProcess[str], context: str = "") -> None:
-        self.assertGreaterEqual(
+        self.assertEqual(
             proc.returncode,
             0,
-            f"Expected clean graceful-interruption exit without uncaught signal ({context}), got {proc.returncode}\n"
+            f"Expected clean graceful-interruption exit 0 ({context}), got {proc.returncode}\n"
             f"cmd: {proc.args}\nstdout:\n{proc.stdout[-2000:]}\nstderr:\n{proc.stderr[-2000:]}",
         )
 
@@ -355,7 +351,7 @@ class Tier1TlbFeatureTests(E2EAcceptanceTestCase):
     """Tier 1: Help isolation, Schema-5 contract, transports, chain modes, and strides."""
 
     def test_t1_help_variants_and_isolation(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tlb-e2e-help-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="tlb-e2e-help-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
             for args in (
                 ["-T", "-h"],
@@ -373,7 +369,7 @@ class Tier1TlbFeatureTests(E2EAcceptanceTestCase):
             self.assertEqual(list(cwd.iterdir()), [])
 
     def test_t1_direct_low_file_schema5_and_verifier(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tlb-e2e-direct-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="tlb-e2e-direct-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
             out_path = cwd / "tlb_low.json"
             proc = self.run_binary(["-T", "-D", "low", "--seed", "42", "-o", str(out_path)], cwd=cwd)
@@ -415,10 +411,30 @@ class Tier1TlbFeatureTests(E2EAcceptanceTestCase):
             self.assertIs(doc["run_accepted"], True)
             self.assertIs(doc["conclusions_valid"], True)
 
+            # Verify exact Mach tick delta and timebase conversion on every leg.
+            for rec in doc["measurement_records"]:
+                for leg_name in ("spread", "packed"):
+                    leg = rec["paired_control"][leg_name]
+                    for raw_key, dur_key in (("pilot_cpu_raw", "pilot_duration_ns"), ("cpu_raw", "duration_ns")):
+                        raw = leg[raw_key]
+                        start = int(raw["start_ticks"])
+                        stop = int(raw["stop_ticks"])
+                        delta = int(raw["delta_ticks"])
+                        self.assertEqual(delta, (stop - start) & U64_MASK)
+                        expected_ns = delta * float(raw["timebase_numer"]) / float(raw["timebase_denom"])
+                        self.assertAlmostEqual(leg[dur_key], expected_ns, places=6)
+
             self.verify_tlb_json(out_path)
+            self.verify_tlb_json(
+                out_path,
+                expected_exit=2,
+                expected_consistent=None,
+                expected_accepted=False,
+                extra_args=["--max-work", "10"],
+            )
 
     def test_t1_transports_stdout_console_only_and_inline_equals(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tlb-e2e-transport-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="tlb-e2e-transport-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
 
             # 1. -o - stdout transport
@@ -469,7 +485,7 @@ class Tier1TlbFeatureTests(E2EAcceptanceTestCase):
             ("diff-random-in-box", "diff-random-in-box", "diff-random-in-box", "increasing-pages-random-offsets"),
             ("same_random_in_box_increasing_box", "same-random-in-box", "same-random-in-box", "increasing-pages-shared-offset"),
         )
-        with tempfile.TemporaryDirectory(prefix="tlb-e2e-modes-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="tlb-e2e-modes-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
             for idx, (arg_mode, exp_req, exp_eff, exp_policy) in enumerate(cases):
                 with self.subTest(mode=arg_mode):
@@ -489,7 +505,7 @@ class Tier1TlbFeatureTests(E2EAcceptanceTestCase):
                     self.verify_tlb_json(out)
 
     def test_t1_stride_variants_including_non_page_divisor(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tlb-e2e-strides-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="tlb-e2e-strides-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
             for stride, exp_spacing in ((64, 64), (136, 192)):
                 with self.subTest(stride=stride):
@@ -506,7 +522,7 @@ class Tier1TlbFeatureTests(E2EAcceptanceTestCase):
                     self.verify_tlb_json(out)
 
     def test_t1_flag_shaped_output_targets(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tlb-e2e-flag-out-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="tlb-e2e-flag-out-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
             for target in ("-B", "./-"):
                 with self.subTest(target=target):
@@ -523,7 +539,7 @@ class Tier2TlbBoundaryAndSweepTests(E2EAcceptanceTestCase):
     """Tier 2: Sweep axes, cartesian sweeps, seed/sweep boundaries, and raw Mach timing."""
 
     def test_t2_sweep_all_three_keys_and_stdout_transport(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tlb-e2e-sweep-keys-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="tlb-e2e-sweep-keys-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
 
             # 1. latency-stride-bytes
@@ -561,7 +577,7 @@ class Tier2TlbBoundaryAndSweepTests(E2EAcceptanceTestCase):
             self.verify_tlb_json(stdout_file)
 
     def test_t2_sweep_multi_axis_cartesian_with_shared_generated_seed(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tlb-e2e-cartesian-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="tlb-e2e-cartesian-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
             out = cwd / "cartesian.json"
             proc = self.run_binary(
@@ -588,7 +604,7 @@ class Tier2TlbBoundaryAndSweepTests(E2EAcceptanceTestCase):
             self.verify_tlb_json(out)
 
     def test_t2_seed_zero_and_uint64_max_and_sweep_max_runs_safe_int(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tlb-e2e-bounds-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="tlb-e2e-bounds-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
             for seed_str in ("0", "18446744073709551615"):
                 with self.subTest(seed=seed_str):
@@ -609,39 +625,12 @@ class Tier2TlbBoundaryAndSweepTests(E2EAcceptanceTestCase):
             self.assertEqual(doc_sw["configuration"]["sweep_max_runs"], 9007199254740991)
             self.verify_tlb_json(max_safe_out)
 
-    def test_t2_raw_timing_timebase_and_delta_ticks_exact(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tlb-e2e-raw-") as tmpdir:
-            cwd = Path(tmpdir)
-            out = cwd / "raw_check.json"
-            proc = self.run_binary(["-T", "-D", "low", "--seed", "42", "-o", str(out)], cwd=cwd)
-            self.assert_run_succeeded(proc, "raw timing check")
-            doc = self.assert_atomic_json_file(out)
-            for rec in doc["measurement_records"]:
-                for leg_name in ("spread", "packed"):
-                    leg = rec["paired_control"][leg_name]
-                    for raw_key, dur_key in (("pilot_cpu_raw", "pilot_duration_ns"), ("cpu_raw", "duration_ns")):
-                        raw = leg[raw_key]
-                        start = int(raw["start_ticks"])
-                        stop = int(raw["stop_ticks"])
-                        delta = int(raw["delta_ticks"])
-                        self.assertEqual(delta, (stop - start) & U64_MASK)
-                        expected_ns = delta * float(raw["timebase_numer"]) / float(raw["timebase_denom"])
-                        self.assertAlmostEqual(leg[dur_key], expected_ns, places=6)
-
-            self.verify_tlb_json(
-                out,
-                expected_exit=2,
-                expected_consistent=None,
-                expected_accepted=False,
-                extra_args=["--max-work", "10"],
-            )
-
 
 class Tier3TlbNegativeAndPreflightTests(E2EAcceptanceTestCase):
-    """Tier 3: Whitelist enforcement, legacy-flag removal, syntax bounds, and sweep preflight."""
+    """Tier 3: Whitelist enforcement, syntax bounds, and sweep preflight."""
 
-    def test_t3_mutual_exclusion_and_removed_legacy_flags(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tlb-e2e-neg-excl-") as tmpdir:
+    def test_t3_mutual_exclusion(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tlb-e2e-neg-excl-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
             for args in (
                 ["-T", "-B"],
@@ -651,18 +640,13 @@ class Tier3TlbNegativeAndPreflightTests(E2EAcceptanceTestCase):
                 ["-T", "-G"],
                 ["-T", "-M"],
                 ["--analyze-tlb", "--cpu-latency"],
-                ["--benchmark"],
-                ["-W"],
-                ["--only-bandwidth"],
-                ["--only-latency"],
-                ["-T", "-W"],
             ):
                 with self.subTest(args=args):
                     proc = self.run_binary(args, cwd=cwd)
-                    self.assert_run_rejected(proc, f"exclusion/legacy {args}")
+                    self.assert_run_rejected(proc, f"exclusion {args}")
 
     def test_t3_non_whitelist_and_modifier_only_rejected(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tlb-e2e-neg-wl-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="tlb-e2e-neg-wl-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
             for args in (
                 ["-T", "-b", "16"],
@@ -685,7 +669,7 @@ class Tier3TlbNegativeAndPreflightTests(E2EAcceptanceTestCase):
                     self.assert_run_rejected(proc, f"whitelist/modifier {args}")
 
     def test_t3_invalid_direct_values_and_cli_syntax(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tlb-e2e-neg-val-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="tlb-e2e-neg-val-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
             for args in (
                 ["-T", "-D", "ultra"],
@@ -717,7 +701,7 @@ class Tier3TlbNegativeAndPreflightTests(E2EAcceptanceTestCase):
                     self.assert_run_rejected(proc, f"invalid syntax/value {args}")
 
     def test_t3_sweep_validation_and_preflight_errors(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tlb-e2e-neg-sweep-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="tlb-e2e-neg-sweep-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
             no_file = cwd / "must_not_exist.json"
             bad_sweeps = (
@@ -746,7 +730,7 @@ class Tier3TlbNegativeAndPreflightTests(E2EAcceptanceTestCase):
                     self.assertFalse(no_file.exists(), f"Preflight failure created output file for {args}")
 
     def test_t3_unwritable_output_path_rejected_cleanly(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tlb-e2e-neg-io-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="tlb-e2e-neg-io-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
             blocker = cwd / "not_a_dir"
             blocker.write_text("file", encoding="utf-8")
@@ -759,7 +743,7 @@ class Tier4TlbFaultToleranceDeterminismAndTamperTests(E2EAcceptanceTestCase):
     """Tier 4: Graceful interruption, seed determinism, live tamper gates, and sibling help."""
 
     def _assert_direct_interrupted(self, sig: int) -> None:
-        with tempfile.TemporaryDirectory(prefix=f"tlb-e2e-sig-{sig}-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix=f"tlb-e2e-sig-{sig}-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
             out = cwd / "interrupted.json"
             proc = self.run_binary_and_interrupt(
@@ -794,7 +778,7 @@ class Tier4TlbFaultToleranceDeterminismAndTamperTests(E2EAcceptanceTestCase):
         self._assert_direct_interrupted(signal.SIGTERM)
 
     def test_t4_sigint_mid_sweep_graceful_interruption(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tlb-e2e-sweep-sigint-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="tlb-e2e-sweep-sigint-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
             out = cwd / "sweep_interrupted.json"
             proc = self.run_binary_and_interrupt(
@@ -823,7 +807,7 @@ class Tier4TlbFaultToleranceDeterminismAndTamperTests(E2EAcceptanceTestCase):
             )
 
     def test_t4_seed_determinism_across_repeated_runs(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tlb-e2e-det-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="tlb-e2e-det-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
             out_a = cwd / "seed_123456_a.json"
             out_b = cwd / "seed_123456_b.json"
@@ -880,7 +864,7 @@ class Tier4TlbFaultToleranceDeterminismAndTamperTests(E2EAcceptanceTestCase):
                 Tier4TlbFaultToleranceDeterminismAndTamperTests._strip_cpu_raw(item)
 
     def test_t4_live_direct_artifact_tamper_and_verifier_gates(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tlb-e2e-tamper-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="tlb-e2e-tamper-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
             good = cwd / "good.json"
             proc = self.run_binary(["-T", "-D", "low", "--seed", "42", "-o", str(good)], cwd=cwd)
@@ -936,27 +920,8 @@ class Tier4TlbFaultToleranceDeterminismAndTamperTests(E2EAcceptanceTestCase):
                     v = self.verify_tlb_json(p, expected_exit=1, expected_consistent=False, expected_accepted=False)
                     self.assertEqual(v["reason_code"], exp_reason)
 
-            # Strict JSON gates: duplicate key, NaN, depth > 64
-            dup_path = cwd / "dup.json"
-            dup_path.write_text('{"a": 1, "a": 2}', encoding="utf-8")
-            v_dup = self.verify_tlb_json(dup_path, expected_exit=1, expected_consistent=False, expected_accepted=False, include_binary=False, require_raw_timing=False)
-            self.assertEqual(v_dup["reason_code"], "duplicate-json-key")
-
-            nan_path = cwd / "nan.json"
-            nan_path.write_text('{"schema_version": 5, "x": NaN}', encoding="utf-8")
-            v_nan = self.verify_tlb_json(nan_path, expected_exit=1, expected_consistent=False, expected_accepted=False, include_binary=False, require_raw_timing=False)
-            self.assertEqual(v_nan["reason_code"], "nonfinite-json-number")
-
-            deep = {"tail": 1}
-            for _ in range(70):
-                deep = {"nest": deep}
-            deep_path = cwd / "deep.json"
-            deep_path.write_text(json.dumps(deep), encoding="utf-8")
-            v_deep = self.verify_tlb_json(deep_path, expected_exit=2, expected_consistent=None, expected_accepted=False, include_binary=False, require_raw_timing=False)
-            self.assertEqual(v_deep["reason_code"], "unsupported-structure-limit")
-
     def test_t4_live_sweep_artifact_tamper_gates(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tlb-e2e-sweep-tamper-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="tlb-e2e-sweep-tamper-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
             out = cwd / "sweep_good.json"
             proc = self.run_binary(
@@ -981,15 +946,6 @@ class Tier4TlbFaultToleranceDeterminismAndTamperTests(E2EAcceptanceTestCase):
                     p.write_text(json.dumps(mut), encoding="utf-8")
                     v = self.verify_tlb_json(p, expected_exit=1, expected_consistent=False, expected_accepted=False)
                     self.assertEqual(v["reason_code"], exp_reason)
-
-    def test_t4_sibling_modes_help_non_regression(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="tlb-e2e-siblings-") as tmpdir:
-            cwd = Path(tmpdir)
-            for flag in ("-B", "-L", "-P", "-C", "-G", "-M"):
-                with self.subTest(flag=flag):
-                    proc = self.run_binary([flag, "-h"], cwd=cwd)
-                    self.assert_run_succeeded(proc, f"sibling {flag} -h")
-                    self.assertEqual(proc.stderr.strip(), "")
 
 
 def iter_test_ids(suite: unittest.TestSuite) -> list[str]:

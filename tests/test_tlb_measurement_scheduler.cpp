@@ -72,7 +72,12 @@ TEST(TlbMeasurementSchedulerTest, SeedDerivationGoldensAndScheduleDeterminism) {
             derive_tlb_measurement_seed(2, TlbMeasurementPass::Base, 2, 3));
   EXPECT_NE(derive_tlb_measurement_seed(1, TlbMeasurementPass::Base, 2, 3),
             derive_tlb_measurement_seed(1, TlbMeasurementPass::Refinement, 2, 3));
+  EXPECT_STREQ(tlb_measurement_pass_to_string(TlbMeasurementPass::Base), "base");
+  EXPECT_STREQ(tlb_measurement_pass_to_string(TlbMeasurementPass::Refinement), "refinement");
   EXPECT_STREQ(tlb_measurement_pass_to_string(TlbMeasurementPass::Validation), "validation");
+  EXPECT_STREQ(tlb_measurement_pass_to_string(TlbMeasurementPass::LargeLocality), "large-locality");
+  EXPECT_TRUE(build_tlb_measurement_schedule({}, 3, 42, TlbMeasurementPass::Base).empty());
+  EXPECT_TRUE(build_tlb_measurement_schedule(make_points(3), 0, 42, TlbMeasurementPass::Base).empty());
   EXPECT_NE(derive_tlb_measurement_seed(1, TlbMeasurementPass::Base, 2, 3),
             derive_tlb_measurement_seed(1, TlbMeasurementPass::Validation, 2, 3));
 }

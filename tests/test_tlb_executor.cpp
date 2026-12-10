@@ -218,6 +218,7 @@ TEST(TlbExecutorTest, PreservesBufferLockOutcomeAcrossReleaseInAuditJson) {
     ASSERT_TRUE(locked_ctx.buffer_locked);
     ASSERT_TRUE(locked_ctx.buffer_currently_locked);
 
+    locked_ctx.buffer_currently_locked = false;  // Prevent real munlock on mock-locked region.
     release_tlb_buffer_context(locked_ctx, &control);
     EXPECT_EQ(locked_ctx.buffer.ptr, nullptr);
     EXPECT_FALSE(locked_ctx.buffer_currently_locked);
@@ -421,6 +422,100 @@ TEST(TlbExecutorTest, RejectsEndPointerMismatchKernelFailureZeroElapsedAndMprote
     EXPECT_EQ(m.reason_code, "chain-readonly-protection-failed");
     EXPECT_FALSE(m.chain_protected_read_only);
   }
+
+  // 6. mprotect(PROT_READ | PROT_WRITE) restore failure when buffer is marked read-only
+  {
+    ctx.buffer.read_only_protected = true;
+    TlbExecutorTestControl control;
+    control.mprotect_override = [](void*, size_t, int prot) { return prot != (PROT_READ | PROT_WRITE); };
+    TlbChainMeasurement m;
+    const TlbTaskMeasureStatus st = execute_tlb_chain_measurement(
+        ctx, 64, kPageSize, task, TlbChainLayout::Spread, TlbChainTraversalPolicy::RandomPagesRandomOffsets,
+        *timer_opt, profile, scratch, m, &control);
+    EXPECT_EQ(st, TlbTaskMeasureStatus::Error);
+    EXPECT_EQ(m.status, "invalid");
+    EXPECT_EQ(m.reason_code, "chain-rw-restore-failed");
+    ctx.buffer.read_only_protected = false;
+  }
+
+  // 7. Invalid measurement arguments (page_size == 0)
+  {
+    TlbChainMeasurement m;
+    const TlbTaskMeasureStatus st = execute_tlb_chain_measurement(
+        ctx, 64, 0, task, TlbChainLayout::Spread, TlbChainTraversalPolicy::RandomPagesRandomOffsets,
+        *timer_opt, profile, scratch, m, nullptr);
+    EXPECT_EQ(st, TlbTaskMeasureStatus::Error);
+    EXPECT_EQ(m.status, "invalid");
+    EXPECT_EQ(m.reason_code, "invalid-measurement-arguments");
+  }
+
+  // 8. Chain setup failure (locality exceeds buffer)
+  {
+    TlbMeasurementTask huge_task = task;
+    huge_task.locality_bytes = kBufBytes * 2;
+    TlbExecutorTestControl control;
+    control.mprotect_override = [](void*, size_t, int) { return true; };
+    TlbChainMeasurement m;
+    testing::internal::CaptureStderr();
+    const TlbTaskMeasureStatus st = execute_tlb_chain_measurement(
+        ctx, 64, kPageSize, huge_task, TlbChainLayout::Spread, TlbChainTraversalPolicy::RandomPagesRandomOffsets,
+        *timer_opt, profile, scratch, m, &control);
+    (void)testing::internal::GetCapturedStderr();
+    EXPECT_EQ(st, TlbTaskMeasureStatus::Error);
+    EXPECT_EQ(m.status, "invalid");
+    EXPECT_EQ(m.reason_code, "chain-setup-failed");
+  }
+
+  release_tlb_buffer_context(ctx);
+}
+
+TEST(TlbExecutorIntegrationTest, RealArm64PointerChaseAndReadOnlyProtectionIntegration) {
+  auto timer_opt = HighResTimer::create();
+  ASSERT_TRUE(timer_opt.has_value());
+
+  constexpr size_t kPageSize = 16384;
+  constexpr size_t kBufBytes = 2ULL * 1024ULL * 1024ULL;
+  TlbBufferContext ctx = make_small_buffer_context(kBufBytes);
+  ASSERT_NE(ctx.buffer.ptr, nullptr);
+
+  TlbMeasurementTask task;
+  task.pass = TlbMeasurementPass::Base;
+  task.point_index = 0;
+  task.locality_bytes = 64ULL * 1024ULL;
+  task.round_index = 0;
+  task.order_index = 0;
+  task.seed = 424242ULL;
+
+  TlbChainScratch scratch;
+  TlbChainMeasurement spread_m;
+  const TlbRuntimeProfile profile = make_fast_runtime_profile();
+  const TlbTaskMeasureStatus spread_st = execute_tlb_chain_measurement(
+      ctx, 64, kPageSize, task, TlbChainLayout::Spread, TlbChainTraversalPolicy::RandomPagesRandomOffsets,
+      *timer_opt, profile, scratch, spread_m, nullptr);
+
+  EXPECT_EQ(spread_st, TlbTaskMeasureStatus::Success);
+  EXPECT_EQ(spread_m.status, "measured");
+  EXPECT_EQ(spread_m.reason_code, "measured");
+  EXPECT_TRUE(spread_m.pilot_end_pointer_verified);
+  EXPECT_TRUE(spread_m.main_end_pointer_verified);
+  EXPECT_TRUE(spread_m.chain_protected_read_only);
+  EXPECT_GT(spread_m.latency_ns, 0.0);
+  ASSERT_TRUE(spread_m.pilot_cpu_raw.has_value());
+  ASSERT_TRUE(spread_m.main_cpu_raw.has_value());
+  EXPECT_GT(spread_m.main_cpu_raw->delta_ticks, 0ULL);
+  EXPECT_EQ(spread_m.diagnostics.chain_permutation_sha256.size(), 64u);
+
+  // Follow-up packed run exercises real mprotect RW restore -> rebuild -> PROT_READ -> real ASM chase.
+  TlbChainMeasurement packed_m;
+  const TlbTaskMeasureStatus packed_st = execute_tlb_chain_measurement(
+      ctx, 64, kPageSize, task, TlbChainLayout::Packed, TlbChainTraversalPolicy::RandomPagesRandomOffsets,
+      *timer_opt, profile, scratch, packed_m, nullptr);
+  EXPECT_EQ(packed_st, TlbTaskMeasureStatus::Success);
+  EXPECT_TRUE(packed_m.pilot_end_pointer_verified);
+  EXPECT_TRUE(packed_m.main_end_pointer_verified);
+  EXPECT_TRUE(packed_m.chain_protected_read_only);
+  EXPECT_GT(packed_m.latency_ns, 0.0);
+  EXPECT_NE(packed_m.diagnostics.chain_permutation_sha256, spread_m.diagnostics.chain_permutation_sha256);
 
   release_tlb_buffer_context(ctx);
 }
