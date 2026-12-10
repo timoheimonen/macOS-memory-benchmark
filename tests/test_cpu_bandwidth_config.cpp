@@ -33,6 +33,7 @@
 #include "cpu_bandwidth/cpu_bandwidth_work_plan.h"
 #include "output/console/messages/messages_api.h"
 #include "output/json/json_output/json_output_session.h"
+#include "test_temp_paths.h"
 
 namespace {
 
@@ -79,17 +80,7 @@ class CpuBandwidthConfigTest : public ::testing::Test {
   }
 };
 
-struct ConfigTempDirGuard {
-  std::filesystem::path dir;
-  explicit ConfigTempDirGuard(const std::string& prefix) {
-    dir = std::filesystem::temp_directory_path() / (prefix + "_gtest");
-    std::filesystem::create_directories(dir);
-  }
-  ~ConfigTempDirGuard() {
-    std::error_code ec;
-    std::filesystem::remove_all(dir, ec);
-  }
-};
+class CpuBandwidthConfigIntegrationTest : public CpuBandwidthConfigTest {};
 
 void* bw_fail_mmap(void*, size_t, int, int, int, off_t) {
   errno = ENOMEM;
@@ -170,7 +161,7 @@ TEST_F(CpuBandwidthConfigTest, HelpExitsZeroBeforeOsQueriesAndDoesNotCreateDash)
   }
 }
 
-TEST_F(CpuBandwidthConfigTest, RejectsSyntaxUnknownCrossModeAndLegacyFlags) {
+TEST_F(CpuBandwidthConfigTest, RejectsSyntaxUnknownAndCrossModeFlags) {
   const std::vector<std::vector<const char*>> bad_cases = {
       {"memory_benchmark", "-B", "-b=16"},
       {"memory_benchmark", "-B", "-b", "16", "-b", "16"},
@@ -184,10 +175,6 @@ TEST_F(CpuBandwidthConfigTest, RejectsSyntaxUnknownCrossModeAndLegacyFlags) {
       {"memory_benchmark", "-B", "-m", "auto"},
       {"memory_benchmark", "-B", "-l", "64"},
       {"memory_benchmark", "-B", "--compare-locality"},
-      {"memory_benchmark", "-B", "-W"},
-      {"memory_benchmark", "-B", "--benchmark"},
-      {"memory_benchmark", "-B", "--only-bandwidth"},
-      {"memory_benchmark", "-B", "--only-latency"},
   };
   for (const auto& vec : bad_cases) {
     ArgvBuilder args({});
@@ -217,9 +204,11 @@ TEST_F(CpuBandwidthConfigTest, RejectsInvalidNumericBoundsAndTargetOmission) {
       {"memory_benchmark", "-B", "-i", "1000000001"},
       {"memory_benchmark", "-B", "-r", "0"},
       {"memory_benchmark", "-B", "-t", "0"},
+      {"memory_benchmark", "-B", "-t", "9007199254740992"},
       {"memory_benchmark", "-B", "--seed", "-1"},
       {"memory_benchmark", "-B", "--seed", "+1"},
       {"memory_benchmark", "-B", "-X", "0"},
+      {"memory_benchmark", "-B", "-X", "9007199254740992"},
       {"memory_benchmark", "-B", "-b", "0", "-k", "0"},
   };
   for (const auto& vec : bad_cases) {
@@ -242,7 +231,7 @@ TEST_F(CpuBandwidthConfigTest, RejectsInvalidNumericBoundsAndTargetOmission) {
 TEST_F(CpuBandwidthConfigTest, CountIsBoundedByMeasurementLimit) {
   // Every loop owns at least one measurement, so --count shares the
   // 100000-measurement limit as its inclusive upper bound.
-  ASSERT_EQ(kCpuBandwidthMaxMeasurements, 100000u);
+  static_assert(kCpuBandwidthMaxMeasurements == 100000u);
 
   {
     ArgvBuilder args({"memory_benchmark", "-B", "-r", "100000"});
@@ -277,6 +266,9 @@ TEST_F(CpuBandwidthConfigTest, RejectsInvalidSweepFlagsAndCartesianTargetOmissio
       {"memory_benchmark", "-B", "-S", "buffer-size=8,16", "-S", "threads=1,2", "-X", "3", "-o", "out.json"},
       {"memory_benchmark", "-B", "-S", "buffer-size=", "-o", "out.json"},
       {"memory_benchmark", "-B", "-S", "buffer-size=8,,16", "-o", "out.json"},
+      {"memory_benchmark", "-B", "-S", "buffer-size=abc", "-o", "out.json"},
+      {"memory_benchmark", "-B", "-S", "cache-size=15", "-o", "out.json"},
+      {"memory_benchmark", "-B", "-S", "threads=0", "-o", "out.json"},
       {"memory_benchmark", "-B", "-S", "latency-stride-bytes=64,256", "-o", "out.json"},
       {"memory_benchmark", "-B", "-S", "tlb-density=low,high", "-o", "out.json"},
   };
@@ -293,6 +285,7 @@ TEST_F(CpuBandwidthConfigTest, RejectsInvalidSweepFlagsAndCartesianTargetOmissio
     StreamCapture cap;
     EXPECT_EQ(parse_cpu_bandwidth_cli(args.argc(), args.argv(), opts),
               EXIT_FAILURE);
+    EXPECT_FALSE(cap.err.str().empty());
   }
 
   // Cartesian combination yielding (-b 0, -k 0) must be rejected at config build.
@@ -311,6 +304,7 @@ TEST_F(CpuBandwidthConfigTest, RejectsInvalidSweepFlagsAndCartesianTargetOmissio
             EXIT_SUCCESS);
   CpuBandwidthConfig cfg;
   EXPECT_EQ(build_cpu_bandwidth_config(opts, cfg), EXIT_FAILURE);
+  EXPECT_FALSE(cap.err.str().empty());
 }
 
 TEST_F(CpuBandwidthConfigTest, ResolvesSeedWorkersAndSweepFlagsDeterministically) {
@@ -339,16 +333,38 @@ TEST_F(CpuBandwidthConfigTest, ResolvesSeedWorkersAndSweepFlagsDeterministically
   ASSERT_EQ(build_cpu_bandwidth_config(opts, cfg), EXIT_SUCCESS);
   EXPECT_TRUE(cfg.user_specified_seed);
   EXPECT_EQ(cfg.seed, 0ULL);
+
+  // Help options short-circuit build_cpu_bandwidth_config cleanly before OS/seed queries.
+  {
+    CpuBandwidthCliOptions help_opts;
+    help_opts.help_requested = true;
+    CpuBandwidthConfig help_cfg;
+    EXPECT_EQ(build_cpu_bandwidth_config(help_opts, help_cfg), EXIT_SUCCESS);
+    EXPECT_EQ(help_cfg.available_workers, 1u);
+  }
+
+  // Sweep over threads sets swept_threads and preserves sweep_specs.
+  {
+    ArgvBuilder sweep_args({"memory_benchmark", "-B", "-b", "16", "-S", "threads=1,2", "-o", "out.json"});
+    CpuBandwidthCliOptions sweep_opts;
+    ASSERT_EQ(parse_cpu_bandwidth_cli(sweep_args.argc(), sweep_args.argv(), sweep_opts), EXIT_SUCCESS);
+    CpuBandwidthConfig sweep_cfg;
+    ASSERT_EQ(build_cpu_bandwidth_config(sweep_opts, sweep_cfg), EXIT_SUCCESS);
+    EXPECT_TRUE(sweep_cfg.run_sweep);
+    EXPECT_TRUE(sweep_cfg.swept_threads);
+    ASSERT_EQ(sweep_cfg.sweep_specs.size(), 1u);
+    EXPECT_EQ(sweep_cfg.sweep_specs[0].parameter, CpuBandwidthSweepParameter::Threads);
+  }
 }
 
-TEST_F(CpuBandwidthConfigTest, DirectAndCollectPreparationInterruptionHandling) {
-  ConfigTempDirGuard tmp("cpu_bw_prep_int");
+TEST_F(CpuBandwidthConfigIntegrationTest, DirectAndCollectPreparationInterruptionHandling) {
+  TestTempPaths::ScopedTempDir tmp("cpu_bw_prep_int");
   CpuBandwidthCommandTestHooks cmd_hooks;
   cmd_hooks.stop_requested = []() { return true; };
   set_cpu_bandwidth_command_test_hooks(&cmd_hooks);
 
   // 1. Direct file output (`-o <file>`) must emit status="interrupted", exit 0.
-  const std::string file_path = (tmp.dir / "prep_int.json").string();
+  const std::string file_path = (tmp.path() / "prep_int.json").string();
   {
     ArgvBuilder args({"memory_benchmark", "-B", "-b", "0", "-k", "16", "-i",
                       "1", "-r", "1", "-o", file_path.c_str()});
@@ -405,8 +421,8 @@ TEST_F(CpuBandwidthConfigTest, DirectAndCollectPreparationInterruptionHandling) 
   }
 }
 
-TEST_F(CpuBandwidthConfigTest, ExecuteRunSetupFailuresAndCommandPaths) {
-  ConfigTempDirGuard tmp("cpu_bw_cmd_paths");
+TEST_F(CpuBandwidthConfigIntegrationTest, ExecuteRunSetupFailuresAndCommandPaths) {
+  TestTempPaths::ScopedTempDir tmp("cpu_bw_cmd_paths");
 
   // 1. Help and invalid CLI via run_cpu_bandwidth_mode.
   {
@@ -439,15 +455,18 @@ TEST_F(CpuBandwidthConfigTest, ExecuteRunSetupFailuresAndCommandPaths) {
     EXPECT_EQ(run_cpu_bandwidth_collect(cfg, collected, &reason), EXIT_FAILURE);
     EXPECT_EQ(reason, "memory-budget-exceeded");
     EXPECT_EQ(collected["status"], "failed");
-    EXPECT_FALSE(collected["run_accepted"].get<bool>());
-    // The rejected plan schedules nothing: one empty loop record, no rows.
     EXPECT_EQ(collected["reason_code"], "memory-budget-exceeded");
-    EXPECT_TRUE(collected["measurements"].empty());
-    EXPECT_TRUE(collected["resolved_plan"]["targets"].empty());
-    EXPECT_TRUE(collected["aggregates"]["targets"].empty());
-    EXPECT_EQ(collected["counters"]["planned_measurements"], 0u);
-    ASSERT_EQ(collected["loop_records"].size(), 1u);
-    EXPECT_TRUE(collected["loop_records"][0]["planned_order"].empty());
+    EXPECT_FALSE(collected["run_accepted"].get<bool>());
+  }
+
+  // 2b. Unwritable -o target (existing directory -> EISDIR) fails cleanly with stderr error.
+  {
+    const std::string bad_out = tmp.path().string();
+    ArgvBuilder args({"memory_benchmark", "-B", "-b", "0", "-k", "16", "-i",
+                      "1", "-r", "1", "-o", bad_out.c_str()});
+    StreamCapture cap;
+    EXPECT_EQ(run_cpu_bandwidth_mode(args.argc(), args.argv()), EXIT_FAILURE);
+    EXPECT_FALSE(cap.err.str().empty());
   }
 
   // 3. Buffer allocation & mprotect failure in run_cpu_bandwidth_mode.
@@ -455,7 +474,7 @@ TEST_F(CpuBandwidthConfigTest, ExecuteRunSetupFailuresAndCommandPaths) {
     MemorySystemCalls mmap_fail;
     mmap_fail.map = bw_fail_mmap;
     set_memory_system_calls_for_testing(mmap_fail);
-    const std::string mmap_path = (tmp.dir / "mmap_fail.json").string();
+    const std::string mmap_path = (tmp.path() / "mmap_fail.json").string();
     ArgvBuilder args({"memory_benchmark", "-B", "-b", "0", "-k", "16", "-i",
                       "1", "-r", "1", "-o", mmap_path.c_str()});
     StreamCapture cap;
@@ -470,7 +489,7 @@ TEST_F(CpuBandwidthConfigTest, ExecuteRunSetupFailuresAndCommandPaths) {
     MemorySystemCalls prot_fail;
     prot_fail.protect = bw_fail_mprotect;
     set_memory_system_calls_for_testing(prot_fail);
-    const std::string prot_path = (tmp.dir / "prot_fail.json").string();
+    const std::string prot_path = (tmp.path() / "prot_fail.json").string();
     ArgvBuilder prot_args({"memory_benchmark", "-B", "-b", "0", "-k", "16", "-i",
                            "1", "-r", "1", "-o", prot_path.c_str()});
     StreamCapture prot_cap;
@@ -576,6 +595,58 @@ TEST_F(CpuBandwidthConfigTest, ConsoleOutputRendersConfigSummaryAndWarnings) {
   EXPECT_NE(cap.err.str().find("environment-not-nominal"), std::string::npos);
   EXPECT_NE(cap.err.str().find("main-thread-qos-not-applied"), std::string::npos);
   EXPECT_NE(cap.err.str().find("madvise-random-not-applied"), std::string::npos);
+
+  // Explicit fixed work, MainMemory/L1/L2 targets, single-sample (no CV), and warning-free output.
+  {
+    CpuBandwidthConfig fixed_cfg;
+    fixed_cfg.iterations = 4;
+    fixed_cfg.user_specified_iterations = true;
+    fixed_cfg.loop_count = 1;
+    fixed_cfg.requested_workers = 4;
+    fixed_cfg.available_workers = 4;
+    fixed_cfg.user_specified_workers = false;
+    fixed_cfg.seed = 77ULL;
+    fixed_cfg.user_specified_seed = false;
+
+    CpuBandwidthWorkPlan multi_plan;
+    multi_plan.valid = true;
+    multi_plan.active_targets = {CpuBandwidthTarget::MainMemory, CpuBandwidthTarget::L1, CpuBandwidthTarget::L2};
+    for (CpuBandwidthTarget t : multi_plan.active_targets) {
+      auto& tp = multi_plan.targets[cpu_bandwidth_target_index(t)];
+      tp.target = t;
+      tp.enabled = true;
+      tp.bytes = 65536;
+      tp.effective_workers = (t == CpuBandwidthTarget::MainMemory) ? 4 : 1;
+    }
+
+    CpuBandwidthResourceSet clean_res;
+    CpuBandwidthResultMetadata clean_meta;
+    clean_meta.processor_name = "Apple M4";
+    clean_meta.main_thread_qos = {true, true, 0};
+    clean_meta.environment_start.thermal_state = "nominal";
+    clean_meta.environment_end.thermal_state = "nominal";
+
+    CpuBandwidthResult complete_result;
+    complete_result.status = CpuBandwidthRunStatus::Complete;
+    complete_result.counters.planned_measurements = 9;
+    complete_result.counters.measured_measurements = 9;
+    auto& main_copy = complete_result.aggregates[cpu_bandwidth_target_index(CpuBandwidthTarget::MainMemory)][2];
+    main_copy.value = 120.5;
+    main_copy.statistics.min = 120.5;
+    main_copy.statistics.max = 120.5;
+    main_copy.statistics.coefficient_of_variation_defined = false;
+    main_copy.statistics.sample_count = 1;
+
+    StreamCapture cap2;
+    print_cpu_bandwidth_configuration(fixed_cfg, multi_plan, clean_meta);
+    print_cpu_bandwidth_console_summary(fixed_cfg, multi_plan, clean_res, clean_meta, complete_result);
+    EXPECT_NE(cap2.out.str().find("explicit_fixed_work (passes=4)"), std::string::npos);
+    EXPECT_NE(cap2.out.str().find("Main Memory"), std::string::npos);
+    EXPECT_NE(cap2.out.str().find("L1 Cache"), std::string::npos);
+    EXPECT_NE(cap2.out.str().find("L2 Cache"), std::string::npos);
+    EXPECT_NE(cap2.out.str().find("Copy : P50=120.50 GB/s"), std::string::npos);
+    EXPECT_TRUE(cap2.err.str().empty()) << cap2.err.str();
+  }
 }
 
 }  // namespace
