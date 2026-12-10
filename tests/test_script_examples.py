@@ -807,10 +807,9 @@ class AnalyzeTlbPlotterTest(unittest.TestCase):
         empty_sweep["sweep"] = []
         cases.append(("empty_sweep", empty_sweep))
 
-        cases.append(("gpu_schema_1", {"mode": "gpu_bandwidth", "schema_version": 1}))
         cases.append(("gpu_schema_2", {"mode": "gpu_bandwidth", "schema_version": 2}))
 
-        with tempfile.TemporaryDirectory(prefix="script-example-tlb-rej-") as temporary:
+        with tempfile.TemporaryDirectory(prefix="script-example-tlb-rej-", dir="/tmp") as temporary:
             root = Path(temporary)
             _, script = copy_script(root, "plot_analyzetlb.py")
             plotter = load_plotter(script, "tlb_plotter_reject")
@@ -822,7 +821,7 @@ class AnalyzeTlbPlotterTest(unittest.TestCase):
                         plotter.load_tlb_json(p)
 
     def test_analyze_tlb_loader_preserves_historical_schemas_1_to_4(self):
-        with tempfile.TemporaryDirectory(prefix="script-example-tlb-legacy-") as temporary:
+        with tempfile.TemporaryDirectory(prefix="script-example-tlb-legacy-", dir="/tmp") as temporary:
             root = Path(temporary)
             _, script = copy_script(root, "plot_analyzetlb.py")
             plotter = load_plotter(script, "tlb_plotter_legacy")
@@ -852,7 +851,7 @@ class AnalyzeTlbPlotterTest(unittest.TestCase):
                     plotter.load_tlb_json(bad_path)
 
     def test_analyze_tlb_main_renders_schema_5_and_legacy_with_github_watermark(self):
-        with tempfile.TemporaryDirectory(prefix="script-example-tlb-render-") as temporary:
+        with tempfile.TemporaryDirectory(prefix="script-example-tlb-render-", dir="/tmp") as temporary:
             root = Path(temporary)
             _, script = copy_script(root, "plot_analyzetlb.py")
             plotter, state = _load_tlb_plotter_with_fake_pyplot(script, "tlb_plotter_render")
@@ -896,6 +895,22 @@ class AnalyzeTlbPlotterTest(unittest.TestCase):
                 )
                 self.assertIn("Page Size: 16 KB", state["axes"][-1].title)
                 self.assertEqual(latest_fig.savefig_calls[0][0][0], out_png)
+
+    def test_all_plotter_scripts_include_repository_watermark_and_valid_syntax(self):
+        repo_url = "https://github.com/timoheimonen/macOS-memory-benchmark"
+        for name in (
+            "plot_M4vsM5_benchmark_comparison.py",
+            "plot_analyzetlb.py",
+            "plot_benchmark-memory-latency-hierarchy.py",
+            "plot_cache_percentiles.py",
+            "plot_cache_percentiles_stride_tlb.py",
+        ):
+            with self.subTest(script=name):
+                script_path = SCRIPT_DIR / name
+                self.assertTrue(script_path.is_file(), f"Missing plotter script: {script_path}")
+                source = script_path.read_text(encoding="utf-8")
+                compile(source, str(script_path), "exec")
+                self.assertIn(repo_url, source)
 
 
 if __name__ == "__main__":

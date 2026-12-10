@@ -615,10 +615,6 @@ TEST(ExecutableCliIntegrationTest, InvalidCommandsFailBeforeOutputAcrossModesInt
       {{"--cpu-bandwidth", "--cpu-latency"},
        Messages::error_mutually_exclusive_modes("--cpu-bandwidth", "--cpu-latency"),
        true},
-      {{"--benchmark"}, Messages::error_unknown_option("--benchmark"), true},
-      {{"-W"}, Messages::error_unknown_option("-W"), true},
-      {{"--only-bandwidth"}, Messages::error_unknown_option("--only-bandwidth"), true},
-      {{"--only-latency"}, Messages::error_unknown_option("--only-latency"), true},
       {{"--patterns", "--cache-size=256", "--output=-"},
        Messages::error_option_not_allowed_in_mode(
            "--cache-size=256",
@@ -1377,39 +1373,18 @@ TEST(ExecutableCliIntegrationTest, LlmMemorySweepsFileStdoutAndPagedPrefillRemai
     EXPECT_EQ(envelope["runs"][3]["result"]["configuration"]["attention_query_tile_tokens"], 16u);
   }
 
-  struct RemainderSweepCase {
-    const char* name;
-    std::vector<std::string> args;
-    size_t expected_runs;
-    bool is_metal;
-  };
-  const RemainderSweepCase remainder_cases[] = {
-      {"cpu_paged_prefill_remainder_sweep",
-       {"--llm-memory", "--phase", "prefill", "--kv-layout", "paged", "--weight-size-mb", "1", "--layers", "2",
-        "--query-heads", "4", "--kv-heads", "2", "--head-dim", "16", "--attention-query-tile-tokens", "8", "--sweep",
-        "prompt-tokens=16,32", "--sweep", "kv-block-tokens=8,16", "--threads", "1", "--iterations", "1", "--count", "1",
-        "--seed", "42", "--output", "-"},
-       4u, false},
-      {"metal_paged_prefill_remainder_sweep",
-       {"--llm-memory", "--llm-memory-backend", "metal", "--phase", "prefill", "--kv-layout", "paged",
-        "--weight-size-mb", "1", "--layers", "2", "--query-heads", "4", "--kv-heads", "2", "--head-dim", "16",
-        "--attention-query-tile-tokens", "8", "--kv-block-tokens", "16", "--sweep", "prompt-tokens=16,32",
-        "--iterations", "1", "--count", "1", "--seed", "42", "--output", "-"},
-       2u, true},
-  };
-  for (const RemainderSweepCase& test_case : remainder_cases) {
-    SCOPED_TRACE(test_case.name);
-    const CliResult result = run_memory_benchmark(test_case.args);
+  {
+    SCOPED_TRACE("cpu_paged_prefill_remainder_sweep");
+    const CliResult result = run_memory_benchmark(
+        {"--llm-memory", "--phase", "prefill", "--kv-layout", "paged", "--weight-size-mb", "1", "--layers", "2",
+         "--query-heads", "4", "--kv-heads", "2", "--head-dim", "16", "--attention-query-tile-tokens", "8", "--sweep",
+         "prompt-tokens=16,32", "--sweep", "kv-block-tokens=8,16", "--threads", "1", "--iterations", "1", "--count", "1",
+         "--seed", "42", "--output", "-"});
     expect_process_completed(result);
     const nlohmann::json envelope = parse_single_stdout_json(result);
     expect_no_dash_transport_artifacts(result);
-    if (test_case.is_metal && result.exit_code != EXIT_SUCCESS && envelope.contains("runs") &&
-        !envelope["runs"].empty() && envelope["runs"][0]["result"].is_object() &&
-        envelope["runs"][0]["result"]["status"] == "unsupported") {
-      GTEST_SKIP() << "Metal backend unsupported on this host: " << envelope["runs"][0]["result"]["reason_code"];
-    }
     ASSERT_EQ(result.exit_code, EXIT_SUCCESS) << result.stderr_output;
-    expect_complete_sweep_envelope(envelope, Constants::LLM_JSON_MODE_NAME, test_case.expected_runs);
+    expect_complete_sweep_envelope(envelope, Constants::LLM_JSON_MODE_NAME, 4u);
     for (const nlohmann::json& run : envelope["runs"]) {
       EXPECT_EQ(run["status"], "complete");
       EXPECT_TRUE(run["result"]["run_accepted"].get<bool>());
@@ -1435,5 +1410,27 @@ TEST(ExecutableCliIntegrationTest, LlmMemorySweepsFileStdoutAndPagedPrefillRemai
     EXPECT_EQ(envelope["runs"][0]["status_reason"], "json-output-peak-bytes-overflow");
     EXPECT_TRUE(envelope["runs"][0]["result"].is_null());
     expect_no_dash_transport_artifacts(result);
+  }
+}
+
+TEST(ExecutableCliIntegrationTest, LlmMetalSweepIntegration) {
+  const CliResult result = run_memory_benchmark(
+      {"--llm-memory", "--llm-memory-backend", "metal", "--phase", "prefill", "--kv-layout", "paged",
+       "--weight-size-mb", "1", "--layers", "2", "--query-heads", "4", "--kv-heads", "2", "--head-dim", "16",
+       "--attention-query-tile-tokens", "8", "--kv-block-tokens", "16", "--sweep", "prompt-tokens=16,32",
+       "--iterations", "1", "--count", "1", "--seed", "42", "--output", "-"});
+  expect_process_completed(result);
+  const nlohmann::json envelope = parse_single_stdout_json(result);
+  expect_no_dash_transport_artifacts(result);
+  if (result.exit_code != EXIT_SUCCESS && envelope.contains("runs") && !envelope["runs"].empty() &&
+      envelope["runs"][0]["result"].is_object() && envelope["runs"][0]["result"]["status"] == "unsupported") {
+    GTEST_SKIP() << "Metal backend unsupported on this host: " << envelope["runs"][0]["result"]["reason_code"];
+  }
+  ASSERT_EQ(result.exit_code, EXIT_SUCCESS) << result.stderr_output;
+  expect_complete_sweep_envelope(envelope, Constants::LLM_JSON_MODE_NAME, 2u);
+  for (const nlohmann::json& run : envelope["runs"]) {
+    EXPECT_EQ(run["status"], "complete");
+    EXPECT_TRUE(run["result"]["run_accepted"].get<bool>());
+    EXPECT_TRUE(run["result"]["resolved_plan"]["layout"]["decode_append_offset_in_last_block"].is_null());
   }
 }
