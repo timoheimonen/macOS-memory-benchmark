@@ -1002,7 +1002,7 @@ python3 script-examples/verify_gpu_bandwidth_result.py result.json [--binary PAT
   `oracle_work_used`). Exit `0` means consistent and accepted (`run_accepted: true`); exit `1` means inconsistent, tampered,
   or consistently unaccepted; exit `2` means unsupported schema/mode/methodology/sweep, exceeded `--max-work` or input/structure
   limits, or missing required GPU timing. `make test-gpu-verifier` runs `tests/test_gpu_bandwidth_verifier.py` (`12` cases)
-  and is wired into `make test-all`; `tests/test_gpu_e2e_acceptance.py` (`10` cases) provides standalone real-Metal Tier 1–4
+  and is wired into `make test-all`; `tests/test_gpu_e2e_acceptance.py` (`9` cases) provides standalone real-Metal Tier 1–4
   acceptance coverage. See [GPU Bandwidth Whitepaper](GPU_BANDWIDTH_WHITEPAPER.md) for the full specification.
 
 ## Consumer acceptance procedure

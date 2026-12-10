@@ -14,9 +14,9 @@
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 #include <gtest/gtest.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
-#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -27,33 +27,19 @@
 
 #include "output/console/messages/messages_api.h"
 #include "output/json/json_output/json_output_api.h"
+#include "test_temp_paths.h"
 #include "utils/json_utils.h"
 
 namespace {
 
-class TemporaryDirectory {
- public:
-  explicit TemporaryDirectory(const std::string& stem) {
-    static std::atomic<unsigned long> sequence{0};
-    path_ = std::filesystem::path("/tmp") /
-            ("membenchmark_" + stem + "_" + std::to_string(::getpid()) + "_" + std::to_string(sequence.fetch_add(1)));
-    std::error_code ignored;
-    std::filesystem::remove_all(path_, ignored);
-    std::filesystem::create_directories(path_);
+using TestTempPaths::ScopedTempDir;
+
+struct ScopedDirectoryMode {
+  std::filesystem::path path;
+  explicit ScopedDirectoryMode(const std::filesystem::path& p, mode_t mode) : path(p) {
+    ::chmod(path.c_str(), mode);
   }
-
-  TemporaryDirectory(const TemporaryDirectory&) = delete;
-  TemporaryDirectory& operator=(const TemporaryDirectory&) = delete;
-
-  ~TemporaryDirectory() {
-    std::error_code ignored;
-    std::filesystem::remove_all(path_, ignored);
-  }
-
-  const std::filesystem::path& path() const { return path_; }
-
- private:
-  std::filesystem::path path_;
+  ~ScopedDirectoryMode() { ::chmod(path.c_str(), 0755); }
 };
 
 void write_text(const std::filesystem::path& path, const std::string& text) {
@@ -73,7 +59,7 @@ nlohmann::json read_json(const std::filesystem::path& path) {
 }  // namespace
 
 TEST(JsonFileWriterTest, CreatesParentsAtomicallyReplacesAndAnnouncesOnlyWhenRequested) {
-  TemporaryDirectory temporary("writer_replace");
+  ScopedTempDir temporary("writer_replace");
   const std::filesystem::path target = temporary.path() / "nested" / "result.json";
 
   testing::internal::CaptureStdout();
@@ -96,7 +82,7 @@ TEST(JsonFileWriterTest, CreatesParentsAtomicallyReplacesAndAnnouncesOnlyWhenReq
 TEST(JsonFileWriterTest, WriteFailuresCleanTemporaryFilesPreserveDestinationAndStayContained) {
   {
     SCOPED_TRACE("failed temporary open cleans stale temp path");
-    TemporaryDirectory temporary("writer_open_failure");
+    ScopedTempDir temporary("writer_open_failure");
     const std::filesystem::path target = temporary.path() / "result.json";
     const std::filesystem::path stale_temp = target.string() + ".tmp";
     ASSERT_TRUE(std::filesystem::create_directory(stale_temp));
@@ -114,7 +100,7 @@ TEST(JsonFileWriterTest, WriteFailuresCleanTemporaryFilesPreserveDestinationAndS
 
   {
     SCOPED_TRACE("rename failure preserves destination and cleans temporary file");
-    TemporaryDirectory temporary("writer_rename_failure");
+    ScopedTempDir temporary("writer_rename_failure");
     const std::filesystem::path target = temporary.path() / "result.json";
     ASSERT_TRUE(std::filesystem::create_directory(target));
     write_text(target / "keep", "sentinel");
@@ -129,6 +115,41 @@ TEST(JsonFileWriterTest, WriteFailuresCleanTemporaryFilesPreserveDestinationAndS
     EXPECT_TRUE(std::filesystem::is_directory(target));
     EXPECT_TRUE(std::filesystem::exists(target / "keep"));
     EXPECT_FALSE(std::filesystem::exists(target.string() + ".tmp"));
+  }
+
+  {
+    SCOPED_TRACE("serialization exception cleans temporary file and stays contained");
+    ScopedTempDir temporary("writer_invalid_utf8");
+    const std::filesystem::path target = temporary.path() / "invalid.json";
+    nlohmann::ordered_json bad_payload;
+    bad_payload["bad"] = std::string(1, static_cast<char>(0xff));
+    testing::internal::CaptureStderr();
+    int bad_result = EXIT_SUCCESS;
+    EXPECT_NO_THROW(bad_result = write_json_to_file(target, bad_payload, false));
+    const std::string bad_error = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(bad_result, EXIT_FAILURE);
+    EXPECT_FALSE(std::filesystem::exists(target));
+    EXPECT_FALSE(std::filesystem::exists(target.string() + ".tmp"));
+    EXPECT_NE(bad_error.find(Messages::error_prefix()), std::string::npos);
+  }
+
+  if (::geteuid() != 0) {
+    SCOPED_TRACE("permission denied on read-only directory");
+    ScopedTempDir temporary("writer_readonly");
+    const std::filesystem::path readonly_dir = temporary.path() / "ro";
+    ASSERT_TRUE(std::filesystem::create_directory(readonly_dir));
+    ScopedDirectoryMode ro_guard(readonly_dir, 0555);
+
+    testing::internal::CaptureStderr();
+    EXPECT_EQ(write_json_to_file(readonly_dir / "nested" / "out.json", {{"ok", true}}, false), EXIT_FAILURE);
+    const std::string dir_err = testing::internal::GetCapturedStderr();
+    EXPECT_NE(dir_err.find("Permission denied"), std::string::npos);
+
+    testing::internal::CaptureStderr();
+    EXPECT_EQ(write_json_to_file(readonly_dir / "direct.json", {{"ok", true}}, false), EXIT_FAILURE);
+    const std::string open_err = testing::internal::GetCapturedStderr();
+    EXPECT_NE(open_err.find(Messages::error_file_permission_denied((readonly_dir / "direct.json").string())),
+              std::string::npos);
   }
 
   SCOPED_TRACE("parent path filesystem error cannot escape boundary");
@@ -150,33 +171,22 @@ TEST(JsonUtilsTest, UtcTimestampFormatsFixedTimeIndependentOfLocalTimezone) {
   EXPECT_EQ(build_utc_timestamp(fixed_time), "2020-01-02T03:04:05Z");
 }
 
-TEST(JsonUtilsTest, StatisticsComputeSampleDeviationPercentilesMadAndCv) {
-  struct StatsCase {
-    const char* name; std::vector<double> values;
-    double average, min, max, median, p90, p95, p99, stddev;
-    bool cv_defined; double cv_pct, mad;
-  };
-  const std::vector<StatsCase> cases = {
-      {"multi-sample distribution", {10.0, 20.0, 30.0, 40.0}, 25.0, 10.0, 40.0, 25.0, 37.0, 38.5, 39.7,
-       12.909944487358056, true, 51.63977794943222, 10.0},
-      {"single zero sample", {0.0}, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, false, 0.0, 0.0},
-  };
-  for (const StatsCase& entry : cases) {
-    SCOPED_TRACE(entry.name);
-    const nlohmann::json statistics = calculate_json_statistics(entry.values);
-    EXPECT_DOUBLE_EQ(statistics["average"], entry.average);
-    EXPECT_DOUBLE_EQ(statistics["min"], entry.min);
-    EXPECT_DOUBLE_EQ(statistics["max"], entry.max);
-    EXPECT_DOUBLE_EQ(statistics["median"], entry.median);
-    EXPECT_DOUBLE_EQ(statistics["p90"], entry.p90);
-    EXPECT_DOUBLE_EQ(statistics["p95"], entry.p95);
-    EXPECT_NEAR(statistics["p99"].get<double>(), entry.p99, 1e-12);
-    EXPECT_NEAR(statistics["stddev"].get<double>(), entry.stddev, 1e-12);
-    if (entry.cv_defined) {
-      EXPECT_NEAR(statistics["coefficient_of_variation_pct"].get<double>(), entry.cv_pct, 1e-12);
-    } else {
-      EXPECT_TRUE(statistics["coefficient_of_variation_pct"].is_null());
-    }
-    EXPECT_DOUBLE_EQ(statistics["median_absolute_deviation"], entry.mad);
-  }
+TEST(JsonUtilsTest, StatisticsSerializeFieldsNullCvAndEmptyPopulation) {
+  EXPECT_TRUE(calculate_json_statistics({}).is_null());
+
+  const nlohmann::json multi = calculate_json_statistics({10.0, 20.0, 30.0, 40.0});
+  EXPECT_DOUBLE_EQ(multi["average"], 25.0);
+  EXPECT_DOUBLE_EQ(multi["min"], 10.0);
+  EXPECT_DOUBLE_EQ(multi["max"], 40.0);
+  EXPECT_DOUBLE_EQ(multi["median"], 25.0);
+  EXPECT_DOUBLE_EQ(multi["p90"], 37.0);
+  EXPECT_DOUBLE_EQ(multi["p95"], 38.5);
+  EXPECT_NEAR(multi["p99"].get<double>(), 39.7, 1e-12);
+  EXPECT_NEAR(multi["stddev"].get<double>(), 12.909944487358056, 1e-12);
+  EXPECT_NEAR(multi["coefficient_of_variation_pct"].get<double>(), 51.63977794943222, 1e-12);
+  EXPECT_DOUBLE_EQ(multi["median_absolute_deviation"], 10.0);
+
+  const nlohmann::json zero_single = calculate_json_statistics({0.0});
+  EXPECT_DOUBLE_EQ(zero_single["median"], 0.0);
+  EXPECT_TRUE(zero_single["coefficient_of_variation_pct"].is_null());
 }

@@ -18,16 +18,23 @@
 #include <atomic>
 #include <cerrno>
 #include <cstdlib>
+#include <stdexcept>
 #include <vector>
 
-#include "asm/asm_functions.h"
-#include "core/audit/checkpoint_policy.h"
 #include "core/memory/memory_manager.h"
 #include "core/timing/timer.h"
 #include "cpu_latency/cpu_latency_executor.h"
 #include "cpu_latency/cpu_latency_runner.h"
 
 namespace {
+
+uintptr_t* chase_chain_cpp(uintptr_t* ptr, size_t steps) {
+  uintptr_t* cur = ptr;
+  for (size_t i = 0; i < steps; ++i) {
+    cur = reinterpret_cast<uintptr_t*>(*cur);
+  }
+  return cur;
+}
 
 CpuLatencyConfig make_small_config(std::optional<size_t> iterations = 2,
                                    size_t loops = 3,
@@ -69,16 +76,49 @@ int fail_mprotect_eacces(void*, size_t, int) {
 }
 
 std::atomic<uint64_t> g_mock_ticks{1000000ULL};
-uint64_t g_mock_step_ticks = 1000000ULL;
+std::atomic<uint64_t> g_mock_step_ticks{1000000ULL};
+std::atomic<bool> g_mock_is_stop{false};
+std::vector<uint64_t> g_mock_scripted_steps;
+std::atomic<size_t> g_mock_script_index{0};
+std::atomic<uint32_t> g_mock_timebase_numer{125};
+std::atomic<uint32_t> g_mock_timebase_denom{3};
 
 uint64_t mock_absolute_time() {
-  return g_mock_ticks.fetch_add(g_mock_step_ticks, std::memory_order_relaxed);
+  const bool stop_call = g_mock_is_stop.exchange(!g_mock_is_stop.load(std::memory_order_relaxed),
+                                                 std::memory_order_relaxed);
+  if (!stop_call) {
+    return g_mock_ticks.load(std::memory_order_relaxed);
+  }
+  uint64_t step = g_mock_step_ticks.load(std::memory_order_relaxed);
+  const size_t idx = g_mock_script_index.fetch_add(1, std::memory_order_relaxed);
+  if (idx < g_mock_scripted_steps.size()) {
+    step = g_mock_scripted_steps[idx];
+  }
+  return g_mock_ticks.fetch_add(step, std::memory_order_relaxed) + step;
 }
 
 kern_return_t mock_timebase_info(mach_timebase_info_t info) {
-  info->numer = 125;
-  info->denom = 3;
+  info->numer = g_mock_timebase_numer.load(std::memory_order_relaxed);
+  info->denom = g_mock_timebase_denom.load(std::memory_order_relaxed);
   return KERN_SUCCESS;
+}
+
+kern_return_t fail_timebase_info(mach_timebase_info_t) {
+  return KERN_FAILURE;
+}
+
+void install_lat_mock_clock(uint64_t step_ticks, std::vector<uint64_t> scripted = {}) {
+  g_mock_ticks.store(1000000ULL, std::memory_order_relaxed);
+  g_mock_step_ticks.store(step_ticks, std::memory_order_relaxed);
+  g_mock_is_stop.store(false, std::memory_order_relaxed);
+  g_mock_scripted_steps = std::move(scripted);
+  g_mock_script_index.store(0, std::memory_order_relaxed);
+  g_mock_timebase_numer.store(125, std::memory_order_relaxed);
+  g_mock_timebase_denom.store(3, std::memory_order_relaxed);
+  TimerSystemCalls timer_calls;
+  timer_calls.absolute_time = mock_absolute_time;
+  timer_calls.timebase_info = mock_timebase_info;
+  set_timer_system_calls_for_testing(timer_calls);
 }
 
 class CpuLatencyExecutorRunnerTest : public ::testing::Test {
@@ -86,10 +126,15 @@ class CpuLatencyExecutorRunnerTest : public ::testing::Test {
   void TearDown() override {
     reset_memory_system_calls_for_testing();
     reset_timer_system_calls_for_testing();
+    g_mock_is_stop.store(false, std::memory_order_relaxed);
+    g_mock_scripted_steps.clear();
+    g_mock_script_index.store(0, std::memory_order_relaxed);
   }
 };
 
-TEST_F(CpuLatencyExecutorRunnerTest, MadviseNonFatalAndMprotectFailureDetected) {
+class CpuLatencyExecutorRunnerIntegrationTest : public CpuLatencyExecutorRunnerTest {};
+
+TEST_F(CpuLatencyExecutorRunnerIntegrationTest, MadviseNonFatalAndMprotectFailureIntegration) {
   const auto cfg = make_small_config(2, 1, 4, false);
   const auto plan = build_cpu_latency_work_plan(cfg, make_sys_info());
   ASSERT_TRUE(plan.valid);
@@ -132,16 +177,7 @@ TEST_F(CpuLatencyExecutorRunnerTest, ExecutorFaultAndPointerCorruptionInjection)
       build_cpu_latency_target_execution_plan(custom_tplan, 2, true);
   ASSERT_TRUE(exec_plan.valid);
 
-  // Every block below asserts an exact executor reason code, and the executor reports invalid-elapsed-time before
-  // any pointer failure. An override that returns immediately can read as zero mach ticks on the real clock, so the
-  // mock clock advances a fixed step per read; the fixture TearDown restores the real timer calls.
-  g_mock_ticks.store(1000000ULL, std::memory_order_relaxed);
-  g_mock_step_ticks = 1000ULL;
-  TimerSystemCalls timer_calls;
-  timer_calls.absolute_time = mock_absolute_time;
-  timer_calls.timebase_info = mock_timebase_info;
-  set_timer_system_calls_for_testing(timer_calls);
-
+  install_lat_mock_clock(1000ULL);
   auto timer_opt = HighResTimer::create();
   ASSERT_TRUE(timer_opt.has_value());
 
@@ -171,6 +207,7 @@ TEST_F(CpuLatencyExecutorRunnerTest, ExecutorFaultAndPointerCorruptionInjection)
   {
     CpuLatencyExecutorTestControl ctrl;
     ctrl.force_zero_elapsed = true;
+    ctrl.chase_override = chase_chain_cpp;
     const auto ex = execute_cpu_latency_attempt(
         custom_tplan, exec_plan, custom_buf, *timer_opt, 4, &ctrl);
     EXPECT_FALSE(ex.valid);
@@ -220,10 +257,12 @@ TEST_F(CpuLatencyExecutorRunnerTest, ExecutorFaultAndPointerCorruptionInjection)
     EXPECT_EQ(ex.validation_checks[4].valid, std::optional<bool>(false));
   }
 
-  // 6. Valid execution with -n 0 marks sample-window check not-applicable.
+  // 6. Valid execution with -n 0 marks sample-window check not-applicable (pure C++ chase).
   {
+    CpuLatencyExecutorTestControl ctrl;
+    ctrl.chase_override = chase_chain_cpp;
     const auto ex = execute_cpu_latency_attempt(
-        custom_tplan, exec_plan, custom_buf, *timer_opt, 0, nullptr);
+        custom_tplan, exec_plan, custom_buf, *timer_opt, 0, &ctrl);
     EXPECT_TRUE(ex.valid);
     EXPECT_FALSE(ex.sample_windows.has_value());
     EXPECT_FALSE(ex.validation_checks[4].applicable);
@@ -254,12 +293,7 @@ TEST_F(CpuLatencyExecutorRunnerTest,
 
   auto run_sampling_case = [&](size_t requested_samples,
                                const std::vector<size_t>& expected_window_steps) {
-    g_mock_ticks.store(1000000ULL, std::memory_order_relaxed);
-    g_mock_step_ticks = 1000ULL;
-    TimerSystemCalls timer_calls;
-    timer_calls.absolute_time = mock_absolute_time;
-    timer_calls.timebase_info = mock_timebase_info;
-    set_timer_system_calls_for_testing(timer_calls);
+    install_lat_mock_clock(1000ULL);
     auto mock_timer_opt = HighResTimer::create();
     ASSERT_TRUE(mock_timer_opt.has_value());
 
@@ -312,6 +346,9 @@ TEST_F(CpuLatencyExecutorRunnerTest,
     EXPECT_EQ(observed_ends.back(), base_ptr);
   };
 
+  // Single sample window (requested_samples = 1): 1 window spanning all 64 accesses.
+  run_sampling_case(1, {64});
+
   // Remainder distribution across early sample windows: 64 / 6 = 10 rem 4.
   run_sampling_case(6, {11, 11, 11, 11, 10, 10});
 
@@ -321,66 +358,170 @@ TEST_F(CpuLatencyExecutorRunnerTest,
   release_cpu_latency_resources(res);
 }
 
-TEST_F(CpuLatencyExecutorRunnerTest, AutoCalibrationScalesAndFreezesBeforeLoopZero) {
-  // Mock Mach timer so 1 pilot call = 0.04167s (1,000,000 ticks * 125 / 3 ns)
-  // -> scales up to ~6x, then hits target window cleanly.
-  g_mock_ticks.store(1000000ULL, std::memory_order_relaxed);
-  g_mock_step_ticks = 1000000ULL;
-  TimerSystemCalls timer_calls;
-  timer_calls.absolute_time = mock_absolute_time;
-  timer_calls.timebase_info = mock_timebase_info;
-  set_timer_system_calls_for_testing(timer_calls);
-
-  const auto cfg = make_small_config(std::nullopt, 2, 4, false);
+TEST_F(CpuLatencyExecutorRunnerTest, ContinuousHeadlineIsIndependentOfSampleWindowTimings) {
+  auto cfg = make_small_config(1, 1, 4, false);
+  cfg.buffer_size_mb = 0;
+  cfg.custom_cache_size_kb = 16;
   const auto plan = build_cpu_latency_work_plan(cfg, make_sys_info());
   ASSERT_TRUE(plan.valid);
-
   CpuLatencyResourceSet res;
   ASSERT_TRUE(prepare_cpu_latency_resources(plan, false, res));
 
-  CpuLatencyResult result;
+  // Main continuous pass gets 240 ticks (= 10000 ns across 64 accesses -> 156.25 ns/access).
+  // Sample windows get 24000 ticks each (= 1,000,000 ns across 16 accesses -> 62,500 ns/access).
+  // Warmup consumes 1 timer pair (240 ticks), then measured loop 0 consumes 1 main + 4 sample pairs.
+  install_lat_mock_clock(240ULL, {240ULL, 240ULL, 24000ULL, 24000ULL, 24000ULL, 24000ULL});
+  CpuLatencyExecutorTestControl ctrl;
+  ctrl.chase_override = chase_chain_cpp;
   CpuLatencyRunnerHooks hooks;
-  const int rc = run_cpu_latency_suite(cfg, plan, res, result, hooks);
-  EXPECT_EQ(rc, EXIT_SUCCESS);
-  EXPECT_EQ(result.status, CpuLatencyRunStatus::Complete);
-  EXPECT_TRUE(result.run_accepted);
-  EXPECT_TRUE(result.results_complete);
-  EXPECT_TRUE(result.target_order_balance_complete);
+  hooks.executor_test_control = &ctrl;
 
-  for (CpuLatencyTarget t : plan.active_targets) {
-    const size_t t_idx = cpu_latency_target_index(t);
-    ASSERT_TRUE(result.frozen_plan_refs[t_idx].has_value());
-    const auto& attempts = result.calibration_attempts[t_idx];
-    ASSERT_GE(attempts.size(), 3u);
-    EXPECT_EQ(attempts[0].purpose, "calibration_shape_warmup");
-    EXPECT_EQ(attempts[1].purpose, "pilot");
-    EXPECT_EQ(attempts.back().purpose, "frozen_measurement_warmup");
+  CpuLatencyResult result;
+  ASSERT_EQ(run_cpu_latency_suite(cfg, plan, res, result, hooks), EXIT_SUCCESS);
+  ASSERT_EQ(result.measurements.size(), 1u);
+  ASSERT_TRUE(result.measurements[0].latency_ns.has_value());
+  EXPECT_NEAR(*result.measurements[0].latency_ns, 156.25, 1e-6);
+  const auto& agg = result.aggregates[cpu_latency_target_index(CpuLatencyTarget::Custom)];
+  ASSERT_TRUE(agg.value.has_value());
+  EXPECT_NEAR(*agg.value, 156.25, 1e-6);
+  ASSERT_EQ(agg.pooled_samples_ns.size(), 4u);
+  EXPECT_NEAR(agg.pooled_statistics.median, 62500.0, 1e-3);
+  release_cpu_latency_resources(res);
+}
+
+TEST_F(CpuLatencyExecutorRunnerTest, AutoCalibrationScalesUpDownInterruptAndFailsCleanly) {
+  const auto cfg = make_small_config(std::nullopt, 2, 4, false);
+  const auto plan = build_cpu_latency_work_plan(cfg, make_sys_info());
+  ASSERT_TRUE(plan.valid);
+  CpuLatencyResourceSet res;
+  ASSERT_TRUE(prepare_cpu_latency_resources(plan, false, res));
+
+  CpuLatencyExecutorTestControl ctrl;
+  ctrl.chase_override = chase_chain_cpp;
+
+  // 1. Scale up: pilot = 0.025s (600,000 ticks) -> correction = 0.150s (3,600,000 ticks, in [0.100s, 0.300s]).
+  {
+    install_lat_mock_clock(3600000ULL, {
+        3600000ULL, 600000ULL, 3600000ULL,  // Custom: shape_warmup, pilot, correction
+        3600000ULL, 600000ULL, 3600000ULL,  // MainMemory: shape_warmup, pilot, correction
+    });
+    CpuLatencyResult result;
+    CpuLatencyRunnerHooks hooks;
+    hooks.executor_test_control = &ctrl;
+    const int rc = run_cpu_latency_suite(cfg, plan, res, result, hooks);
+    EXPECT_EQ(rc, EXIT_SUCCESS);
+    EXPECT_EQ(result.status, CpuLatencyRunStatus::Complete);
+    EXPECT_TRUE(result.run_accepted);
+    EXPECT_TRUE(result.results_complete);
+    EXPECT_TRUE(result.target_order_balance_complete);
+
+    for (CpuLatencyTarget t : plan.active_targets) {
+      const size_t t_idx = cpu_latency_target_index(t);
+      ASSERT_TRUE(result.frozen_plan_refs[t_idx].has_value());
+      const auto& attempts = result.calibration_attempts[t_idx];
+      ASSERT_GE(attempts.size(), 4u);
+      EXPECT_EQ(attempts[0].purpose, "calibration_shape_warmup");
+      EXPECT_EQ(attempts[1].purpose, "pilot");
+      EXPECT_EQ(attempts[2].purpose, "correction");
+      EXPECT_EQ(attempts.back().purpose, "frozen_measurement_warmup");
+    }
+
+    ASSERT_EQ(result.loops.size(), 2u);
+    EXPECT_EQ(result.loops[0].planned_order,
+              (std::vector<CpuLatencyTarget>{CpuLatencyTarget::Custom,
+                                             CpuLatencyTarget::MainMemory}));
+    EXPECT_EQ(result.loops[1].planned_order,
+              (std::vector<CpuLatencyTarget>{CpuLatencyTarget::MainMemory,
+                                             CpuLatencyTarget::Custom}));
   }
 
-  // Loop 0 order: [custom, main_memory]; Loop 1 order: [main_memory, custom].
-  ASSERT_EQ(result.loops.size(), 2u);
-  EXPECT_EQ(result.loops[0].planned_order,
-            (std::vector<CpuLatencyTarget>{CpuLatencyTarget::Custom,
-                                           CpuLatencyTarget::MainMemory}));
-  EXPECT_EQ(result.loops[1].planned_order,
-            (std::vector<CpuLatencyTarget>{CpuLatencyTarget::MainMemory,
-                                           CpuLatencyTarget::Custom}));
+  // 2. Scale down to 1 cycle on MainMemory (4096 nodes >= min accesses floor, so min cycles == 1).
+  {
+    auto single_cfg = make_small_config(std::nullopt, 1, 0, false);
+    single_cfg.buffer_size_mb = 1;
+    single_cfg.custom_cache_size_kb = 0;
+    const auto single_plan = build_cpu_latency_work_plan(single_cfg, make_sys_info());
+    ASSERT_TRUE(single_plan.valid);
+    CpuLatencyResourceSet single_res;
+    ASSERT_TRUE(prepare_cpu_latency_resources(single_plan, false, single_res));
+
+    install_lat_mock_clock(3600000ULL, {
+        3600000ULL, 2400000000ULL, 8400000ULL, 8400000ULL,
+    });
+    CpuLatencyResult result;
+    CpuLatencyRunnerHooks hooks;
+    hooks.executor_test_control = &ctrl;
+    EXPECT_EQ(run_cpu_latency_suite(single_cfg, single_plan, single_res, result, hooks), EXIT_SUCCESS);
+    EXPECT_EQ(result.status, CpuLatencyRunStatus::Complete);
+    const size_t m_idx = cpu_latency_target_index(CpuLatencyTarget::MainMemory);
+    const auto& atts = result.calibration_attempts[m_idx];
+    ASSERT_GE(atts.size(), 5u);
+    EXPECT_EQ(atts[2].purpose, "single_unit_confirmation_warmup");
+    EXPECT_EQ(atts[3].purpose, "single_unit_confirmation");
+    EXPECT_EQ(result.target_plans[*result.frozen_plan_refs[m_idx]].complete_chain_cycles, 16u);
+    release_cpu_latency_resources(single_res);
+  }
+
+  // 3. Interruption during calibration & calibration kernel failure.
+  {
+    install_lat_mock_clock(600000ULL);
+    size_t stop_calls = 0;
+    CpuLatencyResult int_res;
+    CpuLatencyRunnerHooks hooks;
+    hooks.executor_test_control = &ctrl;
+    hooks.stop_requested = [&]() { return ++stop_calls >= 2; };
+    EXPECT_EQ(run_cpu_latency_suite(cfg, plan, res, int_res, hooks), EXIT_SUCCESS);
+    EXPECT_EQ(int_res.status, CpuLatencyRunStatus::Interrupted);
+    EXPECT_TRUE(int_res.interruption_requested);
+
+    CpuLatencyExecutorTestControl fail_ctrl = ctrl;
+    fail_ctrl.force_kernel_fail = true;
+    CpuLatencyResult fail_res;
+    CpuLatencyRunnerHooks fail_hooks;
+    fail_hooks.executor_test_control = &fail_ctrl;
+    EXPECT_EQ(run_cpu_latency_suite(cfg, plan, res, fail_res, fail_hooks), EXIT_FAILURE);
+    EXPECT_EQ(fail_res.status, CpuLatencyRunStatus::Failed);
+    EXPECT_EQ(fail_res.reason_code, CpuLatencyExecutorReason::KERNEL_FAILED);
+  }
 
   release_cpu_latency_resources(res);
 }
 
-TEST_F(CpuLatencyExecutorRunnerTest, InterruptionAndBoundedCheckpointFailureBehavior) {
-  // Both runs below assert exact measured-row counts and the second also counts progress checkpoints, so every
-  // measurement must report a positive elapsed time. A one-cycle pass over the 64-node custom chain lasts about one
-  // mach tick and can read as zero ticks on the real clock, which the executor reports as invalid-elapsed-time and
-  // the runner turns into a failed run. The mock clock advances a fixed step per read; the fixture TearDown
-  // restores the real timer calls.
-  g_mock_ticks.store(1000000ULL, std::memory_order_relaxed);
-  g_mock_step_ticks = 1000ULL;
-  TimerSystemCalls timer_calls;
-  timer_calls.absolute_time = mock_absolute_time;
-  timer_calls.timebase_info = mock_timebase_info;
-  set_timer_system_calls_for_testing(timer_calls);
+TEST_F(CpuLatencyExecutorRunnerTest, InterruptionCheckpointFailureDurationQualityAndCvWarning) {
+  EXPECT_EQ(classify_cpu_latency_duration_quality(0.15, false), "unavailable");
+  EXPECT_EQ(classify_cpu_latency_duration_quality(0.05, true), "below-target-window");
+  EXPECT_EQ(classify_cpu_latency_duration_quality(0.10, true), "within-target-window");
+  EXPECT_EQ(classify_cpu_latency_duration_quality(0.30, true), "within-target-window");
+  EXPECT_EQ(classify_cpu_latency_duration_quality(0.35, true), "above-target-window");
+
+  CpuLatencyExecutorTestControl ctrl;
+  ctrl.chase_override = chase_chain_cpp;
+  install_lat_mock_clock(1000ULL);
+
+  // 0. Invalid work plan and timer-creation-failed guards.
+  {
+    const auto cfg = make_small_config(1, 1, 0, false);
+    const auto plan = build_cpu_latency_work_plan(cfg, make_sys_info());
+    ASSERT_TRUE(plan.valid);
+    CpuLatencyResourceSet res;
+    ASSERT_TRUE(prepare_cpu_latency_resources(plan, false, res));
+
+    CpuLatencyWorkPlan invalid_plan;
+    invalid_plan.valid = false;
+    invalid_plan.reason_code = "work-cap-exceeded";
+    CpuLatencyResult bad_plan_res;
+    EXPECT_EQ(run_cpu_latency_suite(cfg, invalid_plan, res, bad_plan_res, {}), EXIT_FAILURE);
+    EXPECT_EQ(bad_plan_res.reason_code, "work-cap-exceeded");
+
+    TimerSystemCalls bad_timer;
+    bad_timer.timebase_info = fail_timebase_info;
+    set_timer_system_calls_for_testing(bad_timer);
+    CpuLatencyResult timer_fail;
+    EXPECT_EQ(run_cpu_latency_suite(cfg, plan, res, timer_fail, {}), EXIT_FAILURE);
+    EXPECT_EQ(timer_fail.reason_code, "timer-creation-failed");
+    install_lat_mock_clock(1000ULL);
+    release_cpu_latency_resources(res);
+  }
 
   // 1. Mid-run interruption cleanly stops prefix and marks remaining rows interrupted.
   {
@@ -394,6 +535,7 @@ TEST_F(CpuLatencyExecutorRunnerTest, InterruptionAndBoundedCheckpointFailureBeha
     CpuLatencyResult result;
     std::atomic<bool> stop{false};
     CpuLatencyRunnerHooks hooks;
+    hooks.executor_test_control = &ctrl;
     hooks.stop_requested = [&]() { return stop.load(); };
     hooks.before_measurement_hook = [&](size_t loop_idx, size_t pos) {
       if (loop_idx == 1 && pos == 1) {
@@ -413,10 +555,9 @@ TEST_F(CpuLatencyExecutorRunnerTest, InterruptionAndBoundedCheckpointFailureBeha
     release_cpu_latency_resources(res);
   }
 
-  // 2. Bounded checkpoints (count = 10 -> interval = ceil(10/8) = 2) & terminal checkpoint failure.
+  // 2. Bounded checkpoints (count = 10 -> interval = 2), terminal failure, progress failure, and exception.
   {
     const auto cfg = make_small_config(1, 10, 0, false);
-    EXPECT_EQ(calculate_bounded_snapshot_interval_loops(cfg.loop_count), 2u);
     const auto plan = build_cpu_latency_work_plan(cfg, make_sys_info());
     ASSERT_TRUE(plan.valid);
 
@@ -427,6 +568,7 @@ TEST_F(CpuLatencyExecutorRunnerTest, InterruptionAndBoundedCheckpointFailureBeha
     int progress_calls = 0;
     int terminal_calls = 0;
     CpuLatencyRunnerHooks hooks;
+    hooks.executor_test_control = &ctrl;
     hooks.progress_snapshots = true;
     hooks.checkpoint = [&](const CpuLatencyResult&,
                            CpuLatencyCheckpointKind kind) {
@@ -440,20 +582,52 @@ TEST_F(CpuLatencyExecutorRunnerTest, InterruptionAndBoundedCheckpointFailureBeha
 
     const int rc = run_cpu_latency_suite(cfg, plan, res, result, hooks);
     EXPECT_EQ(rc, EXIT_FAILURE);
-    // All ten loops ran: two targets per loop, every row measured.
     EXPECT_EQ(result.counters.measured_measurements, 20u);
-    // Intermediate loops 1,3,5,7 -> 4 progress snapshots (loop 9 is terminal).
     EXPECT_EQ(progress_calls, 4);
     EXPECT_EQ(terminal_calls, 1);
     EXPECT_TRUE(result.checkpoint_failed);
     EXPECT_EQ(result.status, CpuLatencyRunStatus::Failed);
     EXPECT_EQ(result.reason_code, "checkpoint-write-failed");
     EXPECT_FALSE(result.run_accepted);
+
+    // Progress checkpoint throwing std::runtime_error stops immediately.
+    CpuLatencyResult exc_result;
+    size_t exc_calls = 0;
+    CpuLatencyRunnerHooks exc_hooks;
+    exc_hooks.executor_test_control = &ctrl;
+    exc_hooks.progress_snapshots = true;
+    exc_hooks.checkpoint = [&](const CpuLatencyResult&, CpuLatencyCheckpointKind) -> int {
+      ++exc_calls;
+      throw std::runtime_error("lat-disk-io");
+    };
+    EXPECT_EQ(run_cpu_latency_suite(cfg, plan, res, exc_result, exc_hooks), EXIT_FAILURE);
+    EXPECT_EQ(exc_calls, 1u);
+    EXPECT_TRUE(exc_result.checkpoint_failed);
+    EXPECT_EQ(exc_result.reason_code, "checkpoint-write-failed");
+    EXPECT_EQ(exc_result.diagnostic, "lat-disk-io");
     release_cpu_latency_resources(res);
+  }
+
+  // 3. 3-loop high-variance scripted clock triggers cv_warning.
+  {
+    auto cfg3 = make_small_config(1, 3, 0, false);
+    cfg3.buffer_size_mb = 0;
+    const auto plan3 = build_cpu_latency_work_plan(cfg3, make_sys_info());
+    ASSERT_TRUE(plan3.valid);
+    CpuLatencyResourceSet res3;
+    ASSERT_TRUE(prepare_cpu_latency_resources(plan3, false, res3));
+    install_lat_mock_clock(1000ULL, {1000ULL, 1000ULL, 3000ULL, 15000ULL});
+    CpuLatencyResult cv_res;
+    CpuLatencyRunnerHooks cv_hooks;
+    cv_hooks.executor_test_control = &ctrl;
+    ASSERT_EQ(run_cpu_latency_suite(cfg3, plan3, res3, cv_res, cv_hooks), EXIT_SUCCESS);
+    EXPECT_TRUE(cv_res.aggregates[cpu_latency_target_index(CpuLatencyTarget::Custom)].cv_warning);
+    release_cpu_latency_resources(res3);
   }
 }
 
 TEST_F(CpuLatencyExecutorRunnerTest, CompareLocalityRunsThreePairedRoundsPerLoop) {
+  install_lat_mock_clock(1000ULL);
   const auto cfg = make_small_config(2, 2, 4, true);
   const auto plan = build_cpu_latency_work_plan(cfg, make_sys_info());
   ASSERT_TRUE(plan.valid);
@@ -461,8 +635,11 @@ TEST_F(CpuLatencyExecutorRunnerTest, CompareLocalityRunsThreePairedRoundsPerLoop
   CpuLatencyResourceSet res;
   ASSERT_TRUE(prepare_cpu_latency_resources(plan, false, res));
 
+  CpuLatencyExecutorTestControl ctrl;
+  ctrl.chase_override = chase_chain_cpp;
   CpuLatencyResult result;
   CpuLatencyRunnerHooks hooks;
+  hooks.executor_test_control = &ctrl;
   const int rc = run_cpu_latency_suite(cfg, plan, res, result, hooks);
   EXPECT_EQ(rc, EXIT_SUCCESS);
   EXPECT_EQ(result.status, CpuLatencyRunStatus::Complete);
@@ -476,6 +653,7 @@ TEST_F(CpuLatencyExecutorRunnerTest, CompareLocalityRunsThreePairedRoundsPerLoop
 
 TEST_F(CpuLatencyExecutorRunnerTest,
        CompareLocalityLoopZeroInterruptionLeavesAllMeasurementsInterrupted) {
+  install_lat_mock_clock(1000ULL);
   auto cfg = make_small_config(2, 2, 2, true);
   cfg.custom_cache_size_kb = 0;
 
@@ -486,9 +664,12 @@ TEST_F(CpuLatencyExecutorRunnerTest,
     CpuLatencyResourceSet res;
     ASSERT_TRUE(prepare_cpu_latency_resources(plan, false, res));
 
+    CpuLatencyExecutorTestControl ctrl;
+    ctrl.chase_override = chase_chain_cpp;
     CpuLatencyResult result;
     std::atomic<bool> stop{false};
     CpuLatencyRunnerHooks hooks;
+    hooks.executor_test_control = &ctrl;
     hooks.stop_requested = [&]() { return stop.load(); };
     hooks.before_locality_round_hook = [&](size_t loop_idx, size_t r_idx) {
       if (loop_idx == 0 && r_idx == 1) {
@@ -531,7 +712,7 @@ TEST_F(CpuLatencyExecutorRunnerTest,
       if (armed.exchange(false)) {
         stop.store(true);
       }
-      return memory_latency_chase_asm(ptr, steps);
+      return chase_chain_cpp(ptr, steps);
     };
 
     CpuLatencyRunnerHooks hooks;
@@ -572,6 +753,7 @@ TEST_F(CpuLatencyExecutorRunnerTest,
 
 TEST_F(CpuLatencyExecutorRunnerTest,
        CompareLocalityFinalLoopInterruptionStopsBeforeMainMeasurements) {
+  install_lat_mock_clock(1000ULL);
   auto cfg = make_small_config(2, 2, 2, true);
   cfg.custom_cache_size_kb = 0;
 
@@ -582,9 +764,12 @@ TEST_F(CpuLatencyExecutorRunnerTest,
     CpuLatencyResourceSet res;
     ASSERT_TRUE(prepare_cpu_latency_resources(plan, false, res));
 
+    CpuLatencyExecutorTestControl ctrl;
+    ctrl.chase_override = chase_chain_cpp;
     CpuLatencyResult result;
     std::atomic<bool> stop{false};
     CpuLatencyRunnerHooks hooks;
+    hooks.executor_test_control = &ctrl;
     hooks.stop_requested = [&]() { return stop.load(); };
     hooks.before_locality_round_hook = [&](size_t loop_idx, size_t r_idx) {
       if (loop_idx == 1 && r_idx == 1) {
@@ -629,7 +814,7 @@ TEST_F(CpuLatencyExecutorRunnerTest,
       if (armed.exchange(false)) {
         stop.store(true);
       }
-      return memory_latency_chase_asm(ptr, steps);
+      return chase_chain_cpp(ptr, steps);
     };
 
     CpuLatencyRunnerHooks hooks;
@@ -663,6 +848,7 @@ TEST_F(CpuLatencyExecutorRunnerTest,
 
 TEST_F(CpuLatencyExecutorRunnerTest,
        CompareLocalityFinalLoopFailureLeavesFinalMeasurementFailed) {
+  install_lat_mock_clock(1000ULL);
   auto cfg = make_small_config(2, 2, 2, true);
   cfg.custom_cache_size_kb = 0;
 
@@ -675,6 +861,7 @@ TEST_F(CpuLatencyExecutorRunnerTest,
 
     CpuLatencyResult result;
     CpuLatencyExecutorTestControl ctrl;
+    ctrl.chase_override = chase_chain_cpp;
     CpuLatencyRunnerHooks hooks;
     hooks.executor_test_control = &ctrl;
     hooks.before_locality_round_hook = [&](size_t loop_idx, size_t r_idx) {
@@ -708,13 +895,7 @@ TEST_F(CpuLatencyExecutorRunnerTest,
     CpuLatencyResourceSet res;
     ASSERT_TRUE(prepare_cpu_latency_resources(plan, false, res));
 
-    g_mock_ticks.store(1000000ULL, std::memory_order_relaxed);
-    g_mock_step_ticks = 1000ULL;
-    TimerSystemCalls timer_calls;
-    timer_calls.absolute_time = mock_absolute_time;
-    timer_calls.timebase_info = mock_timebase_info;
-    set_timer_system_calls_for_testing(timer_calls);
-
+    install_lat_mock_clock(1000ULL);
     CpuLatencyResult result;
     std::atomic<bool> corrupt{false};
     CpuLatencyExecutorTestControl ctrl;
@@ -723,7 +904,7 @@ TEST_F(CpuLatencyExecutorRunnerTest,
         return chain_node_to_pointer(ptr, plan.locality_16k_plan->stride_bytes,
                                      1);
       }
-      return memory_latency_chase_asm(ptr, steps);
+      return chase_chain_cpp(ptr, steps);
     };
 
     CpuLatencyRunnerHooks hooks;
@@ -750,10 +931,68 @@ TEST_F(CpuLatencyExecutorRunnerTest,
     EXPECT_FALSE(result.measurements[1].attempted);
     release_cpu_latency_resources(res);
   }
+
+  // 3. Pointer corruption on locality_global (second subrun of round 0 in loop 0).
+  {
+    const auto plan = build_cpu_latency_work_plan(cfg, make_sys_info());
+    ASSERT_TRUE(plan.valid);
+    CpuLatencyResourceSet res;
+    ASSERT_TRUE(prepare_cpu_latency_resources(plan, false, res));
+
+    install_lat_mock_clock(1000ULL);
+    int round_chases = 0;
+    std::atomic<bool> in_round0{false};
+    CpuLatencyExecutorTestControl ctrl;
+    ctrl.chase_override = [&](uintptr_t* ptr, size_t steps) -> uintptr_t* {
+      if (in_round0.load()) {
+        ++round_chases;
+        if (round_chases == 2) {
+          return chain_node_to_pointer(ptr, plan.locality_global_plan->stride_bytes, 1);
+        }
+      }
+      return chase_chain_cpp(ptr, steps);
+    };
+    CpuLatencyRunnerHooks hooks;
+    hooks.executor_test_control = &ctrl;
+    hooks.before_locality_round_hook = [&](size_t loop_idx, size_t r_idx) {
+      if (loop_idx == 0 && r_idx == 0) {
+        in_round0.store(true);
+      }
+    };
+    CpuLatencyResult result;
+    EXPECT_EQ(run_cpu_latency_suite(cfg, plan, res, result, hooks), EXIT_FAILURE);
+    EXPECT_EQ(result.status, CpuLatencyRunStatus::Failed);
+    EXPECT_EQ(result.reason_code, CpuLatencyExecutorReason::MAIN_FINAL_POINTER_FAILED);
+    ASSERT_EQ(result.locality_rounds.size(), 1u);
+    EXPECT_EQ(result.locality_rounds[0].locality_16k.status, "measured");
+    EXPECT_EQ(result.locality_rounds[0].locality_global.status, "invalid");
+    release_cpu_latency_resources(res);
+  }
+
+  // 4. mprotect_override returning false during locality subrun triggers CHAIN_READONLY_FAILED.
+  {
+    const auto plan = build_cpu_latency_work_plan(cfg, make_sys_info());
+    ASSERT_TRUE(plan.valid);
+    CpuLatencyResourceSet res;
+    ASSERT_TRUE(prepare_cpu_latency_resources(plan, false, res));
+
+    install_lat_mock_clock(1000ULL);
+    CpuLatencyExecutorTestControl ctrl;
+    ctrl.chase_override = chase_chain_cpp;
+    ctrl.mprotect_override = [](void*, size_t, int) { return false; };
+    CpuLatencyRunnerHooks hooks;
+    hooks.executor_test_control = &ctrl;
+    CpuLatencyResult result;
+    EXPECT_EQ(run_cpu_latency_suite(cfg, plan, res, result, hooks), EXIT_FAILURE);
+    EXPECT_EQ(result.status, CpuLatencyRunStatus::Failed);
+    EXPECT_EQ(result.reason_code, CpuLatencyExecutorReason::CHAIN_READONLY_FAILED);
+    release_cpu_latency_resources(res);
+  }
 }
 
 TEST_F(CpuLatencyExecutorRunnerTest,
        InterruptionDuringFinalMeasurementCompletesCleanly) {
+  install_lat_mock_clock(1000ULL);
   for (const bool compare_locality : {false, true}) {
     auto cfg = make_small_config(2, 2, 2, compare_locality);
     cfg.custom_cache_size_kb = 0;
@@ -771,7 +1010,7 @@ TEST_F(CpuLatencyExecutorRunnerTest,
       if (in_final_measurement.load()) {
         stop.store(true);
       }
-      return memory_latency_chase_asm(ptr, steps);
+      return chase_chain_cpp(ptr, steps);
     };
 
     CpuLatencyRunnerHooks hooks;

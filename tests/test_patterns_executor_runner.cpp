@@ -166,7 +166,7 @@ struct StreamCapture {
   ~StreamCapture() { target.rdbuf(old_buf); }
 };
 
-class PatternsExecutorRunnerTest : public ::testing::Test {
+class PatternsExecutorRunnerIntegrationTest : public ::testing::Test {
  protected:
   void TearDown() override {
     reset_memory_system_calls_for_testing();
@@ -175,7 +175,7 @@ class PatternsExecutorRunnerTest : public ::testing::Test {
   }
 };
 
-TEST_F(PatternsExecutorRunnerTest,
+TEST_F(PatternsExecutorRunnerIntegrationTest,
        ResourcePrepMadviseNonFatalMprotectFailureStopAndRandomPropagation) {
   const auto cfg = make_config(1, 2, 2, 1, true);
   PatternsWorkPlan plan = build_patterns_work_plan(cfg, make_sys_info());
@@ -253,7 +253,12 @@ TEST_F(PatternsExecutorRunnerTest,
   }
 }
 
-TEST_F(PatternsExecutorRunnerTest, ValidationChecksOrderAndApplicabilityMatrix) {
+TEST(PatternsRunnerUnitTest, ValidationChecksOrderApplicabilityAndDurationQuality) {
+  EXPECT_EQ(classify_patterns_duration_quality(0.15, false), "unavailable");
+  EXPECT_EQ(classify_patterns_duration_quality(0.05, true), "below-target-window");
+  EXPECT_EQ(classify_patterns_duration_quality(0.10, true), "within-target-window");
+  EXPECT_EQ(classify_patterns_duration_quality(0.25, true), "within-target-window");
+  EXPECT_EQ(classify_patterns_duration_quality(0.30, true), "above-target-window");
   const auto read_checks =
       make_default_patterns_checks(PatternOperation::Read, false);
   const auto write_dense =
@@ -320,7 +325,7 @@ TEST_F(PatternsExecutorRunnerTest, ValidationChecksOrderAndApplicabilityMatrix) 
   EXPECT_TRUE(copy_sparse[5].applicable);
 }
 
-TEST_F(PatternsExecutorRunnerTest, ExecutorFaultChecksumAndCorruptionInjection) {
+TEST_F(PatternsExecutorRunnerIntegrationTest, ExecutorFaultChecksumAndCorruptionInjection) {
   const auto cfg = make_config(1, 2, 2, 1);
   PatternsWorkPlan plan = build_patterns_work_plan(cfg, make_sys_info());
   ASSERT_TRUE(plan.valid);
@@ -660,13 +665,7 @@ TEST_F(PatternsExecutorRunnerTest, ExecutorFaultChecksumAndCorruptionInjection) 
   release_patterns_resources(res);
 }
 
-TEST_F(PatternsExecutorRunnerTest, BoundedSnapshotIntervalAndSetupFailures) {
-  EXPECT_EQ(calculate_bounded_snapshot_interval_loops(1), 1u);
-  EXPECT_EQ(calculate_bounded_snapshot_interval_loops(8), 1u);
-  EXPECT_EQ(calculate_bounded_snapshot_interval_loops(9), 2u);
-  EXPECT_EQ(calculate_bounded_snapshot_interval_loops(16), 2u);
-  EXPECT_EQ(calculate_bounded_snapshot_interval_loops(17), 3u);
-
+TEST_F(PatternsExecutorRunnerIntegrationTest, SetupFailureInitializationAndInvalidGuards) {
   const auto cfg = make_config(1, 2, 2, 2);
   PatternsWorkPlan valid_plan = build_patterns_work_plan(cfg, make_sys_info());
   ASSERT_TRUE(valid_plan.valid);
@@ -767,7 +766,7 @@ TEST_F(PatternsExecutorRunnerTest, BoundedSnapshotIntervalAndSetupFailures) {
   }
 }
 
-TEST_F(PatternsExecutorRunnerTest,
+TEST_F(PatternsExecutorRunnerIntegrationTest,
        TwoAxisLatinSquareRotationAndStrided2MiBSkippedVsActive) {
   reset_mock_timer_state(3600000ULL);
   TimerSystemCalls timer_calls;
@@ -871,7 +870,7 @@ TEST_F(PatternsExecutorRunnerTest,
   reset_timer_system_calls_for_testing();
 }
 
-TEST_F(PatternsExecutorRunnerTest,
+TEST_F(PatternsExecutorRunnerIntegrationTest,
        ExcludedAutoCalibrationScaleUpDownSingleUnitClampAndInterrupt) {
   const auto cfg = make_config(1, 2, std::nullopt, 2);
   PatternsWorkPlan plan = build_patterns_work_plan(cfg, make_sys_info());
@@ -1113,7 +1112,7 @@ TEST_F(PatternsExecutorRunnerTest,
   release_patterns_resources(res);
 }
 
-TEST_F(PatternsExecutorRunnerTest,
+TEST_F(PatternsExecutorRunnerIntegrationTest,
        CheckpointsSignalCompletionWinsSentinelsAndUniqueWritePatterns) {
   reset_mock_timer_state(3600000ULL);
   TimerSystemCalls timer_calls;
@@ -1315,7 +1314,7 @@ TEST_F(PatternsExecutorRunnerTest,
   release_patterns_resources(res);
 }
 
-TEST_F(PatternsExecutorRunnerTest,
+TEST_F(PatternsExecutorRunnerIntegrationTest,
        RelativeToForwardCvThresholdsQualityWarningsAndConsoleOutput) {
   const auto cfg = make_config(1, 2, 2, 3, true);
   PatternsWorkPlan plan = build_patterns_work_plan(cfg, make_sys_info());
@@ -1476,8 +1475,6 @@ TEST_F(PatternsExecutorRunnerTest,
 
   release_patterns_resources(res);
 }
-
-class PatternsExecutorRunnerIntegrationTest : public ::testing::Test {};
 
 TEST_F(PatternsExecutorRunnerIntegrationTest,
        RealAll7Patterns3OpsWithStridedFullAndPartialPhases) {

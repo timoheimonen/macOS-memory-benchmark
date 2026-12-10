@@ -1792,6 +1792,19 @@ TEST(LlmMetalBackendTest, FactoryAndDirectConstructorExposeTheMetalBackend) {
   EXPECT_EQ(released.status, LlmBackendStatus::Ready);
   EXPECT_EQ(released.reason_code, LlmBackendReason::VALID);
   EXPECT_EQ(backend->release_resources().status, LlmBackendStatus::Ready);
+
+  // Before initialize(), resolve_execution_plan reports NOT_INITIALIZED and Metal execute_task reports
+  // "task-identity-mismatch".
+  LlmMemoryWorkPlan resolved;
+  const LlmBackendLifecycleResult uninit_plan = backend->resolve_execution_plan(resolved);
+  EXPECT_EQ(uninit_plan.status, LlmBackendStatus::Failed);
+  EXPECT_EQ(uninit_plan.reason_code, LlmBackendReason::NOT_INITIALIZED);
+
+  LlmScenarioWorkPlan dummy_task;
+  const LlmTaskExecutionResult uninit_exec = backend->execute_task(
+      resolved, dummy_task, {LlmRunnerTaskKind::Measurement, "measured", LlmScenario::WeightsOnly, 0, 0, 0});
+  EXPECT_EQ(uninit_exec.status, LlmTaskExecutionStatus::Failed);
+  EXPECT_EQ(uninit_exec.reason_code, "task-identity-mismatch");
 }
 
 TEST(LlmMetalBackendTest, ColdReadbackIndependentVerdicts) {

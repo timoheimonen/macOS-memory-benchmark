@@ -172,6 +172,94 @@ TEST(CpuBandwidthWorkPlanTest, DomainSeparatedSeedsAndComponentIdentities) {
             splitmix64_mix(424242ULL ^ kCpuBandwidthDomainCustom));
   EXPECT_EQ(plan.pre_copy_sentinel_seed,
             splitmix64_mix(424242ULL ^ kCpuBandwidthDomainPreCopySentinel));
+  EXPECT_EQ(plan.plan_identity,
+            "cpu-bandwidth-work-plan-v1|buffer_size_mb=1|cache_mode=custom|custom_cache_size_kb=16|"
+            "workers=2|worker_source=user|iterations=2|loop_count=3|non_cacheable=0");
+}
+
+TEST(CpuBandwidthWorkPlanTest, ValidationErrorsMaxPassesOperationPlanAndEdgePartitions) {
+  // Planner validation failures.
+  {
+    CpuBandwidthConfig cfg;
+    cfg.buffer_size_mb = 0;
+    cfg.custom_cache_size_kb = 0;
+    cfg.requested_workers = 2;
+    cfg.available_workers = 4;
+    cfg.loop_count = 1;
+    const auto no_targets = build_cpu_bandwidth_work_plan(cfg, make_sys_info());
+    EXPECT_FALSE(no_targets.valid);
+    EXPECT_EQ(no_targets.reason_code, CpuBandwidthWorkPlanReason::NO_ACTIVE_TARGETS);
+
+    cfg.buffer_size_mb = 1;
+    cfg.loop_count = 0;
+    const auto bad_loops = build_cpu_bandwidth_work_plan(cfg, make_sys_info());
+    EXPECT_FALSE(bad_loops.valid);
+
+    cfg.loop_count = 1;
+    cfg.requested_workers = 0;
+    const auto bad_req = build_cpu_bandwidth_work_plan(cfg, make_sys_info());
+    EXPECT_FALSE(bad_req.valid);
+
+    cfg.requested_workers = 2;
+    cfg.available_workers = 0;
+    const auto bad_avail = build_cpu_bandwidth_work_plan(cfg, make_sys_info());
+    EXPECT_FALSE(bad_avail.valid);
+
+    cfg.available_workers = 4;
+    auto zero_page = make_sys_info();
+    zero_page.page_size_bytes = 0;
+    const auto bad_page = build_cpu_bandwidth_work_plan(cfg, zero_page);
+    EXPECT_FALSE(bad_page.valid);
+  }
+
+  // calculate_cpu_bandwidth_max_passes: zero bytes, Read/Write vs Copy 2x cap, and pass cap clamp.
+  EXPECT_EQ(calculate_cpu_bandwidth_max_passes(0, CpuBandwidthOperation::Read), 0u);
+  const size_t read_max_1gb =
+      calculate_cpu_bandwidth_max_passes(1024ULL * 1024ULL * 1024ULL, CpuBandwidthOperation::Read);
+  const size_t copy_max_1gb =
+      calculate_cpu_bandwidth_max_passes(1024ULL * 1024ULL * 1024ULL, CpuBandwidthOperation::Copy);
+  EXPECT_EQ(read_max_1gb, 64u);
+  EXPECT_EQ(copy_max_1gb, 32u);
+  EXPECT_EQ(calculate_cpu_bandwidth_max_passes(64, CpuBandwidthOperation::Read), kCpuBandwidthMaxPasses);
+
+  // build_cpu_bandwidth_operation_plan: disabled target, passes == 0, Copy 2x cap, passes > max.
+  {
+    CpuBandwidthTargetPlan disabled;
+    disabled.enabled = false;
+    const auto dis_plan = build_cpu_bandwidth_operation_plan(disabled, CpuBandwidthOperation::Read, 1, true);
+    EXPECT_FALSE(dis_plan.valid);
+
+    CpuBandwidthTargetPlan tplan;
+    tplan.target = CpuBandwidthTarget::MainMemory;
+    tplan.enabled = true;
+    tplan.bytes = 1024ULL * 1024ULL * 1024ULL;
+    tplan.effective_workers = 2;
+    tplan.src_seed = 12345ULL;
+    tplan.worker_spans = partition_cpu_bandwidth_64b(tplan.bytes, 2);
+
+    EXPECT_FALSE(build_cpu_bandwidth_operation_plan(tplan, CpuBandwidthOperation::Read, 0, true).valid);
+    const auto copy_ok = build_cpu_bandwidth_operation_plan(tplan, CpuBandwidthOperation::Copy, 32, true);
+    EXPECT_TRUE(copy_ok.valid);
+    EXPECT_EQ(copy_ok.exact_payload_bytes, 32ULL * 2ULL * tplan.bytes);
+    const auto copy_over = build_cpu_bandwidth_operation_plan(tplan, CpuBandwidthOperation::Copy, 33, true);
+    EXPECT_FALSE(copy_over.valid);
+    EXPECT_EQ(copy_over.reason_code, CpuBandwidthWorkPlanReason::WORK_CAP_EXCEEDED);
+  }
+
+  // partition_cpu_bandwidth_64b edge cases: zero bytes, zero workers, total_bytes < workers.
+  EXPECT_TRUE(partition_cpu_bandwidth_64b(1024, 0).empty());
+  const auto zero_bytes = partition_cpu_bandwidth_64b(0, 3);
+  ASSERT_EQ(zero_bytes.size(), 3u);
+  for (const auto& sp : zero_bytes) {
+    EXPECT_EQ(sp.span_bytes, 0u);
+  }
+  const auto tiny = partition_cpu_bandwidth_64b(3, 5);
+  ASSERT_EQ(tiny.size(), 5u);
+  size_t tiny_sum = 0;
+  for (const auto& sp : tiny) {
+    tiny_sum += sp.span_bytes;
+  }
+  EXPECT_EQ(tiny_sum, 3u);
 }
 
 }  // namespace

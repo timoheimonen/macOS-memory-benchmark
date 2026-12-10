@@ -16,6 +16,8 @@
 #include <gtest/gtest.h>
 #include <pthread.h>
 #include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "core/signal/signal_handler.h"
 
@@ -112,4 +114,62 @@ TEST(BenchmarkSignalMaskGuardTest, NestedGuardsRestoreTheirOwnPreviousMasks) {
   }
 
   expect_same_signal_mask(current_signal_mask(), expected);
+}
+
+TEST(SignalHandlerIntegrationTest, InstallHandlersAndSignalReceivedDetectPendingAndDeliveredSignalsIntegration) {
+  auto run_in_child = [](int (*fn)()) -> int {
+    const pid_t pid = ::fork();
+    if (pid == 0) {
+      ::_exit(fn());
+    }
+    EXPECT_GT(pid, 0);
+    if (pid <= 0) {
+      return -1;
+    }
+    int status = 0;
+    const pid_t waited = ::waitpid(pid, &status, 0);
+    EXPECT_EQ(waited, pid);
+    if (waited != pid || !WIFEXITED(status)) {
+      return -1;
+    }
+    return WEXITSTATUS(status);
+  };
+
+  const int pending_rc = run_in_child([]() -> int {
+    BenchmarkSignalMaskGuard guard;
+    if (signal_received()) {
+      ::_exit(1);
+    }
+    if (::raise(SIGINT) != 0) {
+      ::_exit(2);
+    }
+    if (!signal_received()) {
+      ::_exit(3);
+    }
+    // Exit while SIGINT remains masked so guard teardown does not deliver default termination.
+    ::_exit(0);
+  });
+  EXPECT_EQ(pending_rc, 0);
+
+  const int delivered_rc = run_in_child([]() -> int {
+    sigset_t unblock;
+    sigemptyset(&unblock);
+    sigaddset(&unblock, SIGINT);
+    sigaddset(&unblock, SIGTERM);
+    if (pthread_sigmask(SIG_UNBLOCK, &unblock, nullptr) != 0) {
+      return 1;
+    }
+    install_signal_handlers();
+    if (signal_received()) {
+      return 2;
+    }
+    if (::raise(SIGTERM) != 0) {
+      return 3;
+    }
+    if (!signal_received()) {
+      return 4;
+    }
+    return 0;
+  });
+  EXPECT_EQ(delivered_rc, 0);
 }

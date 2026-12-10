@@ -247,9 +247,8 @@ TEST_F(GpuMetalBackendIntegrationTest, InitializationAndRuntimeCompilationIntegr
   EXPECT_EQ(initialization_.compilation.preprocessor_macros, "none");
   EXPECT_EQ(initialization_.compilation.kernel_revision, "gpu-linear-word-mod32-tg-reduce-v2");
   EXPECT_EQ(initialization_.compilation.kernel_source_sha256, canonical_gpu_kernel_source_sha256());
-  if (device.device_name.find("M4") != std::string::npos) {
-    EXPECT_TRUE(initialization_.compilation.compiler_diagnostics.empty());
-  }
+  EXPECT_TRUE(initialization_.compilation.compiler_diagnostics.empty())
+      << initialization_.compilation.compiler_diagnostics;
   EXPECT_FALSE(initialization_.compilation.compiler_identifier.empty());
   EXPECT_FALSE(initialization_.compilation.build_sdk.empty());
   EXPECT_EQ(initialization_.compilation.deployment_target, "26.0");
@@ -311,6 +310,7 @@ TEST_F(GpuMetalBackendIntegrationTest, ReadWriteCopyMultiPassAndReadbackIntegrat
 }
 
 TEST_F(GpuMetalBackendIntegrationTest, AccumulatorV2HighPassCountsMatchCpuOracleIntegration) {
+  execute_accumulator_regression(GpuOperation::Read, 24, 6102025ULL);
   execute_accumulator_regression(GpuOperation::Write, 24, 6102026ULL);
   execute_accumulator_regression(GpuOperation::Copy, 64, 6102027ULL);
 }
@@ -319,11 +319,44 @@ TEST_F(GpuMetalBackendIntegrationTest, CappedGridStrideCoversEveryVectorIntegrat
   const size_t vector_count =
       Constants::GPU_MAX_THREADGROUPS_PER_GRID * Constants::GPU_THREADS_PER_THREADGROUP_CAP + 17U;
   const size_t buffer_size = vector_count * Constants::GPU_VECTOR_WIDTH_BYTES + 15U;
-  const GpuBackendAttemptRequest request =
-      build_attempt_request(initialization_, GpuOperation::Read, buffer_size, 2, 0x5566778899aabbccULL);
-  ASSERT_EQ(request.threadgroups_per_grid, Constants::GPU_MAX_THREADGROUPS_PER_GRID);
-  ASSERT_GT(request.vector_count, request.grid_threads);
-  execute_and_verify(GpuOperation::Read, buffer_size, 2, request.operation_seed);
+  for (GpuOperation op : {GpuOperation::Read, GpuOperation::Write, GpuOperation::Copy}) {
+    SCOPED_TRACE(gpu_operation_to_string(op));
+    const GpuBackendAttemptRequest request =
+        build_attempt_request(initialization_, op, buffer_size, 2, 0x5566778899aabbccULL);
+    ASSERT_EQ(request.threadgroups_per_grid, Constants::GPU_MAX_THREADGROUPS_PER_GRID);
+    ASSERT_GT(request.vector_count, request.grid_threads);
+    execute_and_verify(op, buffer_size, 2, request.operation_seed);
+  }
+}
+
+TEST_F(GpuMetalBackendIntegrationTest, RejectsInvalidAllocationIdempotentReleaseAndFinalChecksumMismatchIntegration) {
+  // Zero buffer size rejected.
+  GpuAllocationRequest zero_req;
+  zero_req.buffer_size_bytes = 0;
+  zero_req.auxiliary_bytes = Constants::GPU_AUXILIARY_BUFFER_BYTES;
+  zero_req.memory_budget_bytes = 64U * Constants::BYTES_PER_MB;
+  EXPECT_EQ(backend_->allocate_resources(zero_req).status, GpuBackendStatus::Failed);
+
+  // Double release is idempotent.
+  EXPECT_EQ(backend_->release_resources().status, GpuBackendStatus::Success);
+  EXPECT_EQ(backend_->release_resources().status, GpuBackendStatus::Success);
+
+  // Real-GPU final-checksum-mismatch when validation is asked to verify with a different seed than was written.
+  constexpr size_t kBufBytes = 4096;
+  allocate(kBufBytes);
+  const GpuBackendAttemptRequest write_req =
+      build_attempt_request(initialization_, GpuOperation::Write, kBufBytes, 2, 0x1122334455667788ULL);
+  ASSERT_EQ(backend_->run_warmup(write_req).status, GpuBackendStatus::Success);
+  ASSERT_EQ(backend_->run_precondition(write_req).status, GpuBackendStatus::Success);
+  const GpuTimedResult timed = backend_->run_timed(write_req);
+  ASSERT_EQ(timed.status, GpuBackendStatus::Success);
+
+  GpuBackendAttemptRequest wrong_seed_req = write_req;
+  wrong_seed_req.operation_seed = 0x8877665544332211ULL;
+  const GpuValidationResult mismatch = backend_->run_validation(wrong_seed_req, timed);
+  EXPECT_EQ(mismatch.validation_status, GpuValidationStatus::Mismatch);
+  EXPECT_EQ(mismatch.reason_code, "final-checksum-mismatch");
+  EXPECT_NE(mismatch.actual_final_checksum, mismatch.expected_final_checksum);
 }
 
 TEST_F(GpuMetalBackendIntegrationTest, ExactTailReadWriteCopyIntegration) {

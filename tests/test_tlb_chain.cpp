@@ -221,6 +221,14 @@ TEST(TlbChainTest, ValidationRejectsInvalidArgumentsOutOfBoundsAndCorruptedChain
     zero_nodes.node_count = 0;
     EXPECT_EQ(validate_tlb_chain(buffer.get(), buffer.size(), buffer.get(), zero_nodes),
               TlbChainValidationStatus::InvalidArgument);
+    TlbChainDiagnostics zero_page = expected;
+    zero_page.page_size_bytes = 0;
+    EXPECT_EQ(validate_tlb_chain(buffer.get(), buffer.size(), buffer.get(), zero_page),
+              TlbChainValidationStatus::InvalidArgument);
+    EXPECT_EQ(validate_tlb_chain(buffer.get(), sizeof(uintptr_t) - 1, buffer.get(), expected),
+              TlbChainValidationStatus::InvalidArgument);
+    EXPECT_STREQ(tlb_chain_layout_to_string(TlbChainLayout::Spread), "spread");
+    EXPECT_STREQ(tlb_chain_layout_to_string(TlbChainLayout::Packed), "packed");
   }
 
   {

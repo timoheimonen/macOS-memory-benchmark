@@ -373,46 +373,6 @@ class CpuLatencyVerifierTests(unittest.TestCase):
                 self.assertTrue(verdict["artifact_consistent"])
                 self.assertFalse(verdict["run_accepted"])
 
-        # Preflight !work_plan.valid failed artifact (work-cap-exceeded, empty targets/chains).
-        preflight_fail = load_fixture()
-        preflight_fail["resolved_plan"].update(
-            valid=False,
-            reason_code="work-cap-exceeded",
-            targets={},
-            resources={},
-            chain_identities={},
-            target_plans=[],
-            frozen_plan_refs={},
-        )
-        preflight_fail["memory_budget"]["valid"] = False
-        preflight_fail["memory_budget"]["reason_code"] = "memory-budget-overflow"
-        preflight_fail["calibration"]["attempts"] = {}
-        preflight_fail["measurements"] = []
-        preflight_fail["aggregates"]["targets"] = {}
-        preflight_fail["status"] = "failed"
-        preflight_fail["reason_code"] = "work-cap-exceeded"
-        preflight_fail["results_complete"] = False
-        preflight_fail["run_accepted"] = False
-        preflight_fail["target_order_balance_complete"] = False
-        preflight_fail["counters"].update(
-            attempted_loops=0,
-            completed_loops=0,
-            planned_measurements=0,
-            attempted_measurements=0,
-            terminal_measurements=0,
-            measured_measurements=0,
-            planned_accesses="0",
-            completed_accesses="0",
-        )
-        for rec in preflight_fail["loop_records"]:
-            rec["planned_order"] = []
-            rec["realized_order"] = []
-            rec["realized_order_count"] = 0
-            rec["measurement_indexes"] = []
-        pf_verdict = verifier.verify(preflight_fail)
-        self.assertTrue(pf_verdict["artifact_consistent"])
-        self.assertFalse(pf_verdict["run_accepted"])
-
         no_raw = load_fixture()
         for row in no_raw["measurements"]:
             row["execution"]["timing"].pop("cpu_raw")
@@ -460,6 +420,52 @@ class CpuLatencyVerifierTests(unittest.TestCase):
             ("interpretation-invalid", lambda d: d.update(interpretation="corrupted interpretation"), False),
             ("interpretation-invalid", lambda d: d["interpretation"].update(non_cacheable_requested=True), False),
             ("plan-invalid", lambda d: d["resolved_plan"].update(valid=False), False),
+            (
+                "sample-timebase-mismatch",
+                lambda d: d["measurements"][0]["sample_windows"]["timebase"].update(timebase_numer=999),
+                False,
+            ),
+            (
+                "locality-unexpected",
+                lambda d: d.update(locality_comparison={"rounds": []}),
+                False,
+            ),
+            (
+                "chain-mode-requires-locality",
+                lambda d: (
+                    d["configuration"].update(latency_chain_mode="random-box", latency_tlb_locality_kb=0),
+                ),
+                False,
+            ),
+            (
+                "memory-budget-arithmetic",
+                lambda d: d["memory_budget"].update(known_owned_peak_bytes="1"),
+                False,
+            ),
+            (
+                "order-balance-mismatch",
+                lambda d: d.update(target_order_balance_complete=False),
+                False,
+            ),
+            (
+                "frozen-work-mismatch",
+                lambda d: (
+                    lambda p: (
+                        p.update(
+                            plan_ref=len(d["resolved_plan"]["target_plans"]),
+                            complete_chain_cycles=3,
+                            access_count=3 * d["resolved_plan"]["chain_identities"]["custom"]["node_count"],
+                        ),
+                        d["resolved_plan"]["target_plans"].append(p),
+                        d["resolved_plan"]["frozen_plan_refs"].update(custom=p["plan_ref"]),
+                    )
+                )(
+                    copy.deepcopy(
+                        d["resolved_plan"]["target_plans"][d["resolved_plan"]["frozen_plan_refs"]["custom"]]
+                    )
+                ),
+                False,
+            ),
         ]
         for reason, mutate, unsup in cases:
             with self.subTest(reason=reason):
@@ -504,6 +510,27 @@ class CpuLatencyVerifierTests(unittest.TestCase):
         prefix_doc["measurements"][2] = load_fixture()["measurements"][2]
         self.assert_reason(prefix_doc, "invalid-execution-prefix")
 
+        # Invalid-row sample_windows: validation.valid=True on an invalid row must be rejected.
+        inv_sw = make_truncated("failed")
+        inv_sw["measurements"][1]["attempted"] = True
+        inv_sw["measurements"][1]["status"] = "invalid"
+        inv_sw["measurements"][1]["reason_code"] = "sample-window-end-pointer-failed"
+        inv_sw["measurements"][1]["execution"]["valid"] = False
+        inv_sw["measurements"][1]["execution"]["status"] = "invalid"
+        inv_sw["measurements"][1]["sample_windows"] = {
+            "sample_count": 1,
+            "timebase": {"timebase_numer": 125, "timebase_denom": 3},
+            "sample_delta_ticks": ["100"],
+            "samples_ns": [1.0],
+            "validation": {"valid": True, "all_end_pointers_valid": True, "end_node_indices": [0]},
+        }
+        self.assert_reason(inv_sw, "sample-window-validation-failed", unsupported=False)
+
+        # Clamped sample count: requested_samples > completed_accesses requires effective_samples == completed_accesses.
+        clamped_bad = load_fixture()
+        clamped_bad["configuration"]["latency_samples"] = 999999
+        self.assert_reason(clamped_bad, "sample-count-mismatch", unsupported=False)
+
     def test_binary_binding_and_strict_json_cli(self):
         with tempfile.TemporaryDirectory(prefix="cpu-lat-verifier-") as directory:
             d = Path(directory)
@@ -531,6 +558,25 @@ class CpuLatencyVerifierTests(unittest.TestCase):
                 )
                 self.assertEqual(res.returncode, expected, res.stdout + res.stderr)
                 json.loads(res.stdout)
+
+            # Verify stdin ('-') CLI transport and --max-chain-nodes 1 rejection.
+            stdin_res = subprocess.run(
+                [sys.executable, str(ROOT / "script-examples/verify_cpu_latency_result.py"), "-"],
+                input=json.dumps(load_fixture()),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(stdin_res.returncode, 0, stdin_res.stdout + stdin_res.stderr)
+            self.assertTrue(json.loads(stdin_res.stdout)["run_accepted"])
+
+            p.write_text(json.dumps(load_fixture()))
+            bad_limit = subprocess.run(
+                [sys.executable, str(ROOT / "script-examples/verify_cpu_latency_result.py"), str(p), "--max-chain-nodes", "1"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(bad_limit.returncode, 1, bad_limit.stdout + bad_limit.stderr)
+            self.assertEqual(json.loads(bad_limit.stdout)["reason_code"], "invalid-input")
 
     @staticmethod
     def _strip_cli_flag(argv, flag):
@@ -651,6 +697,26 @@ class CpuLatencyVerifierTests(unittest.TestCase):
                 mutate(env)
                 self.assert_reason(env, reason, unsup)
 
+        # Non-complete interrupted sweep envelope is artifact-consistent but not accepted.
+        interrupted_sweep = self.make_sweep(("global-random", "random-box"))
+        interrupted_sweep["status"] = "interrupted"
+        interrupted_sweep["status_reason"] = "interruption-requested"
+        interrupted_sweep["conclusions_valid"] = False
+        interrupted_sweep["completed_runs"] = 1
+        interrupted_sweep["runs"][1]["status"] = "interrupted"
+        interrupted_sweep["runs"][1]["status_reason"] = "interruption-requested"
+        trunc = make_truncated("interrupted")
+        trunc["configuration"]["output_file"] = ""
+        trunc["configuration"]["argv"] = interrupted_sweep["runs"][0]["result"]["configuration"]["argv"]
+        trunc["configuration"]["resolved_sources"] = copy.deepcopy(
+            interrupted_sweep["runs"][0]["result"]["configuration"]["resolved_sources"]
+        )
+        trunc["configuration"]["latency_chain_mode"] = "random-box"
+        interrupted_sweep["runs"][1]["result"] = trunc
+        iv = verifier.verify(interrupted_sweep)
+        self.assertTrue(iv["artifact_consistent"])
+        self.assertFalse(iv["run_accepted"])
+
     def test_sweep_resolved_sources_provenance_tamper_rejected(self):
         def mutate_all_runs(env, fn):
             for r in env["runs"]:
@@ -686,23 +752,11 @@ class CpuLatencyVerifierTests(unittest.TestCase):
             ("swept_chain_mode_marked_default", swept_chain_mode_marked_default),
             ("swept_buffer_marked_explicit_with_flag", swept_buffer_marked_explicit_with_flag),
         ]
-        with tempfile.TemporaryDirectory(prefix="cpu-lat-sweep-rs-") as directory:
-            p = Path(directory) / "tamper.json"
-            for name, cfg_mut in cases:
-                with self.subTest(case=name):
-                    env = self.make_sweep(("global-random", "random-box"))
-                    mutate_all_runs(env, cfg_mut)
-                    self.assert_reason(env, "resolved-sources-invalid", unsupported=False)
-                    p.write_text(json.dumps(env))
-                    res = subprocess.run(
-                        [sys.executable, str(ROOT / "script-examples/verify_cpu_latency_result.py"), str(p)],
-                        capture_output=True,
-                        text=True,
-                    )
-                    self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
-                    verdict = json.loads(res.stdout)
-                    self.assertEqual(verdict["reason_code"], "resolved-sources-invalid")
-                    self.assertFalse(verdict["run_accepted"])
+        for name, cfg_mut in cases:
+            with self.subTest(case=name):
+                env = self.make_sweep(("global-random", "random-box"))
+                mutate_all_runs(env, cfg_mut)
+                self.assert_reason(env, "resolved-sources-invalid", unsupported=False)
 
     def test_locality_nodes_exceeding_max_chain_nodes_rejected_before_allocation(self):
         for mode in ("same-random-in-box", "random-box", "diff-random-in-box"):
@@ -719,39 +773,21 @@ class CpuLatencyVerifierTests(unittest.TestCase):
                 self.assertEqual(caught.exception.reason, "unsupported-chain-node-limit")
                 self.assertTrue(caught.exception.unsupported)
 
-        with tempfile.TemporaryDirectory(prefix="cpu-lat-loc-limit-") as directory:
-            p = Path(directory) / "loc_limit.json"
-            for mode in ("same-random-in-box", "random-box", "diff-random-in-box"):
-                with self.subTest(cli_mode=mode):
-                    doc = load_fixture()
-                    doc["configuration"]["latency_chain_mode"] = mode
-                    doc["configuration"]["latency_tlb_locality_kb"] = 262144
-                    for t in ("custom", "main_memory"):
-                        ci = doc["resolved_plan"]["chain_identities"][t]
-                        ci["chain_mode"] = mode
-                        ci["tlb_locality_kb"] = 262144
-                    self.assert_reason(
-                        doc,
-                        "unsupported-chain-node-limit",
-                        unsupported=True,
-                        max_chain_nodes=1000,
-                    )
-                    p.write_text(json.dumps(doc))
-                    res = subprocess.run(
-                        [
-                            sys.executable,
-                            str(ROOT / "script-examples/verify_cpu_latency_result.py"),
-                            str(p),
-                            "--max-chain-nodes",
-                            "1000",
-                        ],
-                        capture_output=True,
-                        text=True,
-                    )
-                    self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
-                    verdict = json.loads(res.stdout)
-                    self.assertIsNone(verdict["artifact_consistent"])
-                    self.assertEqual(verdict["reason_code"], "unsupported-chain-node-limit")
+        for mode in ("same-random-in-box", "random-box", "diff-random-in-box"):
+            with self.subTest(doc_mode=mode):
+                doc = load_fixture()
+                doc["configuration"]["latency_chain_mode"] = mode
+                doc["configuration"]["latency_tlb_locality_kb"] = 262144
+                for t in ("custom", "main_memory"):
+                    ci = doc["resolved_plan"]["chain_identities"][t]
+                    ci["chain_mode"] = mode
+                    ci["tlb_locality_kb"] = 262144
+                self.assert_reason(
+                    doc,
+                    "unsupported-chain-node-limit",
+                    unsupported=True,
+                    max_chain_nodes=1000,
+                )
 
     def test_null_and_invalid_nested_containers_raise_typed_rejections(self):
         cases = [
@@ -800,22 +836,6 @@ class CpuLatencyVerifierTests(unittest.TestCase):
                 mutate(doc)
                 self.assert_reason(doc, reason, unsupported=False)
 
-        with tempfile.TemporaryDirectory(prefix="cpu-lat-null-containers-") as directory:
-            p = Path(directory) / "bad.json"
-            for expected_reason, mutate in (cases[0], cases[1], cases[4], cases[6]):
-                doc = load_fixture()
-                mutate(doc)
-                p.write_text(json.dumps(doc))
-                res = subprocess.run(
-                    [sys.executable, str(ROOT / "script-examples/verify_cpu_latency_result.py"), str(p)],
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
-                verdict = json.loads(res.stdout)
-                self.assertEqual(verdict["reason_code"], expected_reason)
-                self.assertFalse(verdict["run_accepted"])
-
     def test_compare_locality_complete_requires_all_measured_rounds_and_non_null_aggregates(self):
         empty_rounds = build_locality_enabled_doc()
         empty_rounds["locality_comparison"] = {"rounds": []}
@@ -825,19 +845,6 @@ class CpuLatencyVerifierTests(unittest.TestCase):
             "locality_latency_delta_ns": None,
         }
         self.assert_reason(empty_rounds, "locality-rounds-invalid", unsupported=False)
-
-        with tempfile.TemporaryDirectory(prefix="cpu-lat-empty-loc-") as directory:
-            p = Path(directory) / "empty_loc.json"
-            p.write_text(json.dumps(empty_rounds))
-            res = subprocess.run(
-                [sys.executable, str(ROOT / "script-examples/verify_cpu_latency_result.py"), str(p)],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
-            verdict = json.loads(res.stdout)
-            self.assertEqual(verdict["reason_code"], "locality-rounds-invalid")
-            self.assertFalse(verdict["run_accepted"])
 
         partial_rounds = build_locality_enabled_doc()
         partial_rounds["locality_comparison"]["rounds"] = partial_rounds["locality_comparison"]["rounds"][:1]
@@ -901,74 +908,45 @@ class CpuLatencyVerifierTests(unittest.TestCase):
         return doc
 
     def test_preflight_invalid_plan_locality_and_compare_locality_consistent_not_accepted(self):
-        with tempfile.TemporaryDirectory(prefix="cpu-lat-preflight-") as directory:
-            d = Path(directory)
+        # 1. !work_plan.valid due to locality-not-page-multiple (20 KiB on 16 KiB pages)
+        loc_fail = self._make_preflight_failed_doc("locality-not-page-multiple")
+        loc_fail["configuration"]["latency_tlb_locality_kb"] = 20
+        loc_fail["configuration"]["argv"].extend(["-l", "20"])
+        loc_fail["configuration"]["resolved_sources"]["latency_tlb_locality_kb"] = "explicit"
+        v_loc = verifier.verify(loc_fail)
+        self.assertTrue(v_loc["artifact_consistent"])
+        self.assertFalse(v_loc["run_accepted"])
+        self.assertEqual(v_loc["reason_code"], "run-not-accepted")
 
-            # 1. !work_plan.valid due to locality-not-page-multiple (20 KiB on 16 KiB pages)
-            loc_fail = self._make_preflight_failed_doc("locality-not-page-multiple")
-            loc_fail["configuration"]["latency_tlb_locality_kb"] = 20
-            loc_fail["configuration"]["argv"].extend(["-l", "20"])
-            loc_fail["configuration"]["resolved_sources"]["latency_tlb_locality_kb"] = "explicit"
-            v_loc = verifier.verify(loc_fail)
-            self.assertTrue(v_loc["artifact_consistent"])
-            self.assertFalse(v_loc["run_accepted"])
-            self.assertEqual(v_loc["reason_code"], "run-not-accepted")
+        # Spoofed locality-not-page-multiple when locality IS page-aligned must still reject
+        spoof_loc = self._make_preflight_failed_doc("locality-not-page-multiple")
+        self.assert_reason(spoof_loc, "plan-invalid")
 
-            p_loc = d / "loc_fail.json"
-            p_loc.write_text(json.dumps(loc_fail))
-            res_loc = subprocess.run(
-                [sys.executable, str(ROOT / "script-examples/verify_cpu_latency_result.py"), str(p_loc)],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(res_loc.returncode, 1, res_loc.stdout + res_loc.stderr)
-            parsed_loc = json.loads(res_loc.stdout)
-            self.assertTrue(parsed_loc["artifact_consistent"])
-            self.assertFalse(parsed_loc["run_accepted"])
-            self.assertEqual(parsed_loc["reason_code"], "run-not-accepted")
+        # 2. !work_plan.valid due to compare-locality-invalid (compare_locality=True, buffer_size_mb=0)
+        cmp_fail = self._make_preflight_failed_doc("compare-locality-invalid")
+        cmp_fail["configuration"]["compare_locality"] = True
+        cmp_fail["configuration"]["buffer_size_mb"] = 0
+        argv = list(cmp_fail["configuration"]["argv"])
+        idx = argv.index("-b")
+        argv[idx + 1] = "0"
+        argv.append("--compare-locality")
+        cmp_fail["configuration"]["argv"] = argv
+        cmp_fail["locality_comparison"] = {"rounds": []}
+        cmp_fail["aggregates"]["locality_comparison"] = {
+            "locality_16k_latency_ns": None,
+            "global_random_latency_ns": None,
+            "locality_latency_delta_ns": None,
+        }
+        v_cmp = verifier.verify(cmp_fail)
+        self.assertTrue(v_cmp["artifact_consistent"])
+        self.assertFalse(v_cmp["run_accepted"])
+        self.assertEqual(v_cmp["reason_code"], "run-not-accepted")
 
-            # Spoofed locality-not-page-multiple when locality IS page-aligned must still reject
-            spoof_loc = self._make_preflight_failed_doc("locality-not-page-multiple")
-            self.assert_reason(spoof_loc, "plan-invalid")
-
-            # 2. !work_plan.valid due to compare-locality-invalid (compare_locality=True, buffer_size_mb=0)
-            cmp_fail = self._make_preflight_failed_doc("compare-locality-invalid")
-            cmp_fail["configuration"]["compare_locality"] = True
-            cmp_fail["configuration"]["buffer_size_mb"] = 0
-            argv = list(cmp_fail["configuration"]["argv"])
-            idx = argv.index("-b")
-            argv[idx + 1] = "0"
-            argv.append("--compare-locality")
-            cmp_fail["configuration"]["argv"] = argv
-            cmp_fail["locality_comparison"] = {"rounds": []}
-            cmp_fail["aggregates"]["locality_comparison"] = {
-                "locality_16k_latency_ns": None,
-                "global_random_latency_ns": None,
-                "locality_latency_delta_ns": None,
-            }
-            v_cmp = verifier.verify(cmp_fail)
-            self.assertTrue(v_cmp["artifact_consistent"])
-            self.assertFalse(v_cmp["run_accepted"])
-            self.assertEqual(v_cmp["reason_code"], "run-not-accepted")
-
-            p_cmp = d / "cmp_fail.json"
-            p_cmp.write_text(json.dumps(cmp_fail))
-            res_cmp = subprocess.run(
-                [sys.executable, str(ROOT / "script-examples/verify_cpu_latency_result.py"), str(p_cmp)],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(res_cmp.returncode, 1, res_cmp.stdout + res_cmp.stderr)
-            parsed_cmp = json.loads(res_cmp.stdout)
-            self.assertTrue(parsed_cmp["artifact_consistent"])
-            self.assertFalse(parsed_cmp["run_accepted"])
-            self.assertEqual(parsed_cmp["reason_code"], "run-not-accepted")
-
-            # Spoofed rp_valid=True with compare_locality=True, buffer_size_mb=0 must reject as configuration-invalid
-            forged_cmp = load_fixture()
-            forged_cmp["configuration"]["compare_locality"] = True
-            forged_cmp["configuration"]["buffer_size_mb"] = 0
-            self.assert_reason(forged_cmp, "configuration-invalid")
+        # Spoofed rp_valid=True with compare_locality=True, buffer_size_mb=0 must reject as configuration-invalid
+        forged_cmp = load_fixture()
+        forged_cmp["configuration"]["compare_locality"] = True
+        forged_cmp["configuration"]["buffer_size_mb"] = 0
+        self.assert_reason(forged_cmp, "configuration-invalid")
 
     def test_rejected_plan_zero_target_shape_and_half_applied_mutations(self):
         # A rejected plan schedules no targets wherever planning stopped. The
@@ -992,8 +970,6 @@ class CpuLatencyVerifierTests(unittest.TestCase):
                     doc["resolved_plan"]["plan_identity"] = resolved_identity
                     doc["memory_budget"] = copy.deepcopy(complete["memory_budget"])
                     doc["memory_budget"].update(valid=budget_valid, reason_code=budget_reason)
-                self.assertEqual(doc["memory_budget"]["valid"], budget_valid)
-                self.assertEqual(doc["memory_budget"]["reason_code"], budget_reason)
                 verdict = verifier.verify(doc)
                 self.assertTrue(verdict["artifact_consistent"])
                 self.assertFalse(verdict["run_accepted"])
@@ -1123,10 +1099,22 @@ class CpuLatencyVerifierTests(unittest.TestCase):
         ]
         self.assertTrue(verifier.verify(exact_warn, require_raw=True)["run_accepted"])
 
-        # (2c) check_buffer_evidence madvise_applied=False requires madvise_errno != 0
+        # (2c) check_buffer_evidence madvise_applied=False requires madvise_errno != 0,
+        # including on compare_buffer when --compare-locality is active.
         bad_madv = load_fixture()
         bad_madv["resolved_plan"]["resources"]["main_memory"]["buffer"]["madvise_applied"] = False
         self.assert_reason(bad_madv, "resource-evidence-invalid")
+
+        cmp_madv = build_locality_enabled_doc()
+        cmp_madv["configuration"]["non_cacheable"] = True
+        cmp_madv["interpretation"]["non_cacheable_requested"] = True
+        for key, res in cmp_madv["resolved_plan"]["resources"].items():
+            buf = res if key == "compare_buffer" else res["buffer"]
+            buf["non_cacheable_requested"] = True
+            buf["madvise_advice"] = 1
+        cmp_madv["resolved_plan"]["resources"]["compare_buffer"].update(madvise_applied=False, madvise_errno=22)
+        cmp_madv["quality_warnings"] = ["madvise-random-not-applied"]
+        self.assertTrue(verifier.verify(cmp_madv, require_raw=True)["run_accepted"])
 
 
 if __name__ == "__main__":

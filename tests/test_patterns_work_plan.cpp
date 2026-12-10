@@ -113,6 +113,9 @@ TEST(PatternsWorkPlanTest, ComponentIdentitiesAndSplitMix64SeedHierarchy) {
             splitmix64_mix(424242ULL ^ kPatternDomainRandom));
   EXPECT_EQ(plan.pre_op_sentinel_seed,
             splitmix64_mix(424242ULL ^ kPatternDomainPreOpSentinel));
+  EXPECT_EQ(plan.plan_identity,
+            "patterns-work-plan-v1|buffer_size_mb=3|workers=2|worker_source=user|"
+            "iterations=auto|loop_count=3|non_cacheable=0");
 
   std::set<uint64_t> op_seeds;
   for (size_t k = 0; k < kPatternsMaxKinds; ++k) {
@@ -483,6 +486,33 @@ TEST(PatternsWorkPlanTest, GuardrailsAndCapsEnforced) {
     EXPECT_TRUE(op_too_small.valid);
     EXPECT_EQ(op_too_small.min_accesses_per_pass, 1u);
     EXPECT_EQ(op_too_small.max_accesses_per_pass, 1u);
+  }
+
+  // Additional planner guardrails and edge partitions.
+  {
+    auto bad = make_config(1, 2, 0);
+    EXPECT_FALSE(build_patterns_work_plan(bad, make_sys_info()).valid);
+    bad = make_config(1, 0, 1);
+    EXPECT_FALSE(build_patterns_work_plan(bad, make_sys_info()).valid);
+    bad = make_config(1, 2, 1);
+    bad.available_workers = 0;
+    EXPECT_FALSE(build_patterns_work_plan(bad, make_sys_info()).valid);
+    bad = make_config(1, 2, 1);
+    EXPECT_FALSE(build_patterns_work_plan(bad, make_sys_info(16, 0)).valid);
+
+    EXPECT_TRUE(partition_patterns_64b(1024, 0).empty());
+    const auto zero_bytes = partition_patterns_64b(0, 3);
+    ASSERT_EQ(zero_bytes.size(), 3u);
+    for (const auto& sp : zero_bytes) {
+      EXPECT_EQ(sp.span_bytes, 0u);
+    }
+    const auto tiny = partition_patterns_64b(3, 5);
+    ASSERT_EQ(tiny.size(), 5u);
+    size_t sum = 0;
+    for (const auto& sp : tiny) {
+      sum += sp.span_bytes;
+    }
+    EXPECT_EQ(sum, 3u);
   }
 }
 

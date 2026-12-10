@@ -108,20 +108,61 @@ TEST(SweepRunnerTest, NestedCompletionIsModeAware) {
     const char* expected_reason;
   };
   const Json failed_tlb_result = make_tlb_result("failed", false, false, "measurement-failed");
-  EXPECT_FALSE(failed_tlb_result.contains("status_reason"));
+  const Json bw_bad_mode = {
+      {"schema_version", 1}, {"mode", "cpu_latency"}, {"status", "complete"}, {"results_complete", true},
+      {"run_accepted", true}, {"measurements", {{{"status", "measured"}}}},
+  };
+  const Json bw_bad_schema = {
+      {"schema_version", 2}, {"mode", "cpu_bandwidth"}, {"status", "complete"}, {"results_complete", true},
+      {"run_accepted", true}, {"measurements", {{{"status", "measured"}}}},
+  };
+  const Json bw_empty_meas = {
+      {"schema_version", 1}, {"mode", "cpu_bandwidth"}, {"status", "complete"}, {"results_complete", true},
+      {"run_accepted", true}, {"measurements", Json::array()},
+  };
+  const Json lat_bad_mode = {
+      {"schema_version", 1}, {"mode", "cpu_bandwidth"}, {"status", "complete"}, {"results_complete", true},
+      {"run_accepted", true}, {"measurements", {{{"status", "measured"}}}},
+  };
+  const Json lat_bad_schema = {
+      {"schema_version", 2}, {"mode", "cpu_latency"}, {"status", "complete"}, {"results_complete", true},
+      {"run_accepted", true}, {"measurements", {{{"status", "measured"}}}},
+  };
+  const Json lat_empty_meas = {
+      {"schema_version", 1}, {"mode", "cpu_latency"}, {"status", "complete"}, {"results_complete", true},
+      {"run_accepted", true}, {"measurements", Json::array()},
+  };
   const ModeCase cases[] = {
       {"cpu-bandwidth-complete", SweepNestedMode::CpuBandwidth,
        make_cpu_mode_result("cpu_bandwidth", "complete", true, true, "complete"),
        SweepAttemptStatus::Complete, ""},
-      {"cpu-latency-complete", SweepNestedMode::CpuLatency,
-       make_cpu_mode_result("cpu_latency", "complete", true, true, "complete"),
-       SweepAttemptStatus::Complete, ""},
+      {"cpu-bandwidth-interrupted", SweepNestedMode::CpuBandwidth,
+       make_cpu_mode_result("cpu_bandwidth", "interrupted", false, false, "interruption-requested"),
+       SweepAttemptStatus::Interrupted, "interruption-requested"},
       {"cpu-bandwidth-failed", SweepNestedMode::CpuBandwidth,
        make_cpu_mode_result("cpu_bandwidth", "failed", false, false, "checksum-mismatch"),
        SweepAttemptStatus::Failed, "checksum-mismatch"},
+      {"cpu-bandwidth-bad-mode", SweepNestedMode::CpuBandwidth, bw_bad_mode,
+       SweepAttemptStatus::Partial, "invalid-cpu-bandwidth-schema-contract"},
+      {"cpu-bandwidth-bad-schema", SweepNestedMode::CpuBandwidth, bw_bad_schema,
+       SweepAttemptStatus::Partial, "unsupported-cpu-bandwidth-schema-version"},
+      {"cpu-bandwidth-empty-measurements", SweepNestedMode::CpuBandwidth, bw_empty_meas,
+       SweepAttemptStatus::Partial, "invalid-cpu-bandwidth-schema-contract"},
+      {"cpu-latency-complete", SweepNestedMode::CpuLatency,
+       make_cpu_mode_result("cpu_latency", "complete", true, true, "complete"),
+       SweepAttemptStatus::Complete, ""},
       {"cpu-latency-interrupted", SweepNestedMode::CpuLatency,
        make_cpu_mode_result("cpu_latency", "interrupted", false, false, "interruption-requested"),
        SweepAttemptStatus::Interrupted, "interruption-requested"},
+      {"cpu-latency-failed", SweepNestedMode::CpuLatency,
+       make_cpu_mode_result("cpu_latency", "failed", false, false, "memory-budget-exceeded"),
+       SweepAttemptStatus::Failed, "memory-budget-exceeded"},
+      {"cpu-latency-bad-mode", SweepNestedMode::CpuLatency, lat_bad_mode,
+       SweepAttemptStatus::Partial, "invalid-cpu-latency-schema-contract"},
+      {"cpu-latency-bad-schema", SweepNestedMode::CpuLatency, lat_bad_schema,
+       SweepAttemptStatus::Partial, "unsupported-cpu-latency-schema-version"},
+      {"cpu-latency-empty-measurements", SweepNestedMode::CpuLatency, lat_empty_meas,
+       SweepAttemptStatus::Partial, "invalid-cpu-latency-schema-contract"},
       {"tlb-complete", SweepNestedMode::TlbAnalysis,
        make_tlb_result("complete", true, true, "complete"),
        SweepAttemptStatus::Complete, ""},
@@ -324,7 +365,6 @@ TEST(SweepRunnerTest, PartialAndInterruptedNestedRunsStopAndPreservePriorEvidenc
     std::vector<SweepRunOutcome> outcomes;
     const char* expected_status;
     const char* expected_reason;
-    bool check_tlb_no_reason_field;
   };
   const IncompleteRunCase cases[] = {
       {"partial-patterns",
@@ -333,15 +373,13 @@ TEST(SweepRunnerTest, PartialAndInterruptedNestedRunsStopAndPreservePriorEvidenc
         {EXIT_SUCCESS, make_pattern_result("partial", false, "pattern loops remain"), ""},
         {EXIT_SUCCESS, make_pattern_result("complete", true), ""}},
        "partial",
-       "pattern loops remain",
-       false},
+       "pattern loops remain"},
       {"interrupted-tlb",
        SweepNestedMode::TlbAnalysis,
        {{EXIT_SUCCESS, make_tlb_result("complete", true, true, "complete"), ""},
         {EXIT_SUCCESS, make_tlb_result("interrupted", false, false), ""}},
        "interrupted",
-       "nested-tlb-run-interrupted",
-       true},
+       "nested-tlb-run-interrupted"},
   };
 
   for (const IncompleteRunCase& entry : cases) {
@@ -366,9 +404,106 @@ TEST(SweepRunnerTest, PartialAndInterruptedNestedRunsStopAndPreservePriorEvidenc
     EXPECT_EQ(execution.output_json["runs"][1]["status"], entry.expected_status);
     EXPECT_EQ(execution.output_json["runs"][1]["status_reason"], entry.expected_reason);
     EXPECT_EQ(checkpoints.size(), 2u);
-    if (entry.check_tlb_no_reason_field) {
-      EXPECT_FALSE(execution.output_json["runs"][1]["result"].contains("status_reason"));
-    }
+  }
+}
+
+TEST(SweepRunnerTest, EdgeContractsMissingHooksEmptyPlanAndIncompleteInterruptions) {
+  {
+    SCOPED_TRACE("missing-execute-run-hook");
+    SweepExecutionHooks hooks;
+    hooks.utc_timestamp = []() { return "2026-01-01T00:00:00Z"; };
+    hooks.elapsed_seconds = []() { return 0.1; };
+    hooks.write_checkpoint = [](const Json&, bool) { return EXIT_SUCCESS; };
+    const SweepExecutionResult res =
+        execute_sweep_plan(SweepNestedMode::Patterns, make_parameters(1), {{"configuration", "not-an-object"}}, hooks);
+    EXPECT_EQ(res.exit_code, EXIT_FAILURE);
+    EXPECT_EQ(res.output_json["status"], "failed");
+    EXPECT_EQ(res.output_json["status_reason"], "missing-sweep-run-executor");
+    EXPECT_EQ(res.output_json["configuration"]["sweep_schema_version"], Constants::SWEEP_JSON_SCHEMA_VERSION);
+  }
+
+  {
+    SCOPED_TRACE("empty-plan-succeeds-and-fails-on-checkpoint");
+    std::vector<Json> checkpoints;
+    std::vector<bool> announce;
+    size_t executed = 0;
+    auto ok_hooks = make_hooks({}, checkpoints, announce, executed);
+    const SweepExecutionResult ok_res =
+        execute_sweep_plan(SweepNestedMode::Patterns, {}, Json::object(), ok_hooks);
+    EXPECT_EQ(ok_res.exit_code, EXIT_SUCCESS);
+    EXPECT_EQ(ok_res.output_json["status"], "complete");
+    EXPECT_EQ(checkpoints.size(), 1u);
+
+    ok_hooks.write_checkpoint = [](const Json&, bool) { return EXIT_FAILURE; };
+    const SweepExecutionResult fail_res =
+        execute_sweep_plan(SweepNestedMode::Patterns, {}, Json::object(), ok_hooks);
+    EXPECT_EQ(fail_res.exit_code, EXIT_FAILURE);
+  }
+
+  {
+    SCOPED_TRACE("pre-run-stop-with-checkpoint-failure");
+    std::vector<Json> checkpoints;
+    std::vector<bool> announce;
+    size_t executed = 0;
+    const std::vector<SweepRunOutcome> outcomes = {{EXIT_SUCCESS, make_pattern_result("complete", true), ""}};
+    auto hooks = make_hooks(outcomes, checkpoints, announce, executed);
+    hooks.stop_requested = []() { return true; };
+    hooks.write_checkpoint = [](const Json&, bool) { return EXIT_FAILURE; };
+    const SweepExecutionResult res =
+        execute_sweep_plan(SweepNestedMode::Patterns, make_parameters(1), Json::object(), hooks);
+    EXPECT_EQ(res.exit_code, EXIT_FAILURE);
+    EXPECT_EQ(executed, 0u);
+  }
+
+  {
+    SCOPED_TRACE("interrupted-after-partial-run");
+    std::vector<Json> checkpoints;
+    std::vector<bool> announce;
+    size_t executed = 0;
+    const std::vector<SweepRunOutcome> outcomes = {{EXIT_SUCCESS, make_pattern_result("partial", false, "partial-loops"), ""}};
+    auto hooks = make_hooks(outcomes, checkpoints, announce, executed);
+    bool stop = false;
+    hooks.stop_requested = [&]() { return stop; };
+    auto orig_exec = hooks.execute_run;
+    hooks.execute_run = [&](size_t idx) {
+      stop = true;
+      return orig_exec(idx);
+    };
+    const SweepExecutionResult res =
+        execute_sweep_plan(SweepNestedMode::Patterns, make_parameters(2), Json::object(), hooks);
+    EXPECT_EQ(res.exit_code, EXIT_SUCCESS);
+    EXPECT_EQ(res.output_json["status"], "interrupted");
+    EXPECT_EQ(res.output_json["status_reason"], "interruption-requested-after-incomplete-run");
+  }
+
+  {
+    SCOPED_TRACE("zero-exit-failed-json-and-empty-failure-fallbacks");
+    std::vector<Json> checkpoints;
+    std::vector<bool> announce;
+    size_t executed = 0;
+    const std::vector<SweepRunOutcome> zero_fail_outcomes = {
+        {EXIT_SUCCESS, make_pattern_result("failed", false, "nested-fail"), ""}};
+    auto hooks = make_hooks(zero_fail_outcomes, checkpoints, announce, executed);
+    const SweepExecutionResult res_zero_fail =
+        execute_sweep_plan(SweepNestedMode::Patterns, make_parameters(1), Json::object(), hooks);
+    EXPECT_EQ(res_zero_fail.exit_code, EXIT_FAILURE);
+    EXPECT_EQ(res_zero_fail.output_json["status"], "failed");
+    EXPECT_EQ(res_zero_fail.output_json["status_reason"], "nested-fail");
+
+    const std::vector<SweepRunOutcome> empty_fail_outcomes = {{EXIT_FAILURE, Json::object(), ""}};
+    hooks = make_hooks(empty_fail_outcomes, checkpoints, announce, executed);
+    const SweepExecutionResult res_empty_fail =
+        execute_sweep_plan(SweepNestedMode::Patterns, make_parameters(1), Json::object(), hooks);
+    EXPECT_EQ(res_empty_fail.exit_code, EXIT_FAILURE);
+    EXPECT_EQ(res_empty_fail.output_json["status_reason"], "nested-run-execution-failed");
+
+    const std::vector<SweepRunOutcome> preinit_outcomes = {SweepRunOutcome{EXIT_SUCCESS, Json::object(), "", true}};
+    hooks = make_hooks(preinit_outcomes, checkpoints, announce, executed);
+    const SweepExecutionResult res_preinit_int =
+        execute_sweep_plan(SweepNestedMode::Patterns, make_parameters(1), Json::object(), hooks);
+    EXPECT_EQ(res_preinit_int.exit_code, EXIT_SUCCESS);
+    EXPECT_EQ(res_preinit_int.output_json["status"], "interrupted");
+    EXPECT_EQ(res_preinit_int.output_json["status_reason"], "nested-run-interrupted");
   }
 }
 

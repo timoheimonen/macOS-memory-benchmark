@@ -28,12 +28,15 @@
 #include <filesystem>
 #include <functional>
 #include <limits>
+#include <sstream>
 #include <string>
 #include <vector>
 
 #include "core/config/constants.h"
 #include "output/console/messages/messages_api.h"
+#include "test_temp_paths.h"
 #include "tlb_analysis/tlb_analysis.h"
+#include "tlb_analysis/tlb_output.h"
 #include "tlb_analysis/tlb_sweep_runner.h"
 
 namespace {
@@ -199,9 +202,8 @@ TEST(TlbConfigTest, GeneratesDeterministicHookSeedWhenSeedOmitted) {
 
 TEST(TlbConfigTest, HelpFlagPrintsHelpWithoutTouchingOutputFileOrHostQueries) {
   TlbHookScope scope(make_default_hooks(111ULL));
-  const std::filesystem::path nonexistent_out =
-      std::filesystem::path("/tmp") / ("tlb_help_never_created_" + std::to_string(getpid()) + ".json");
-  std::filesystem::remove(nonexistent_out);
+  const TestTempPaths::ScopedTempDir tmp("tlb_help_never_created");
+  const std::filesystem::path nonexistent_out = tmp.path() / "never_created.json";
 
   ArgvBuilder cmd(std::vector<std::string>{"memory_benchmark", "-T", "-o", nonexistent_out.string(), "--help"});
   TlbCliOptions options;
@@ -715,6 +717,48 @@ TEST(TlbConfigTest, EnforcesSweepMaxRunsSafeIntegerBounds) {
     EXPECT_EQ(rc, EXIT_FAILURE);
     EXPECT_NE(err.find("9007199254740991"), std::string::npos) << err;
   }
+}
+
+TEST(TlbConfigTest, HelpRendererAndSweepRunnerPreflightCoverAllAxesAndRejections) {
+  std::ostringstream help_stream;
+  print_tlb_analysis_help("memory_benchmark", help_stream);
+  const std::string help_text = help_stream.str();
+  EXPECT_NE(help_text.find("TLB Analysis Mode Options:"), std::string::npos);
+  EXPECT_NE(help_text.find("--analyze-tlb"), std::string::npos);
+  EXPECT_NE(help_text.find("--tlb-density"), std::string::npos);
+  EXPECT_NE(help_text.find("--latency-stride-bytes"), std::string::npos);
+  EXPECT_NE(help_text.find("--latency-chain-mode"), std::string::npos);
+  EXPECT_NE(help_text.find("schema 5"), std::string::npos);
+
+  TlbHookScope scope(make_default_hooks(314159ULL));
+  ArgvBuilder cmd{"memory_benchmark", "-T", "-S", "tlb-density=low,medium", "-S", "latency-stride-bytes=64,128", "-S",
+                  "latency-chain-mode=auto,random-box", "-X", "8", "-o", "/tmp/tlb_3axis.json"};
+  TlbCliOptions opts;
+  ASSERT_EQ(parse_tlb_analysis_cli(cmd.argc(), cmd.argv(), opts), EXIT_SUCCESS);
+  TlbAnalysisConfig cfg;
+  ASSERT_EQ(build_tlb_analysis_config(opts, cfg), EXIT_SUCCESS);
+  EXPECT_EQ(calculate_tlb_sweep_run_count(cfg), 8u);
+  EXPECT_TRUE(preflight_tlb_sweep(cfg, 16384));
+
+  const std::vector<TlbAnalysisConfig> runs = build_tlb_sweep_run_configs(cfg);
+  ASSERT_EQ(runs.size(), 8u);
+  EXPECT_EQ(runs[0].tlb_sweep_density, TlbSweepDensity::Low);
+  EXPECT_EQ(runs[0].latency_stride_bytes, 64u);
+  EXPECT_EQ(runs[0].latency_chain_mode, LatencyChainMode::Auto);
+  EXPECT_EQ(runs[7].tlb_sweep_density, TlbSweepDensity::Medium);
+  EXPECT_EQ(runs[7].latency_stride_bytes, 128u);
+  EXPECT_EQ(runs[7].latency_chain_mode, LatencyChainMode::RandomInBoxRandomBox);
+  for (const TlbAnalysisConfig& run : runs) {
+    EXPECT_EQ(run.tlb_seed, 314159ULL);
+    EXPECT_TRUE(run.collect_json_for_sweep);
+    EXPECT_TRUE(run.output_file.empty());
+  }
+
+  // Preflight rejects page_size_bytes smaller than swept stride or unaligned stride.
+  testing::internal::CaptureStderr();
+  EXPECT_FALSE(preflight_tlb_sweep(cfg, 64));
+  const std::string preflight_err = testing::internal::GetCapturedStderr();
+  EXPECT_FALSE(preflight_err.empty());
 }
 
 }  // namespace

@@ -61,7 +61,7 @@ TEST(CpuBandwidthOracleTest, O1PassXorMatchesBruteForceAcrossOffsetsAndTails) {
   const std::vector<size_t> offsets = {0, 64, 128, 256};
   const std::vector<size_t> spans = {0,   1,   7,   8,   9,   15,  16,  31,
                                      32,  33,  63,  64,  65,  255, 256, 257,
-                                     511, 512, 513, 1023, 2065};
+                                     511, 512, 513, 1023, 2065, 4096, 4129, 8224};
   for (size_t off : offsets) {
     for (size_t sp : spans) {
       EXPECT_EQ(compute_cpu_bandwidth_pass_xor(table, off, sp),
@@ -104,12 +104,82 @@ TEST(CpuBandwidthOracleTest, ClosedFormReadChecksumMatchesIterativePasses) {
     EXPECT_EQ(exp.run_checksum.state_b, folded.state_b);
   }
 
-  // Overflow check for passes = 1,000,000,000 (passes * (passes + 1) > 2^59,
-  // safe in mod 2^64 arithmetic via even-half decomposition).
-  const auto large_exp = compute_cpu_bandwidth_expected_read_checksum(
-      target_seed, op_seed, 1000000000ULL, spans);
-  EXPECT_TRUE(large_exp.available);
-  EXPECT_EQ(large_exp.workers[0].pass_count, 1000000000ULL);
+  // Exact __uint128_t closed-form verification for large/odd/over-32-bit pass counts.
+  for (uint64_t large_passes : {999999999ULL, 1000000000ULL, 0x100000001ULL}) {
+    SCOPED_TRACE(large_passes);
+    const auto large_exp = compute_cpu_bandwidth_expected_read_checksum(
+        target_seed, op_seed, large_passes, spans);
+    ASSERT_TRUE(large_exp.available);
+    const unsigned __int128 n = large_passes;
+    const unsigned __int128 tri = (n * (n + 1)) / 2;
+    std::vector<CpuBandwidthExpectedWorkerChecksum> ref_workers;
+    for (size_t w = 0; w < spans.size(); ++w) {
+      const uint64_t px = compute_cpu_bandwidth_pass_xor(
+          table, spans[w].offset_bytes, spans[w].span_bytes);
+      uint64_t sa0 = 0;
+      uint64_t sb0 = 0;
+      initial_cpu_bandwidth_worker_checksum_state(op_seed, w, sa0, sb0);
+      const uint64_t sa = static_cast<uint64_t>(
+          static_cast<unsigned __int128>(sa0) +
+          n * static_cast<unsigned __int128>(px) +
+          tri * static_cast<unsigned __int128>(kCpuBandwidthChecksumA));
+      const uint64_t sb = static_cast<uint64_t>(
+          static_cast<unsigned __int128>(sb0) +
+          tri * static_cast<unsigned __int128>(px ^ kCpuBandwidthChecksumB) +
+          n * static_cast<unsigned __int128>(kCpuBandwidthChecksumC));
+      EXPECT_EQ(large_exp.workers[w].state_a, sa);
+      EXPECT_EQ(large_exp.workers[w].state_b, sb);
+      EXPECT_EQ(large_exp.workers[w].pass_count, large_passes);
+      ref_workers.push_back({w, sa, sb, large_passes * spans[w].span_bytes, large_passes});
+    }
+    const auto ref_folded = fold_cpu_bandwidth_worker_checksums(ref_workers);
+    EXPECT_EQ(large_exp.run_checksum.state_a, ref_folded.state_a);
+    EXPECT_EQ(large_exp.run_checksum.state_b, ref_folded.state_b);
+  }
+}
+
+TEST(CpuBandwidthOracleTest, UnalignedParallelColdRangesNullGuardsAndSeedDerivation) {
+  // Null / zero / empty guards must be safe.
+  initialize_cpu_bandwidth_src_buffer(nullptr, 64, 1ULL, {{0, 64}});
+  initialize_cpu_bandwidth_dst_sentinel(nullptr, 64, 1ULL, false, {{0, 64}});
+  EXPECT_FALSE(validate_cpu_bandwidth_write_buffer(nullptr, 64, 1ULL, {{0, 64}}));
+  EXPECT_FALSE(validate_cpu_bandwidth_copy_buffer(nullptr, nullptr, 64, {{0, 64}}));
+  uint8_t dummy = 0;
+  initialize_cpu_bandwidth_src_buffer(&dummy, 0, 1ULL, {});
+  EXPECT_FALSE(validate_cpu_bandwidth_write_buffer(&dummy, 0, 1ULL, {}));
+  EXPECT_FALSE(validate_cpu_bandwidth_copy_buffer(&dummy, &dummy, 0, {}));
+
+  // Seed derivation helpers produce distinct non-zero odd patterns.
+  const uint64_t s1 = derive_cpu_bandwidth_write_attempt_seed(0xABCDULL, 0);
+  const uint64_t s2 = derive_cpu_bandwidth_write_attempt_seed(0xABCDULL, 1);
+  EXPECT_NE(s1, s2);
+  const uint64_t p1 = derive_cpu_bandwidth_pre_copy_sentinel_pattern(0x1234ULL, 0);
+  const uint64_t p2 = derive_cpu_bandwidth_pre_copy_sentinel_pattern(0x1234ULL, 1);
+  EXPECT_NE(p1, p2);
+  EXPECT_EQ(p1 & 1ULL, 1ULL);
+  EXPECT_EQ(p2 & 1ULL, 1ULL);
+
+  // Unaligned tail sizes + >= 64 KiB multi-threaded parallel cold ranges.
+  for (size_t total_bytes : {size_t{65}, size_t{515}, size_t{131072}}) {
+    SCOPED_TRACE(total_bytes);
+    const size_t workers = (total_bytes >= 65536) ? 4u : 2u;
+    const auto spans = partition_cpu_bandwidth_64b(total_bytes, workers);
+    std::vector<uint8_t> src(total_bytes, 0);
+    std::vector<uint8_t> dst(total_bytes, 0);
+    const uint64_t seed = 0x55AA33CC11223344ULL;
+    initialize_cpu_bandwidth_src_buffer(src.data(), total_bytes, seed, spans);
+
+    const uint64_t pat = derive_cpu_bandwidth_write_pattern(s1);
+    initialize_cpu_bandwidth_dst_sentinel(dst.data(), total_bytes, pat, false, spans);
+    EXPECT_TRUE(validate_cpu_bandwidth_write_buffer(dst.data(), total_bytes, pat, spans));
+    dst[total_bytes - 1] ^= 0x01U;
+    EXPECT_FALSE(validate_cpu_bandwidth_write_buffer(dst.data(), total_bytes, pat, spans));
+
+    std::memcpy(dst.data(), src.data(), total_bytes);
+    EXPECT_TRUE(validate_cpu_bandwidth_copy_buffer(dst.data(), src.data(), total_bytes, spans));
+    dst[total_bytes / 2] ^= 0x10U;
+    EXPECT_FALSE(validate_cpu_bandwidth_copy_buffer(dst.data(), src.data(), total_bytes, spans));
+  }
 }
 
 TEST(CpuBandwidthOracleIntegrationTest, Arm64ReadKernelsMatchO1PassXorBitForBit) {

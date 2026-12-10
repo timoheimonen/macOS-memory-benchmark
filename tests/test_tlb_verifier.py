@@ -325,7 +325,7 @@ class TlbVerifierTests(unittest.TestCase):
 
     def test_max_work_bounded_oracle_and_preallocation_rejection_exit_2(self):
         # 1. --max-work smaller than fixture total exits 2
-        with tempfile.TemporaryDirectory(prefix="tlb-max-work-") as directory:
+        with tempfile.TemporaryDirectory(prefix="tlb-max-work-", dir="/tmp") as directory:
             res = subprocess.run(
                 [
                     sys.executable,
@@ -374,7 +374,7 @@ class TlbVerifierTests(unittest.TestCase):
             self.assertEqual(json.loads(bad_res.stdout)["reason_code"], "invalid-input")
 
     def test_truncated_lifecycle_states_consistent_not_accepted(self):
-        with tempfile.TemporaryDirectory(prefix="tlb-trunc-") as directory:
+        with tempfile.TemporaryDirectory(prefix="tlb-trunc-", dir="/tmp") as directory:
             for mode in ("interrupted", "failed", "partial", "checkpoint-write-failed"):
                 with self.subTest(mode=mode):
                     doc = make_truncated(mode)
@@ -446,6 +446,10 @@ class TlbVerifierTests(unittest.TestCase):
             ("boundary-detection-mismatch", lambda d: d["l1_tlb_detection"].update(inferred_entries=999), False),
             ("boundary-detection-mismatch", lambda d: d["l1_tlb_detection"]["discovery"]["effect_ci_95_ns"].update(lower=99.0), False),
             ("boundary-detection-mismatch", lambda d: d["l1_tlb_detection"]["validation"].update(passed=False), False),
+            ("boundary-detection-mismatch", lambda d: d["private_cache_knee"].update(detected=not d["private_cache_knee"]["detected"]), False),
+            ("chain-mode-invalid", lambda d: d["configuration"].update(latency_chain_mode="global-random"), False),
+            ("large-locality-invalid", lambda d: d["large_locality_paired_comparison"].update(comparison_locality_mb=256), False),
+            ("unsupported-measurement-limit", lambda d: d.update(measurement_records=[d["measurement_records"][0]] * 100_001), True),
             ("conclusions-suppression-mismatch", lambda d: d.update(conclusions_valid=False), False),
             ("checkpoint-policy", lambda d: d["checkpoint_lifecycle"].update(snapshot_interval_loops=2), False),
             ("checkpoint-current-persistence", lambda d: d["checkpoint_lifecycle"].update(current_persistence_success=True), False),
@@ -494,7 +498,7 @@ class TlbVerifierTests(unittest.TestCase):
         self.assertTrue(verifier.verify(no_raw, require_raw=False)["run_accepted"])
 
         # Binary binding mismatch
-        with tempfile.TemporaryDirectory(prefix="tlb-bin-") as directory:
+        with tempfile.TemporaryDirectory(prefix="tlb-bin-", dir="/tmp") as directory:
             bin_path = Path(directory) / "memory_benchmark"
             bin_path.write_bytes(b"tlb-verifier-test-binary")
             doc = load_fixture()
@@ -588,7 +592,7 @@ class TlbVerifierTests(unittest.TestCase):
         self.assertTrue(verdict["run_accepted"])
         self.assertEqual(verdict["artifact_kind"], "analyze_tlb_sweep")
 
-        with tempfile.NamedTemporaryFile() as bin_file:
+        with tempfile.NamedTemporaryFile(dir="/tmp") as bin_file:
             bin_file.write(b"tlb-sweep-binary")
             bin_file.flush()
             digest = hashlib.sha256(b"tlb-sweep-binary").hexdigest()
@@ -611,6 +615,8 @@ class TlbVerifierTests(unittest.TestCase):
         sweep_mutations = [
             ("unsupported-sweep-schema", lambda e: e["configuration"].update(sweep_schema_version=2), True),
             ("sweep-parameter-value-invalid", lambda e: e["configuration"]["sweep_parameters"].update({"latency-chain-mode": ["global-random"]}), False),
+            ("sweep-parameter-unsupported", lambda e: e["configuration"]["sweep_parameters"].update({"cache-size": [1024]}), False),
+            ("sweep-plan-count-mismatch", lambda e: e["configuration"].update(sweep_max_runs=1), False),
             ("sweep-nested-output-file-mismatch", lambda e: e["runs"][0]["result"]["configuration"].update(output_file="out.json"), False),
             ("sweep-nested-parameter-mismatch", lambda e: e["runs"][1].update(result=copy.deepcopy(e["runs"][0]["result"])), False),
             ("sweep-base-config-mismatch", lambda e: e["runs"][1]["result"]["build_manifest"].update(compiler="other"), False),

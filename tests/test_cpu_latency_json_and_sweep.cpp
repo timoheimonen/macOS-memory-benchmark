@@ -40,6 +40,7 @@
 #include "cpu_latency/cpu_latency_sweep_runner.h"
 #include "cpu_latency/cpu_latency_work_plan.h"
 #include "output/json/json_output/json_output_session.h"
+#include "test_temp_paths.h"
 #include "test_timer_system_calls.h"
 #include "utils/json_utils.h"
 
@@ -72,16 +73,8 @@ int run_python_verifier(const std::string& json_path,
   return WEXITSTATUS(raw);
 }
 
-struct TempDirGuard {
-  std::filesystem::path dir;
-  explicit TempDirGuard(const std::string& prefix) {
-    dir = std::filesystem::temp_directory_path() / (prefix + "_gtest");
-    std::filesystem::create_directories(dir);
-  }
-  ~TempDirGuard() {
-    std::error_code ec;
-    std::filesystem::remove_all(dir, ec);
-  }
+struct TimerResetGuard {
+  ~TimerResetGuard() { reset_timer_system_calls_for_testing(); }
 };
 
 struct ArgvBuilder {
@@ -101,40 +94,6 @@ struct ArgvBuilder {
   int argc() const { return static_cast<int>(ptrs.size()); }
   char** argv() { return ptrs.data(); }
 };
-
-TEST(CpuLatencyJsonAndSweepTest, ClassifyCpuLatencyCompletionStates) {
-  nlohmann::ordered_json complete = {
-      {"schema_version", 1},
-      {"mode", "cpu_latency"},
-      {"status", "complete"},
-      {"reason_code", "complete"},
-      {"results_complete", true},
-      {"run_accepted", true},
-      {"measurements", {{{"status", "measured"}}}},
-  };
-  const auto c_res =
-      classify_sweep_nested_completion(SweepNestedMode::CpuLatency, complete);
-  EXPECT_EQ(c_res.status, SweepAttemptStatus::Complete);
-
-  nlohmann::ordered_json interrupted = complete;
-  interrupted["status"] = "interrupted";
-  interrupted["reason_code"] = "interruption-requested";
-  interrupted["results_complete"] = false;
-  interrupted["run_accepted"] = false;
-  const auto i_res = classify_sweep_nested_completion(
-      SweepNestedMode::CpuLatency, interrupted);
-  EXPECT_EQ(i_res.status, SweepAttemptStatus::Interrupted);
-
-  nlohmann::ordered_json failed = complete;
-  failed["status"] = "failed";
-  failed["reason_code"] = "memory-budget-exceeded";
-  failed["results_complete"] = false;
-  failed["run_accepted"] = false;
-  const auto f_res =
-      classify_sweep_nested_completion(SweepNestedMode::CpuLatency, failed);
-  EXPECT_EQ(f_res.status, SweepAttemptStatus::Failed);
-  EXPECT_EQ(f_res.reason, "memory-budget-exceeded");
-}
 
 TEST(CpuLatencyJsonAndSweepTest, SweepRunConfigsKeepFixedKeysAndEmptyOutputFile) {
   CpuLatencyConfig base;
@@ -212,7 +171,10 @@ TEST(CpuLatencyJsonAndSweepTest,
     const auto active_est =
         calculate_cpu_latency_json_peak_estimate(cfg_out, plan_out);
     EXPECT_TRUE(active_est.valid);
-    EXPECT_GT(active_est.total_bytes, 0u);
+    EXPECT_EQ(active_est.total_bytes,
+              active_est.fixed_schema_bytes + active_est.input_string_bytes +
+                  active_est.measurement_record_bytes + active_est.sample_window_bytes);
+    EXPECT_GT(active_est.total_bytes, active_est.fixed_schema_bytes);
   }
 
   // 2. Quality warning tokens across all branches (including compare_buffer & auto-duration).
@@ -252,17 +214,55 @@ TEST(CpuLatencyJsonAndSweepTest,
     EXPECT_TRUE(has("custom-high-cv"));
   }
 
-  // 3. Complete run JSON with sample_windows & compare_locality.
+  // 3. Complete run JSON with sample_windows & compare_locality (synthetic, zero ASM).
   {
-    CpuLatencyResourceSet res;
-    ASSERT_TRUE(prepare_cpu_latency_resources(plan, true, res));
-    CpuLatencyResult complete_res;
-    ASSERT_EQ(run_cpu_latency_suite(cfg, plan, res, complete_res, {}),
-              EXIT_SUCCESS);
-
     const size_t c_idx = cpu_latency_target_index(CpuLatencyTarget::Custom);
+    const size_t m_idx = cpu_latency_target_index(CpuLatencyTarget::MainMemory);
+    CpuLatencyResourceSet res;
+    res.valid = true;
+    res.targets[c_idx].target = CpuLatencyTarget::Custom;
+    res.targets[c_idx].active = true;
+    res.targets[c_idx].valid = true;
+    res.targets[c_idx].buffer.requested_bytes = 16384;
+    res.targets[c_idx].buffer.read_only_protected = true;
+    res.targets[m_idx].target = CpuLatencyTarget::MainMemory;
+    res.targets[m_idx].active = true;
+    res.targets[m_idx].valid = true;
+    res.targets[m_idx].buffer.requested_bytes = 1048576;
+    res.targets[m_idx].buffer.read_only_protected = true;
+    res.compare_locality_active = true;
+    res.compare_buffer.requested_bytes = 1048576;
+    res.compare_buffer.read_only_protected = true;
+
+    CpuLatencyResult complete_res;
+    complete_res.status = CpuLatencyRunStatus::Complete;
+    complete_res.reason_code = "complete";
+    complete_res.results_complete = true;
+    complete_res.run_accepted = true;
+    complete_res.locality_rounds.resize(6);
+    complete_res.locality_aggregate.locality_16k_latency_ns = 10.0;
+    complete_res.locality_aggregate.global_random_latency_ns = 30.0;
+    complete_res.locality_aggregate.locality_latency_delta_ns = 20.0;
+    CpuLatencyMeasurementRow row;
+    row.measurement_id = 0;
+    row.target = CpuLatencyTarget::Custom;
+    row.status = CpuLatencyMeasurementStatus::Measured;
+    row.attempted = true;
+    row.latency_ns = 2.5;
+    CpuLatencySampleWindows sw;
+    sw.timebase_numer = 125;
+    sw.timebase_denom = 3;
+    sw.sample_count = 2;
+    sw.sample_delta_ticks = {100, 100};
+    sw.samples_ns = {2.5, 2.5};
+    sw.validation_valid = true;
+    sw.all_end_pointers_valid = true;
+    sw.end_node_indices = {1u, 0u};
+    row.execution.sample_windows = sw;
+    complete_res.measurements.push_back(row);
+
     CpuLatencyCalibrationAttempt placeholder;
-    placeholder.attempt_index = complete_res.calibration_attempts[c_idx].size();
+    placeholder.attempt_index = 0;
     placeholder.target = CpuLatencyTarget::Custom;
     placeholder.purpose = "placeholder";
     complete_res.calibration_attempts[c_idx].push_back(placeholder);
@@ -289,7 +289,6 @@ TEST(CpuLatencyJsonAndSweepTest,
     EXPECT_FALSE(doc["measurements"][0]["sample_windows"].is_null());
     EXPECT_TRUE(doc["environment"]["available_memory_bytes"].is_null());
     EXPECT_TRUE(doc["environment"]["start"]["low_power_mode_enabled"].is_null());
-    release_cpu_latency_resources(res);
   }
 
   // 4. Partial, Interrupted, and Failed JSON states (including invalid work_plan & empty resources).
@@ -434,131 +433,125 @@ TEST(CpuLatencyJsonAndSweepTest, PostGeometryRejectedPlanSchedulesNoTargets) {
   check_rejection(limit_cfg, sys_info, "measurement-limit-exceeded");
 }
 
-TEST(CpuLatencyJsonAndSweepTest, SweepPreflightAndRunnerLifecycleUnitPaths) {
-  TempDirGuard tmp("cpu_lat_sweep_unit");
-
+TEST(CpuLatencyJsonAndSweepTest, SweepPreflightUnitPaths) {
   CpuLatencySystemInfo sys_info;
   sys_info.l1_cache_bytes = 128ULL * 1024ULL;
   sys_info.l2_cache_bytes = 16ULL * 1024ULL * 1024ULL;
   sys_info.page_size_bytes = 16384ULL;
   sys_info.available_memory_bytes = 8ULL * 1024ULL * 1024ULL * 1024ULL;
 
-  // 1. Preflight rejections & valid sweep across all 5 axes.
-  {
-    CpuLatencyConfig cfg;
-    EXPECT_FALSE(preflight_cpu_latency_sweep(cfg, sys_info));  // !run_sweep
-    cfg.run_sweep = true;
-    EXPECT_FALSE(preflight_cpu_latency_sweep(cfg, sys_info));  // empty specs
+  CpuLatencyConfig cfg;
+  EXPECT_FALSE(preflight_cpu_latency_sweep(cfg, sys_info));  // !run_sweep
+  cfg.run_sweep = true;
+  EXPECT_FALSE(preflight_cpu_latency_sweep(cfg, sys_info));  // empty specs
 
-    cfg.sweep_specs = {{CpuLatencySweepParameter::BufferSizeMb,
-                        "buffer-size",
-                        {{"0", 0}, {"1", 1}}}};
-    cfg.sweep_max_runs = 1;
-    EXPECT_FALSE(preflight_cpu_latency_sweep(cfg, sys_info));  // > sweep_max_runs
+  cfg.sweep_specs = {{CpuLatencySweepParameter::BufferSizeMb,
+                      "buffer-size",
+                      {{"0", 0}, {"1", 1}}}};
+  cfg.sweep_max_runs = 1;
+  EXPECT_FALSE(preflight_cpu_latency_sweep(cfg, sys_info));  // > sweep_max_runs
 
-    cfg.sweep_max_runs = 64;
-    cfg.custom_cache_size_kb = 0;
-    std::ostringstream err;
-    auto* old_err = std::cerr.rdbuf(err.rdbuf());
-    EXPECT_FALSE(preflight_cpu_latency_sweep(cfg, sys_info));  // target omission
+  cfg.sweep_max_runs = 64;
+  cfg.custom_cache_size_kb = 0;
+  std::ostringstream err;
+  auto* old_err = std::cerr.rdbuf(err.rdbuf());
+  EXPECT_FALSE(preflight_cpu_latency_sweep(cfg, sys_info));  // target omission
 
-    cfg.sweep_specs = {{CpuLatencySweepParameter::LatencyTlbLocalityKb,
-                        "latency-tlb-locality-kb",
-                        {{"1", 1}}}};
-    cfg.buffer_size_mb = 1;
-    EXPECT_FALSE(preflight_cpu_latency_sweep(cfg, sys_info));  // non-page-multiple locality
-    std::cerr.rdbuf(old_err);
+  cfg.sweep_specs = {{CpuLatencySweepParameter::LatencyTlbLocalityKb,
+                      "latency-tlb-locality-kb",
+                      {{"1", 1}}}};
+  cfg.buffer_size_mb = 1;
+  EXPECT_FALSE(preflight_cpu_latency_sweep(cfg, sys_info));  // non-page-multiple locality
+  std::cerr.rdbuf(old_err);
 
-    cfg.buffer_size_mb = 0;
-    cfg.sweep_specs = {
-        {CpuLatencySweepParameter::CacheSizeKb, "cache-size", {{"16", 16}}},
-        {CpuLatencySweepParameter::LatencyStrideBytes, "latency-stride-bytes", {{"128", 128}}},
-        {CpuLatencySweepParameter::LatencyTlbLocalityKb, "latency-tlb-locality-kb", {{"16", 16}}},
-        {CpuLatencySweepParameter::LatencyChainMode,
-         "latency-chain-mode",
-         {{"global-random", 0, LatencyChainMode::GlobalRandom},
-          {"random-box", 0, LatencyChainMode::RandomInBoxRandomBox}}},
-    };
-    EXPECT_TRUE(preflight_cpu_latency_sweep(cfg, sys_info));
-  }
+  cfg.buffer_size_mb = 0;
+  cfg.sweep_specs = {
+      {CpuLatencySweepParameter::CacheSizeKb, "cache-size", {{"16", 16}}},
+      {CpuLatencySweepParameter::LatencyStrideBytes, "latency-stride-bytes", {{"128", 128}}},
+      {CpuLatencySweepParameter::LatencyTlbLocalityKb, "latency-tlb-locality-kb", {{"16", 16}}},
+      {CpuLatencySweepParameter::LatencyChainMode,
+       "latency-chain-mode",
+       {{"global-random", 0, LatencyChainMode::GlobalRandom},
+        {"random-box", 0, LatencyChainMode::RandomInBoxRandomBox}}},
+  };
+  EXPECT_TRUE(preflight_cpu_latency_sweep(cfg, sys_info));
+}
 
-  // 2. Multi-point run_cpu_latency_sweep with File session, timer failure, and nested failure.
-  {
-    const auto sweep_out = (tmp.dir / "unit_lat_sweep.json").string();
-    CpuLatencyConfig cfg;
-    cfg.buffer_size_mb = 0;
-    cfg.custom_cache_size_kb = 16;
-    cfg.iterations = 1;
-    cfg.user_specified_iterations = true;
-    cfg.loop_count = 1;
-    cfg.latency_samples = 0;
-    cfg.seed = 42ULL;
-    cfg.user_specified_seed = true;
-    cfg.run_sweep = true;
-    cfg.output_file = sweep_out;
-    cfg.sweep_specs = {
-        {CpuLatencySweepParameter::CacheSizeKb, "cache-size", {{"16", 16}}},
-        {CpuLatencySweepParameter::LatencyStrideBytes, "latency-stride-bytes", {{"128", 128}, {"256", 256}}},
-    };
+TEST(CpuLatencyModeIntegrationTest, SweepRunnerLifecycleIntegration) {
+  TestTempPaths::ScopedTempDir tmp("cpu_lat_sweep_lifecycle");
+  TimerResetGuard timer_guard;
 
-    JsonOutputSession session(make_json_output_target(sweep_out));
-    std::ostringstream out, err;
-    auto* old_out = std::cout.rdbuf(out.rdbuf());
-    auto* old_err = std::cerr.rdbuf(err.rdbuf());
-    // The stride-256 point times single 64-access passes, which last about one mach tick and can read as zero
-    // ticks on the real clock; the executor reports that as invalid-elapsed-time and the sweep stops. The scoped
-    // mock clock advances a fixed step per read and restores the real timer calls before the timer-failure path.
-    const SweepExecutionResult exec = [&]() {
-      ScopedAdvancingTimerSystemCalls mock_timer;
-      return run_cpu_latency_sweep(cfg, session);
-    }();
-    std::cout.rdbuf(old_out);
-    std::cerr.rdbuf(old_err);
-    EXPECT_EQ(exec.exit_code, EXIT_SUCCESS);
-    EXPECT_EQ(exec.output_json["status"], "complete");
-    EXPECT_EQ(exec.output_json["completed_runs"], 2u);
-    EXPECT_TRUE(exec.output_json["conclusions_valid"].get<bool>());
+  const auto sweep_out = (tmp.path() / "unit_lat_sweep.json").string();
+  CpuLatencyConfig cfg;
+  cfg.buffer_size_mb = 0;
+  cfg.custom_cache_size_kb = 16;
+  cfg.iterations = 1;
+  cfg.user_specified_iterations = true;
+  cfg.loop_count = 1;
+  cfg.latency_samples = 0;
+  cfg.seed = 42ULL;
+  cfg.user_specified_seed = true;
+  cfg.run_sweep = true;
+  cfg.output_file = sweep_out;
+  cfg.sweep_specs = {
+      {CpuLatencySweepParameter::CacheSizeKb, "cache-size", {{"16", 16}}},
+      {CpuLatencySweepParameter::LatencyStrideBytes, "latency-stride-bytes", {{"128", 128}, {"256", 256}}},
+  };
 
-    // Timer failure path.
-    TimerSystemCalls bad_timer;
-    bad_timer.timebase_info = [](mach_timebase_info_t) -> kern_return_t {
-      return KERN_FAILURE;
-    };
-    set_timer_system_calls_for_testing(bad_timer);
-    JsonOutputSession disabled_session(make_json_output_target(""));
-    std::ostringstream out2, err2;
-    old_out = std::cout.rdbuf(out2.rdbuf());
-    old_err = std::cerr.rdbuf(err2.rdbuf());
-    const SweepExecutionResult timer_fail =
-        run_cpu_latency_sweep(cfg, disabled_session);
-    std::cout.rdbuf(old_out);
-    std::cerr.rdbuf(old_err);
-    reset_timer_system_calls_for_testing();
-    EXPECT_NE(timer_fail.exit_code, EXIT_SUCCESS);
+  JsonOutputSession session(make_json_output_target(sweep_out));
+  std::ostringstream out, err;
+  auto* old_out = std::cout.rdbuf(out.rdbuf());
+  auto* old_err = std::cerr.rdbuf(err.rdbuf());
+  const SweepExecutionResult exec = [&]() {
+    ScopedAdvancingTimerSystemCalls mock_timer;
+    return run_cpu_latency_sweep(cfg, session);
+  }();
+  std::cout.rdbuf(old_out);
+  std::cerr.rdbuf(old_err);
+  EXPECT_EQ(exec.exit_code, EXIT_SUCCESS);
+  EXPECT_EQ(exec.output_json["status"], "complete");
+  EXPECT_EQ(exec.output_json["completed_runs"], 2u);
+  EXPECT_TRUE(exec.output_json["conclusions_valid"].get<bool>());
 
-    // Nested run failure in sweep (bypassing preflight with work-cap-exceeded).
-    cfg.sweep_specs = {{CpuLatencySweepParameter::BufferSizeMb,
-                        "buffer-size",
-                        {{"999999999", 999999999ULL}}}};
-    cfg.custom_cache_size_kb = 0;
-    cfg.output_file.clear();
-    std::ostringstream out3, err3;
-    old_out = std::cout.rdbuf(out3.rdbuf());
-    old_err = std::cerr.rdbuf(err3.rdbuf());
-    const SweepExecutionResult fail_exec =
-        run_cpu_latency_sweep(cfg, disabled_session);
-    std::cout.rdbuf(old_out);
-    std::cerr.rdbuf(old_err);
-    EXPECT_NE(fail_exec.exit_code, EXIT_SUCCESS);
-    EXPECT_EQ(fail_exec.output_json["status"], "failed");
-  }
+  // Timer failure path.
+  TimerSystemCalls bad_timer;
+  bad_timer.timebase_info = [](mach_timebase_info_t) -> kern_return_t {
+    return KERN_FAILURE;
+  };
+  set_timer_system_calls_for_testing(bad_timer);
+  JsonOutputSession disabled_session(make_json_output_target(""));
+  std::ostringstream out2, err2;
+  old_out = std::cout.rdbuf(out2.rdbuf());
+  old_err = std::cerr.rdbuf(err2.rdbuf());
+  const SweepExecutionResult timer_fail =
+      run_cpu_latency_sweep(cfg, disabled_session);
+  std::cout.rdbuf(old_out);
+  std::cerr.rdbuf(old_err);
+  reset_timer_system_calls_for_testing();
+  EXPECT_NE(timer_fail.exit_code, EXIT_SUCCESS);
+
+  // Nested run failure in sweep (bypassing preflight with work-cap-exceeded).
+  cfg.sweep_specs = {{CpuLatencySweepParameter::BufferSizeMb,
+                      "buffer-size",
+                      {{"999999999", 999999999ULL}}}};
+  cfg.custom_cache_size_kb = 0;
+  cfg.output_file.clear();
+  std::ostringstream out3, err3;
+  old_out = std::cout.rdbuf(out3.rdbuf());
+  old_err = std::cerr.rdbuf(err3.rdbuf());
+  const SweepExecutionResult fail_exec =
+      run_cpu_latency_sweep(cfg, disabled_session);
+  std::cout.rdbuf(old_out);
+  std::cerr.rdbuf(old_err);
+  EXPECT_NE(fail_exec.exit_code, EXIT_SUCCESS);
+  EXPECT_EQ(fail_exec.output_json["status"], "failed");
 }
 
 TEST(CpuLatencyModeIntegrationTest, EndToEndDirectStdoutSamplesLocalityAndSweepValid) {
-  TempDirGuard tmp("cpu_lat_e2e");
+  TestTempPaths::ScopedTempDir tmp("cpu_lat_e2e");
 
   // 1. Direct file output with explicit iterations, seed & sample windows.
-  const auto direct_path = (tmp.dir / "direct.json").string();
+  const auto direct_path = (tmp.path() / "direct.json").string();
   {
     ArgvBuilder args({"memory_benchmark", "-L", "-b", "1", "-k", "16", "-i",
                       "2", "-r", "3", "-n", "10", "--seed", "424242", "-o",
@@ -589,7 +582,7 @@ TEST(CpuLatencyModeIntegrationTest, EndToEndDirectStdoutSamplesLocalityAndSweepV
   }
 
   // 2. Stdout JSON transport (`-o -`).
-  const auto stdout_path = (tmp.dir / "stdout_capture.json").string();
+  const auto stdout_path = (tmp.path() / "stdout_capture.json").string();
   {
     ArgvBuilder args({"memory_benchmark", "-L", "-b", "1", "-k", "0", "-i",
                       "1", "-r", "1", "-n", "5", "-o", "-"});
@@ -609,7 +602,7 @@ TEST(CpuLatencyModeIntegrationTest, EndToEndDirectStdoutSamplesLocalityAndSweepV
   }
 
   // 3. `-n 0` disables sample windows and pooled_sample_distribution.
-  const auto n0_path = (tmp.dir / "n0.json").string();
+  const auto n0_path = (tmp.path() / "n0.json").string();
   {
     ArgvBuilder args({"memory_benchmark", "-L", "-b", "1", "-k", "0", "-i",
                       "2", "-r", "2", "-n", "0", "-o", n0_path.c_str()});
@@ -631,7 +624,7 @@ TEST(CpuLatencyModeIntegrationTest, EndToEndDirectStdoutSamplesLocalityAndSweepV
   }
 
   // 4. `--compare-locality` runs 3 paired rounds per loop.
-  const auto loc_path = (tmp.dir / "compare_locality.json").string();
+  const auto loc_path = (tmp.path() / "compare_locality.json").string();
   {
     ArgvBuilder args({"memory_benchmark", "-L", "-b", "2", "-k", "0", "-i",
                       "1", "-r", "2", "-n", "5", "--compare-locality", "-o",
@@ -652,7 +645,7 @@ TEST(CpuLatencyModeIntegrationTest, EndToEndDirectStdoutSamplesLocalityAndSweepV
   }
 
   // 5. Auto-calibrated run (default L1+L2+main with -b 4 -r 1 -n 10).
-  const auto autocal_path = (tmp.dir / "autocal.json").string();
+  const auto autocal_path = (tmp.path() / "autocal.json").string();
   {
     ArgvBuilder args({"memory_benchmark", "-L", "-b", "4", "-r", "1", "-n",
                       "10", "-o", autocal_path.c_str()});
@@ -666,7 +659,7 @@ TEST(CpuLatencyModeIntegrationTest, EndToEndDirectStdoutSamplesLocalityAndSweepV
   }
 
   // 6. Budget overflow rejects cleanly without silent capping.
-  const auto budget_path = (tmp.dir / "budget_fail.json").string();
+  const auto budget_path = (tmp.path() / "budget_fail.json").string();
   {
     ArgvBuilder args({"memory_benchmark", "-L", "-b", "999999999", "-k", "0",
                       "-i", "1", "-r", "1", "-o", budget_path.c_str()});
@@ -681,7 +674,7 @@ TEST(CpuLatencyModeIntegrationTest, EndToEndDirectStdoutSamplesLocalityAndSweepV
   }
 
   // 7. Multi-axis sweep (`-S buffer-size=1,2 -S latency-chain-mode=global-random,random-box`).
-  const auto sweep_path = (tmp.dir / "sweep.json").string();
+  const auto sweep_path = (tmp.path() / "sweep.json").string();
   {
     ArgvBuilder args({"memory_benchmark", "-L", "-k", "0", "-l", "16", "-i",
                       "1", "-r", "1", "-n", "5", "-S", "buffer-size=1,2", "-S",
@@ -706,22 +699,30 @@ TEST(CpuLatencyModeIntegrationTest, EndToEndDirectStdoutSamplesLocalityAndSweepV
     EXPECT_TRUE(doc["conclusions_valid"].get<bool>());
   }
 
-  if (std::filesystem::exists("script-examples/verify_cpu_latency_result.py")) {
-    const auto v_out = (tmp.dir / "verdict.json").string();
-    for (const std::string& path :
-         {direct_path, stdout_path, n0_path, loc_path, autocal_path,
-          sweep_path}) {
-      const int v_rc = run_python_verifier(path, "--require-raw-timing", v_out);
-      std::ifstream vifs(v_out);
-      ASSERT_TRUE(vifs.is_open());
-      const auto verdict = nlohmann::ordered_json::parse(vifs);
-      EXPECT_EQ(v_rc, 0) << "Verifier failed for " << path << ": "
-                         << verdict.dump();
-      EXPECT_TRUE(verdict["artifact_consistent"].get<bool>())
-          << path << ": " << verdict.dump();
-      EXPECT_TRUE(verdict["run_accepted"].get<bool>())
-          << path << ": " << verdict.dump();
-    }
+  ASSERT_TRUE(std::filesystem::exists("script-examples/verify_cpu_latency_result.py"));
+  const auto v_out = (tmp.path() / "verdict.json").string();
+  for (const std::string& path :
+       {direct_path, stdout_path, n0_path, loc_path, autocal_path,
+        sweep_path}) {
+    const int v_rc = run_python_verifier(path, "--require-raw-timing", v_out);
+    std::ifstream vifs(v_out);
+    ASSERT_TRUE(vifs.is_open());
+    const auto verdict = nlohmann::ordered_json::parse(vifs);
+    EXPECT_EQ(v_rc, 0) << "Verifier failed for " << path << ": "
+                       << verdict.dump();
+    EXPECT_TRUE(verdict["artifact_consistent"].get<bool>())
+        << path << ": " << verdict.dump();
+    EXPECT_TRUE(verdict["run_accepted"].get<bool>())
+        << path << ": " << verdict.dump();
+  }
+  {
+    const int b_rc = run_python_verifier(budget_path, "", v_out);
+    std::ifstream vifs(v_out);
+    ASSERT_TRUE(vifs.is_open());
+    const auto verdict = nlohmann::ordered_json::parse(vifs);
+    EXPECT_EQ(b_rc, 1) << verdict.dump();
+    EXPECT_TRUE(verdict["artifact_consistent"].get<bool>()) << verdict.dump();
+    EXPECT_FALSE(verdict["run_accepted"].get<bool>()) << verdict.dump();
   }
 }
 
@@ -729,7 +730,7 @@ TEST(CpuLatencyModeIntegrationTest,
      BoundaryLocalityAndFinalMeasurementInterruptionsPassVerifier) {
   ASSERT_TRUE(
       std::filesystem::exists("script-examples/verify_cpu_latency_result.py"));
-  TempDirGuard tmp("cpu_lat_boundary_e2e");
+  TestTempPaths::ScopedTempDir tmp("cpu_lat_boundary_e2e");
 
   auto make_boundary_config = [&](bool compare_locality,
                                   const std::string& out_path) {
@@ -792,8 +793,8 @@ TEST(CpuLatencyModeIntegrationTest,
                             bool expected_run_accepted,
                             const std::string& expected_verifier_reason,
                             auto configure_hooks) {
-    const std::string artifact_path = (tmp.dir / filename).string();
-    const std::string verdict_path = (tmp.dir / (filename + ".verdict")).string();
+    const std::string artifact_path = (tmp.path() / filename).string();
+    const std::string verdict_path = (tmp.path() / (filename + ".verdict")).string();
     const CpuLatencyConfig cfg =
         make_boundary_config(compare_locality, artifact_path);
     CpuLatencyResultMetadata meta = capture_metadata();

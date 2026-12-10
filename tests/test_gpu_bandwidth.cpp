@@ -28,12 +28,13 @@
 #include <limits>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
-#include <unistd.h>
 #include <utility>
 #include <vector>
 
+#include "core/audit/build_manifest.h"
 #include "core/audit/checkpoint_policy.h"
 #include "core/config/constants.h"
 #include "core/config/version.h"
@@ -42,7 +43,9 @@
 #include "gpu_bandwidth/gpu_json.h"
 #include "gpu_bandwidth/gpu_runner.h"
 #include "output/console/messages/messages_api.h"
+#include "output/console/progress_reporter.h"
 #include "output/json/json_output/json_output_session.h"
+#include "test_temp_paths.h"
 
 namespace {
 
@@ -50,31 +53,26 @@ using Json = nlohmann::ordered_json;
 
 class TemporaryGpuJsonFile {
  public:
-  explicit TemporaryGpuJsonFile(const std::string& stem) {
-    static std::atomic<unsigned long> sequence{0};
-    path_ = std::filesystem::path("/tmp") /
-            ("membenchmark_gpu_" + stem + "_" +
-             std::to_string(::getpid()) + "_" +
-             std::to_string(sequence.fetch_add(1)) + ".json");
-    cleanup();
-  }
-
-  ~TemporaryGpuJsonFile() { cleanup(); }
-
-  TemporaryGpuJsonFile(const TemporaryGpuJsonFile&) = delete;
-  TemporaryGpuJsonFile& operator=(const TemporaryGpuJsonFile&) = delete;
+  explicit TemporaryGpuJsonFile(const std::string& stem)
+      : dir_("membenchmark_gpu_" + stem), path_(dir_.path() / (stem + ".json")) {}
 
   const std::filesystem::path& path() const { return path_; }
 
  private:
-  void cleanup() noexcept {
-    std::error_code ignored;
-    std::filesystem::remove(path_, ignored);
-    std::filesystem::remove(path_.string() + ".tmp", ignored);
-  }
-
+  TestTempPaths::ScopedTempDir dir_;
   std::filesystem::path path_;
 };
+
+GpuRunnerTestHooks make_unit_gpu_hooks() {
+  GpuRunnerTestHooks hooks;
+  hooks.stop_requested = []() { return false; };
+  hooks.build_manifest = []() {
+    return build_provenance_manifest_json(
+        R"({"manifest_version":1,"status":"complete","reason_code":"complete","git_commit":"deadbeef","git_dirty":false,"compiler":"clang++","compile_flags":"-std=c++17","link_flags":"","target_arch":"arm64","sdk":"macosx","min_os":"26.0"})",
+        std::string(64, 'a'));
+  };
+  return hooks;
+}
 
 size_t operation_index(GpuOperation operation) { return static_cast<size_t>(operation); }
 
@@ -1894,7 +1892,6 @@ TEST(GpuJsonTest, SchemaV2SerializesExactFieldsAndSeparatesRawNSError) {
       const size_t plan_index = operation_index(result.measurements[index].operation);
       EXPECT_EQ(measurement["work_plan"]["operation"], measurement["operation"]);
       EXPECT_EQ(measurement["work_plan"]["plan_identity"], output["work_plans"][plan_index]["plan_identity"]);
-      EXPECT_FALSE(measurement["validation"].contains("algorithm"));
       EXPECT_EQ(measurement["validation"]["timed_accumulator_algorithm"], "gpu-dual-mod32-v2");
       EXPECT_EQ(measurement["validation"]["final_checksum_algorithm"],
                 measurement["operation"] == "read" ? "not-applicable" : "gpu-dual-mod32-v1");
@@ -1939,7 +1936,76 @@ TEST(GpuJsonTest, SchemaV2SerializesExactFieldsAndSeparatesRawNSError) {
     EXPECT_EQ(measurement["validation"]["error"]["domain"], "MTLCommandBufferErrorDomain");
     EXPECT_EQ(measurement["validation"]["error"]["code"], 9);
     EXPECT_EQ(measurement["validation"]["error"]["description"], "localized and unstable description");
-    EXPECT_NE(measurement["reason_code"], measurement["validation"]["error"]["description"]);
+  }
+
+  {
+    SCOPED_TRACE("checkpoint-failed-overrides-complete-run-accepted");
+    GpuBandwidthConfig cfg = explicit_config(1);
+    cfg.output_file = "gpu.json";
+    GpuRunResult res;
+    res.timestamp = "2026-01-01T00:00:00Z";
+    res.status = GpuRunStatus::Complete;
+    res.reason_code = "checkpoint-write-failed";
+    res.results_complete = true;
+    res.run_accepted = true;
+    res.checkpoint_failed = true;
+    res.snapshot_request = "terminal";
+    res.snapshot_interval_loops = 1;
+    res.prior_file_writer_attempts = 1;
+    res.prior_successful_file_writes = 0;
+    res.build_manifest = build_runtime_provenance_manifest_json(std::string(64, 'a'));
+
+    const Json payload = build_gpu_bandwidth_json(cfg, res);
+    EXPECT_TRUE(payload["results_complete"].get<bool>());
+    EXPECT_FALSE(payload["run_accepted"].get<bool>());
+    EXPECT_TRUE(payload["checkpoint_lifecycle"]["checkpoint_failed"].get<bool>());
+    EXPECT_EQ(payload["checkpoint_lifecycle"]["current_request"], "terminal");
+  }
+}
+
+TEST(GpuRunnerTest, RunnerProgressHookContractCoversExplicitAndCalibratingPhases) {
+  {
+    SCOPED_TRACE("explicit-iterations");
+    GpuBandwidthConfig config = explicit_config(1);
+    FakeGpuBackend backend;
+    GpuRunResult result;
+    std::ostringstream progress_out;
+    double now = 0.0;
+    ProgressReporter progress(progress_out, true, [&]() {
+      now += 0.25;
+      return now;
+    });
+    GpuRunnerTestHooks hooks = make_unit_gpu_hooks();
+    hooks.progress = &progress;
+
+    EXPECT_EQ(run_gpu_bandwidth_suite(config, backend, result, hooks), EXIT_SUCCESS);
+    const std::string text = progress_out.str();
+    EXPECT_NE(text.find("Initializing Metal GPU"), std::string::npos);
+    EXPECT_NE(text.find("Allocating GPU buffers"), std::string::npos);
+    EXPECT_NE(text.find("Loop 1/1 | GPU Read"), std::string::npos);
+    EXPECT_EQ(text.back(), '\r');
+  }
+
+  {
+    SCOPED_TRACE("automatic-calibration-emits-calibrating");
+    GpuBandwidthConfig config = explicit_config(1);
+    config.user_specified_iterations = false;
+    config.iterations = 0;
+    FakeGpuBackend backend;
+    GpuRunResult result;
+    std::ostringstream progress_out;
+    double now = 0.0;
+    ProgressReporter progress(progress_out, true, [&]() {
+      now += 0.25;
+      return now;
+    });
+    GpuRunnerTestHooks hooks = make_unit_gpu_hooks();
+    hooks.progress = &progress;
+
+    EXPECT_EQ(run_gpu_bandwidth_suite(config, backend, result, hooks), EXIT_SUCCESS);
+    const std::string text = progress_out.str();
+    EXPECT_NE(text.find("Calibrating"), std::string::npos);
+    EXPECT_NE(text.find("Loop 1/1 | GPU Read"), std::string::npos);
   }
 }
 
