@@ -14,9 +14,7 @@
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 #include <gtest/gtest.h>
-#include <unistd.h>
 
-#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -29,6 +27,7 @@
 
 #include "output/console/messages/messages_api.h"
 #include "output/json/json_output/json_output_session.h"
+#include "test_temp_paths.h"
 
 namespace {
 
@@ -50,33 +49,6 @@ class ScopedStreamBuffers {
  private:
   std::streambuf* original_stdout_buffer_;
   std::streambuf* original_stderr_buffer_;
-};
-
-class TemporaryDirectory {
- public:
-  explicit TemporaryDirectory(const std::string& stem) {
-    static std::atomic<unsigned long> sequence{0};
-    path_ = std::filesystem::path("/tmp") /
-            ("membenchmark_json_session_" + stem + "_" +
-             std::to_string(::getpid()) + "_" +
-             std::to_string(sequence.fetch_add(1)));
-    std::error_code ignored;
-    std::filesystem::remove_all(path_, ignored);
-    std::filesystem::create_directories(path_);
-  }
-
-  ~TemporaryDirectory() {
-    std::error_code ignored;
-    std::filesystem::remove_all(path_, ignored);
-  }
-
-  TemporaryDirectory(const TemporaryDirectory&) = delete;
-  TemporaryDirectory& operator=(const TemporaryDirectory&) = delete;
-
-  const std::filesystem::path& path() const { return path_; }
-
- private:
-  std::filesystem::path path_;
 };
 
 class WriteFailingStreamBuffer : public std::streambuf {
@@ -246,7 +218,7 @@ TEST(JsonOutputSessionTest, StdoutRoutingBypassesHumanOutputOnceAndRestoresOnUnw
 }
 
 TEST(JsonOutputSessionTest, FileCheckpointsUseAtomicWriterAndRetainCadence) {
-  TemporaryDirectory temporary("file_checkpoint");
+  TestTempPaths::ScopedTempDir temporary("json_session_file_checkpoint");
   const std::filesystem::path target_path =
       temporary.path() / "nested" / "result.json";
   const nlohmann::ordered_json partial = {
@@ -356,7 +328,7 @@ TEST(JsonOutputSessionTest, WriteFlushSerializationAndBuilderFailuresAreContaine
 
   {
     SCOPED_TRACE("file-builder-unknown-exception");
-    TemporaryDirectory temporary("builder_unknown_exception");
+    TestTempPaths::ScopedTempDir temporary("json_session_builder_unknown_exception");
     const std::filesystem::path target_path = temporary.path() / "result.json";
     std::ostringstream stdout_capture;
     std::ostringstream stderr_capture;
@@ -378,7 +350,7 @@ TEST(JsonOutputSessionTest, WriteFlushSerializationAndBuilderFailuresAreContaine
 
   {
     SCOPED_TRACE("file-builder-exception");
-    TemporaryDirectory temporary("builder_exception");
+    TestTempPaths::ScopedTempDir temporary("json_session_builder_exception");
     const std::filesystem::path target_path = temporary.path() / "result.json";
     std::ostringstream stdout_capture;
     std::ostringstream stderr_capture;
@@ -403,7 +375,7 @@ TEST(JsonOutputSessionTest, WriteFlushSerializationAndBuilderFailuresAreContaine
 }
 
 TEST(JsonOutputSessionTest, FileObservationsCountWriterEntryAfterBuilderAndOnlySuccessfulReturns) {
-  TemporaryDirectory temporary("writer_observations");
+  TestTempPaths::ScopedTempDir temporary("json_session_writer_observations");
   JsonOutputSession session(make_json_output_target((temporary.path() / "result.json").string()));
   EXPECT_EQ(session.file_writer_attempts(), 0u);
   EXPECT_EQ(session.successful_file_writes(), 0u);

@@ -207,6 +207,7 @@ TEST_F(CpuLatencyExecutorRunnerTest, ExecutorFaultAndPointerCorruptionInjection)
   {
     CpuLatencyExecutorTestControl ctrl;
     ctrl.force_zero_elapsed = true;
+    ctrl.chase_override = chase_chain_cpp;
     const auto ex = execute_cpu_latency_attempt(
         custom_tplan, exec_plan, custom_buf, *timer_opt, 4, &ctrl);
     EXPECT_FALSE(ex.valid);

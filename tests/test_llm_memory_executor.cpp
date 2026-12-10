@@ -1948,7 +1948,8 @@ TEST(LlmBackendFactoryTest, CpuBackendLifecycleAndInvalidBackendKind) {
   ASSERT_NE(cpu_backend, nullptr);
   EXPECT_EQ(cpu_backend->kind(), LlmMemoryBackend::Cpu);
 
-  // Calling resolve_execution_plan or execute_task before initialize() reports NOT_INITIALIZED.
+  // Before initialize(), resolve_execution_plan reports NOT_INITIALIZED and CPU execute_task reports
+  // RESOURCES_NOT_PREPARED.
   LlmMemoryWorkPlan resolved;
   const LlmBackendLifecycleResult uninit_plan = cpu_backend->resolve_execution_plan(resolved);
   EXPECT_EQ(uninit_plan.status, LlmBackendStatus::Failed);

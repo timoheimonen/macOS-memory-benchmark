@@ -1963,7 +1963,7 @@ TEST(GpuJsonTest, SchemaV2SerializesExactFieldsAndSeparatesRawNSError) {
   }
 }
 
-TEST(GpuBandwidthTest, RunnerProgressHookContractCoversExplicitAndCalibratingPhases) {
+TEST(GpuRunnerTest, RunnerProgressHookContractCoversExplicitAndCalibratingPhases) {
   {
     SCOPED_TRACE("explicit-iterations");
     GpuBandwidthConfig config = explicit_config(1);

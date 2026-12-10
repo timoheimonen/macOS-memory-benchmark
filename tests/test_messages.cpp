@@ -484,6 +484,10 @@ TEST(MessagesFormattingTest, WarningBenchmarkHighCv) {
   EXPECT_NE(msg.find("7.5%"), std::string::npos);
 }
 
+TEST(MessagesFormattingTest, StatisticsCoefficientOfVariationHasExactOutput) {
+  EXPECT_EQ(Messages::statistics_coefficient_of_variation(12.34, 1), "  CV:      12.3%");
+}
+
 TEST(MessagesFormattingTest, CoreToCoreFormattingHelpersHaveExactOutput) {
   expect_exact_messages({
       {"scenario progress", Messages::msg_core_to_core_scenario_progress(1, 3, "no_affinity_hint"),

@@ -798,7 +798,7 @@ class PatternsVerifierTests(unittest.TestCase):
         self.assert_reason(skipped_agg, "aggregate-status-mismatch", False)
 
     def test_strict_json_cli_limits_random_cap_and_binary_binding(self):
-        with tempfile.TemporaryDirectory(prefix="patterns-verifier-") as directory:
+        with tempfile.TemporaryDirectory(prefix="patterns-verifier-", dir="/tmp") as directory:
             d = Path(directory)
             p = d / "input.json"
             p.write_text('{"schema_version":1,"schema_version":1}')
@@ -939,7 +939,7 @@ class PatternsVerifierTests(unittest.TestCase):
         self.assertTrue(verdict["run_accepted"])
         self.assertEqual(verdict["artifact_kind"], "patterns_sweep")
 
-        with tempfile.NamedTemporaryFile() as bin_file:
+        with tempfile.NamedTemporaryFile(dir="/tmp") as bin_file:
             bin_file.write(b"patterns-sweep-binary")
             bin_file.flush()
             digest = hashlib.sha256(b"patterns-sweep-binary").hexdigest()
@@ -1634,7 +1634,7 @@ class PatternsVerifierTests(unittest.TestCase):
 
         bin_path = ROOT / "memory_benchmark"
         if bin_path.is_file():
-            with tempfile.TemporaryDirectory(prefix="patterns-preflight-") as directory:
+            with tempfile.TemporaryDirectory(prefix="patterns-preflight-", dir="/tmp") as directory:
                 d = Path(directory)
                 for name, cli_args, expected_reason in (
                     ("work_cap", ["-P", "-b", "10", "-t", "1", "-i", "10000", "-r", "1"], "work-cap-exceeded"),

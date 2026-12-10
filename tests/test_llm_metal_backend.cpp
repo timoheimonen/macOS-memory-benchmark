@@ -1793,7 +1793,8 @@ TEST(LlmMetalBackendTest, FactoryAndDirectConstructorExposeTheMetalBackend) {
   EXPECT_EQ(released.reason_code, LlmBackendReason::VALID);
   EXPECT_EQ(backend->release_resources().status, LlmBackendStatus::Ready);
 
-  // Calling resolve_execution_plan or execute_task before initialize() reports NOT_INITIALIZED.
+  // Before initialize(), resolve_execution_plan reports NOT_INITIALIZED and Metal execute_task reports
+  // "task-identity-mismatch".
   LlmMemoryWorkPlan resolved;
   const LlmBackendLifecycleResult uninit_plan = backend->resolve_execution_plan(resolved);
   EXPECT_EQ(uninit_plan.status, LlmBackendStatus::Failed);

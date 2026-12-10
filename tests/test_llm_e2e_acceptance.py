@@ -436,9 +436,9 @@ class Tier1LlmFeatureTests(E2EAcceptanceTestCase):
 
 
 class Tier2LlmSweepAndBoundaryTests(E2EAcceptanceTestCase):
-    """Tier 2: Sweeps, balanced counts, seed bounds, and verifier work limit."""
+    """Tier 2: Multi-axis file sweeps and stdout sweep transport."""
 
-    def test_t2_sweeps_file_and_stdout_and_work_limit(self) -> None:
+    def test_t2_sweeps_file_and_stdout(self) -> None:
         with tempfile.TemporaryDirectory(prefix="llm-e2e-sweep-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
 

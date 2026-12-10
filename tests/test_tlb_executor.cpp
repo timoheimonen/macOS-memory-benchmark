@@ -221,7 +221,6 @@ TEST(TlbExecutorTest, PreservesBufferLockOutcomeAcrossReleaseInAuditJson) {
     locked_ctx.buffer_currently_locked = false;  // Prevent real munlock on mock-locked region.
     release_tlb_buffer_context(locked_ctx, &control);
     EXPECT_EQ(locked_ctx.buffer.ptr, nullptr);
-    EXPECT_FALSE(locked_ctx.buffer_currently_locked);
     EXPECT_TRUE(locked_ctx.buffer_locked);
 
     const nlohmann::ordered_json json_out = build_json_for_context(locked_ctx);

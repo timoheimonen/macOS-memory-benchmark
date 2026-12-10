@@ -591,6 +591,42 @@ class Tier4PatternsFaultToleranceAndDeterminismTests(PatternsE2ETestCase):
             raw["delta_ticks"] = str(int(raw["delta_ticks"]) + 1)
             self._assert_tamper_rejected(cwd, "tamper_tick.json", tamper_tick, "tick-delta-mismatch")
 
+            # 7-8. Live sweep-envelope tamper mutations
+            live_sweep = cwd / "live_pat_sweep.json"
+            proc_sw = self.run_binary(
+                [
+                    "-P",
+                    "-t",
+                    "2",
+                    "-i",
+                    "1",
+                    "-r",
+                    "1",
+                    "-S",
+                    "buffer-size=1,2",
+                    "--seed",
+                    "424242",
+                    "-o",
+                    str(live_sweep),
+                ],
+                cwd=cwd,
+            )
+            self.assert_run_succeeded(proc_sw, "live -P sweep for tamper")
+            base_sweep = self.assert_atomic_json_file(live_sweep)
+            self.verify_patterns_json(live_sweep)
+
+            tamper_sw_conclusions = copy.deepcopy(base_sweep)
+            tamper_sw_conclusions["conclusions_valid"] = False
+            self._assert_tamper_rejected(
+                cwd, "tamper_sw_conclusions.json", tamper_sw_conclusions, "sweep-status-mismatch"
+            )
+
+            tamper_sw_nested_acc = copy.deepcopy(base_sweep)
+            tamper_sw_nested_acc["runs"][0]["result"]["run_accepted"] = False
+            self._assert_tamper_rejected(
+                cwd, "tamper_sw_nested_acc.json", tamper_sw_nested_acc, "run-acceptance-mismatch"
+            )
+
     def test_t4_seed_determinism(self) -> None:
         with self.make_tempdir("e2e_pat_seed_") as tmp:
             cwd = Path(tmp)
