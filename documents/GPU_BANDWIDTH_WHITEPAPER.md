@@ -669,7 +669,7 @@ loop count divisible by three.
 - Pure backend contract: `src/gpu_bandwidth/gpu_backend.h`
 - Metal backend: `src/gpu_bandwidth/metal_gpu_backend.mm`
 - Canonical MSL: `src/gpu_bandwidth/gpu_kernels_source.h`
-- CLI, runner, JSON schema 2, bounded checkpoint, stdout, and unsupported-path tests: `tests/test_gpu_bandwidth.cpp`, `tests/test_json_schema.cpp`
+- CLI, runner, JSON schema 2, bounded checkpoint, stdout, and unsupported-path tests: `tests/test_gpu_bandwidth.cpp`
 - Capability/correctness integration: `tests/test_gpu_metal_backend.cpp`
 - Planning/guardrails: `tests/test_gpu_work_plan.cpp`
 - Independent O(1) GPU verifier & mutation suite: `script-examples/verify_gpu_bandwidth_result.py` (with `script-examples/cpu_verify_common.py`), `tests/test_gpu_bandwidth_verifier.py`, golden fixture `tests/fixtures/gpu-bandwidth-schema-v2-complete-current.json`
