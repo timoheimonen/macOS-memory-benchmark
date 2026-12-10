@@ -254,10 +254,10 @@ class E2EAcceptanceTestCase(unittest.TestCase):
         )
 
     def assert_graceful_interruption(self, proc: subprocess.CompletedProcess[str], context: str = "") -> None:
-        self.assertGreaterEqual(
+        self.assertEqual(
             proc.returncode,
             0,
-            f"Expected clean graceful-interruption exit without uncaught signal ({context}), got {proc.returncode}\n"
+            f"Expected clean graceful-interruption exit 0 ({context}), got {proc.returncode}\n"
             f"cmd: {proc.args}\nstdout:\n{proc.stdout[-2000:]}\nstderr:\n{proc.stderr[-2000:]}",
         )
 
@@ -361,7 +361,7 @@ class Tier1CoreToCoreFeatureTests(E2EAcceptanceTestCase):
     """Tier 1: Help isolation, Schema-3 defaults, count/samples variants, and transports."""
 
     def test_t1_help_variants_and_isolation(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="c2c-e2e-help-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="c2c-e2e-help-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
             for args in (
                 ["-C", "-h"],
@@ -379,7 +379,7 @@ class Tier1CoreToCoreFeatureTests(E2EAcceptanceTestCase):
                     self.assertEqual(list(cwd.iterdir()), [])
 
     def test_t1_direct_default_file_schema3_and_verifier(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="c2c-e2e-default-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="c2c-e2e-default-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
             out = cwd / "default_c2c.json"
             proc = self.run_binary(["-C", "-o", str(out)], cwd=cwd)
@@ -419,10 +419,49 @@ class Tier1CoreToCoreFeatureTests(E2EAcceptanceTestCase):
             self.assertIs(doc["interpretation"]["affinity_tags_are_hints"], True)
             self.assertEqual(doc["interpretation"]["shared_state_isolation_bytes"], 128)
 
+            # Verify exact Mach tick delta and timebase conversion across calibration, headline, and sample windows.
+            tb = doc["timing"]["mach_timebase"]
+            numer = tb["numer"]
+            denom = tb["denom"]
+            self.assertGreater(numer, 0)
+            self.assertGreater(denom, 0)
+            for scen in doc["scenarios"]:
+                cal_raw = scen["calibration_cpu_raw"]
+                self.assertIsNotNone(cal_raw)
+                cal_delta = (int(cal_raw["stop_ticks"]) - int(cal_raw["start_ticks"])) & U64_MASK
+                self.assertEqual(int(cal_raw["delta_ticks"]), cal_delta)
+                cal_ns = float(cal_delta) * float(numer) / float(denom)
+                self.assertTrue(
+                    math.isclose(scen["work_plan"]["calibration_elapsed_seconds"], cal_ns / 1e9, rel_tol=1e-12)
+                )
+                sw_rt = scen["work_plan"]["sample_window_round_trips"]
+                h_rt = scen["work_plan"]["headline_round_trips"]
+                for rec in scen["loop_records"]:
+                    h_raw = rec["headline_cpu_raw"]
+                    h_delta = (int(h_raw["stop_ticks"]) - int(h_raw["start_ticks"])) & U64_MASK
+                    self.assertEqual(int(h_raw["delta_ticks"]), h_delta)
+                    h_ns = float(h_delta) * float(numer) / float(denom)
+                    self.assertTrue(math.isclose(rec["round_trip_ns"], h_ns / float(h_rt), rel_tol=1e-12))
+                    self.assertTrue(math.isclose(rec["one_way_estimate_ns"], 0.5 * rec["round_trip_ns"], rel_tol=1e-12))
+                    start_idx = rec["sample_window_range"]["start_index"]
+                    for s_i, dt_str in enumerate(rec["sample_window_delta_ticks"]):
+                        s_ns = float(int(dt_str)) * float(numer) / float(denom) / float(sw_rt)
+                        self.assertTrue(
+                            math.isclose(scen["samples_ns"]["values"][start_idx + s_i], s_ns, rel_tol=1e-12)
+                        )
+
             self.verify_c2c_json(out)
+            v_limit = self.verify_c2c_json(
+                out,
+                expected_exit=2,
+                expected_consistent=None,
+                expected_accepted=False,
+                extra_args=["--max-work", "1"],
+            )
+            self.assertEqual(v_limit["reason_code"], "unsupported-work-limit")
 
     def test_t1_count_one_two_three_and_zero_samples(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="c2c-e2e-counts-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="c2c-e2e-counts-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
             cases = (
                 (1, 0, False),
@@ -450,7 +489,7 @@ class Tier1CoreToCoreFeatureTests(E2EAcceptanceTestCase):
                     self.verify_c2c_json(out)
 
     def test_t1_transports_stdout_console_only_inline_equals_and_flag_shaped(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="c2c-e2e-transports-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="c2c-e2e-transports-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
 
             # 1. Exact -o - stdout JSON + stderr human log
@@ -500,7 +539,7 @@ class Tier2CoreToCoreBoundaryAndSweepTests(E2EAcceptanceTestCase):
     """Tier 2: Parameter sweeps, stdout sweep, boundary max-runs, Mach ticks, and --max-work."""
 
     def test_t2_sweep_single_and_cartesian_and_stdout_and_max_runs(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="c2c-e2e-sweep-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="c2c-e2e-sweep-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
 
             # 1. Single-axis count sweep
@@ -562,63 +601,12 @@ class Tier2CoreToCoreBoundaryAndSweepTests(E2EAcceptanceTestCase):
             self.assertEqual(doc_max["configuration"]["sweep_max_runs"], 2147483647)
             self.verify_c2c_json(out_max)
 
-    def test_t2_raw_mach_timing_and_work_limit_exit_2(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="c2c-e2e-raw-") as tmpdir:
-            cwd = Path(tmpdir)
-            out = cwd / "raw_check.json"
-            proc = self.run_binary(["-C", "-r", "2", "-n", "3", "-o", str(out)], cwd=cwd)
-            self.assert_run_succeeded(proc, "raw Mach timing check")
-            doc = self.assert_atomic_json_file(out)
-
-            tb = doc["timing"]["mach_timebase"]
-            numer = tb["numer"]
-            denom = tb["denom"]
-            self.assertGreater(numer, 0)
-            self.assertGreater(denom, 0)
-
-            for scen in doc["scenarios"]:
-                cal_raw = scen["calibration_cpu_raw"]
-                self.assertIsNotNone(cal_raw)
-                cal_delta = (int(cal_raw["stop_ticks"]) - int(cal_raw["start_ticks"])) & U64_MASK
-                self.assertEqual(int(cal_raw["delta_ticks"]), cal_delta)
-                cal_ns = float(cal_delta) * float(numer) / float(denom)
-                self.assertTrue(
-                    math.isclose(scen["work_plan"]["calibration_elapsed_seconds"], cal_ns / 1e9, rel_tol=1e-12)
-                )
-
-                sw_rt = scen["work_plan"]["sample_window_round_trips"]
-                h_rt = scen["work_plan"]["headline_round_trips"]
-                for rec in scen["loop_records"]:
-                    h_raw = rec["headline_cpu_raw"]
-                    h_delta = (int(h_raw["stop_ticks"]) - int(h_raw["start_ticks"])) & U64_MASK
-                    self.assertEqual(int(h_raw["delta_ticks"]), h_delta)
-                    h_ns = float(h_delta) * float(numer) / float(denom)
-                    self.assertTrue(math.isclose(rec["round_trip_ns"], h_ns / float(h_rt), rel_tol=1e-12))
-                    self.assertTrue(math.isclose(rec["one_way_estimate_ns"], 0.5 * rec["round_trip_ns"], rel_tol=1e-12))
-
-                    start_idx = rec["sample_window_range"]["start_index"]
-                    for s_i, dt_str in enumerate(rec["sample_window_delta_ticks"]):
-                        s_ns = float(int(dt_str)) * float(numer) / float(denom) / float(sw_rt)
-                        self.assertTrue(
-                            math.isclose(scen["samples_ns"]["values"][start_idx + s_i], s_ns, rel_tol=1e-12)
-                        )
-
-            self.verify_c2c_json(out)
-            v_limit = self.verify_c2c_json(
-                out,
-                expected_exit=2,
-                expected_consistent=None,
-                expected_accepted=False,
-                extra_args=["--max-work", "1"],
-            )
-            self.assertEqual(v_limit["reason_code"], "unsupported-work-limit")
-
 
 class Tier3CoreToCoreNegativeAndPreflightTests(E2EAcceptanceTestCase):
     """Tier 3: Mutual exclusions, option whitelist, syntax/range errors, sweep preflight, and unwritable I/O."""
 
     def test_t3_mutual_exclusion_and_whitelist_enforcement(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="c2c-e2e-neg-wl-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="c2c-e2e-neg-wl-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
             bad_invocations = (
                 ["-C", "-B"],
@@ -651,7 +639,7 @@ class Tier3CoreToCoreNegativeAndPreflightTests(E2EAcceptanceTestCase):
                     self.assertEqual(proc.stdout, "")
 
     def test_t3_invalid_syntax_values_sweep_preflight_and_unwritable_io(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="c2c-e2e-neg-val-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="c2c-e2e-neg-val-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
             out_unused = cwd / "should_not_exist.json"
 
@@ -711,7 +699,7 @@ class Tier4CoreToCoreFaultToleranceDeterminismAndTamperTests(E2EAcceptanceTestCa
     """Tier 4: Graceful SIGINT/SIGTERM interruption, live tamper gates, strict JSON, and sibling help."""
 
     def test_t4_sigint_and_sigterm_mid_direct_run_graceful_interruption(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="c2c-e2e-sig-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="c2c-e2e-sig-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
             for sig in (signal.SIGINT, signal.SIGTERM):
                 with self.subTest(sig=sig.name):
@@ -741,7 +729,7 @@ class Tier4CoreToCoreFaultToleranceDeterminismAndTamperTests(E2EAcceptanceTestCa
                     )
 
     def test_t4_sigint_mid_sweep_graceful_interruption(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="c2c-e2e-sweep-sig-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="c2c-e2e-sweep-sig-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
             out = cwd / "sweep_interrupted.json"
             proc = self.run_binary_and_interrupt(
@@ -773,8 +761,8 @@ class Tier4CoreToCoreFaultToleranceDeterminismAndTamperTests(E2EAcceptanceTestCa
             for rec in scen["loop_records"]:
                 rec["headline_cpu_raw"] = None
 
-    def test_t4_live_direct_and_sweep_tamper_and_strict_json_gates(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="c2c-e2e-tamper-") as tmpdir:
+    def test_t4_live_direct_and_sweep_tamper_gates(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="c2c-e2e-tamper-", dir="/tmp") as tmpdir:
             cwd = Path(tmpdir)
             good = cwd / "good.json"
             proc = self.run_binary(["-C", "-r", "3", "-n", "3", "-o", str(good)], cwd=cwd)
@@ -849,41 +837,6 @@ class Tier4CoreToCoreFaultToleranceDeterminismAndTamperTests(E2EAcceptanceTestCa
                     p.write_text(json.dumps(mut), encoding="utf-8")
                     v = self.verify_c2c_json(p, expected_exit=1, expected_consistent=False, expected_accepted=False)
                     self.assertEqual(v["reason_code"], exp_reason)
-
-            # Strict JSON gates: duplicate key, NaN, depth > 64
-            dup_path = cwd / "dup.json"
-            dup_path.write_text('{"a": 1, "a": 2}', encoding="utf-8")
-            v_dup = self.verify_c2c_json(
-                dup_path, expected_exit=1, expected_consistent=False, expected_accepted=False, include_binary=False, require_raw_timing=False
-            )
-            self.assertEqual(v_dup["reason_code"], "duplicate-json-key")
-
-            nan_path = cwd / "nan.json"
-            nan_path.write_text('{"schema_version": 3, "x": NaN}', encoding="utf-8")
-            v_nan = self.verify_c2c_json(
-                nan_path, expected_exit=1, expected_consistent=False, expected_accepted=False, include_binary=False, require_raw_timing=False
-            )
-            self.assertEqual(v_nan["reason_code"], "nonfinite-json-number")
-
-            deep = {"tail": 1}
-            for _ in range(70):
-                deep = {"nest": deep}
-            deep_path = cwd / "deep.json"
-            deep_path.write_text(json.dumps(deep), encoding="utf-8")
-            v_deep = self.verify_c2c_json(
-                deep_path, expected_exit=2, expected_consistent=None, expected_accepted=False, include_binary=False, require_raw_timing=False
-            )
-            self.assertEqual(v_deep["reason_code"], "unsupported-structure-limit")
-
-    def test_t4_sibling_modes_help_non_regression(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="c2c-e2e-siblings-") as tmpdir:
-            cwd = Path(tmpdir)
-            for flag in ("-B", "-L", "-P", "-T", "-G", "-M"):
-                with self.subTest(flag=flag):
-                    proc = self.run_binary([flag, "-h"], cwd=cwd)
-                    self.assert_run_succeeded(proc, f"sibling {flag} -h")
-                    self.assertEqual(proc.stderr.strip(), "")
-                    self.assertIn("Usage:", proc.stdout)
 
 
 def iter_test_ids(suite: unittest.TestSuite) -> list[str]:

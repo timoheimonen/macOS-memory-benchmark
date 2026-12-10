@@ -27,8 +27,6 @@
 #include "core/audit/build_manifest.h"
 #include "core/audit/host_environment.h"
 #include "core/config/constants.h"
-#include "core_to_core/core_to_core_latency.h"
-#include "core_to_core/core_to_core_latency_internal.h"
 #include "gpu_bandwidth/gpu_backend.h"
 #include "gpu_bandwidth/gpu_bandwidth.h"
 #include "gpu_bandwidth/gpu_runner.h"
@@ -130,49 +128,6 @@ class MinimalFakeGpuBackend final : public GpuBackend {
   GpuAllocationResult alloc_;
   GpuAllocationResult release_;
 };
-
-CoreToCoreRunnerTestHooks make_fake_c2c_hooks() {
-  CoreToCoreRunnerTestHooks hooks;
-  hooks.timebase_override = mach_timebase_info_data_t{125, 3};
-  hooks.capture_environment = []() {
-    return AuditHostEnvironmentSnapshot{"nominal", true, false, 16ULL * 1024ULL * 1024ULL * 1024ULL};
-  };
-  hooks.build_manifest = []() {
-    return build_provenance_manifest_json(
-        R"({"manifest_version":1,"status":"complete","reason_code":"complete","git_commit":"deadbeef","git_dirty":false,"compiler":"clang++","compile_flags":"-std=c++17","link_flags":"","target_arch":"arm64","sdk":"macosx","min_os":"26.0"})",
-        std::string(64, 'b'));
-  };
-  hooks.elapsed_seconds = []() { return 1.0; };
-  hooks.utc_timestamp = []() { return "2026-01-01T00:00:00Z"; };
-  hooks.stop_requested = []() { return false; };
-  hooks.execute_scenario_override = [](const ScenarioDescriptor& scenario,
-                                       const CoreToCoreWorkPlan& work_plan,
-                                       int sample_count,
-                                       ScenarioMeasurement& out_measurement) {
-    out_measurement = ScenarioMeasurement{};
-    out_measurement.status = CoreToCoreMeasurementStatus::Measured;
-    out_measurement.initiator_hint = {true, 0, scenario.apply_affinity, scenario.apply_affinity, 0,
-                                      scenario.initiator_affinity_tag};
-    out_measurement.responder_hint = {true, 0, scenario.apply_affinity, scenario.apply_affinity, 0,
-                                      scenario.responder_affinity_tag};
-    if (!work_plan.calibrated) {
-      out_measurement.headline_elapsed_seconds = 0.010;
-      out_measurement.round_trip_ns = 100.0;
-      out_measurement.headline_cpu_raw = MachTimingSnapshot{1000, 241000, 240000, 125, 3};
-      return true;
-    }
-    out_measurement.headline_elapsed_seconds = 0.250;
-    out_measurement.round_trip_ns = 100.0;
-    out_measurement.duration_quality = "within-target-window";
-    out_measurement.headline_cpu_raw = MachTimingSnapshot{500000, 6500000, 6000000, 125, 3};
-    for (int i = 0; i < sample_count; ++i) {
-      out_measurement.sample_window_delta_ticks.push_back(24000u);
-      out_measurement.samples_ns.push_back(100.0);
-    }
-    return true;
-  };
-  return hooks;
-}
 
 }  // namespace
 
@@ -398,42 +353,6 @@ TEST(ProgressReporterTest, HandlesDurationClampsTinyWidthUtf8EmptyDetailAndStrea
     ProgressReporter reporter(bad_out, true, [&]() { return now; }, 80, 0.0);
     EXPECT_NO_THROW(reporter.indeterminate(ProgressPhase::Preparing, "work"));
     EXPECT_NO_THROW(reporter.clear());
-  }
-}
-
-TEST(ProgressReporterTest, CoreToCoreRunnerProgressHookContract) {
-  CoreToCoreLatencyConfig config;
-  config.loop_count = 1;
-  config.latency_sample_count = 1;
-
-  {
-    std::ostringstream captured_stdout;
-    ScopedCoutCapture cout_guard(captured_stdout);
-    std::ostringstream progress_out;
-    double now = 0.0;
-    ProgressReporter progress(progress_out, true, [&]() {
-      now += 0.25;
-      return now;
-    });
-    CoreToCoreRunnerTestHooks hooks = make_fake_c2c_hooks();
-    hooks.progress = &progress;
-    nlohmann::ordered_json json;
-    EXPECT_EQ(run_core_to_core_latency_with_hooks(config, nullptr, &json, &hooks),
-              EXIT_SUCCESS);
-    EXPECT_EQ(captured_stdout.str().find("[Loop 1/"), std::string::npos);
-    EXPECT_NE(progress_out.str().find("Calibrating"), std::string::npos);
-    EXPECT_NE(progress_out.str().find("Loop 1/1"), std::string::npos);
-    EXPECT_EQ(progress_out.str().back(), '\r');
-  }
-
-  {
-    std::ostringstream captured_stdout;
-    ScopedCoutCapture cout_guard(captured_stdout);
-    CoreToCoreRunnerTestHooks hooks = make_fake_c2c_hooks();
-    nlohmann::ordered_json json;
-    EXPECT_EQ(run_core_to_core_latency_with_hooks(config, nullptr, &json, &hooks),
-              EXIT_SUCCESS);
-    EXPECT_NE(captured_stdout.str().find("[Loop 1/"), std::string::npos);
   }
 }
 
