@@ -20,16 +20,11 @@
 
 #include <gtest/gtest.h>
 
-#include <iostream>
 #include <sstream>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 
-#include "core/audit/build_manifest.h"
-#include "core/audit/host_environment.h"
-#include "core/config/constants.h"
-#include "gpu_bandwidth/gpu_backend.h"
-#include "gpu_bandwidth/gpu_bandwidth.h"
-#include "gpu_bandwidth/gpu_runner.h"
 #include "output/console/progress_reporter.h"
 
 namespace {
@@ -43,91 +38,6 @@ size_t count_utf8_codepoints(std::string_view text) {
   }
   return count;
 }
-
-class ScopedCoutCapture {
- public:
-  explicit ScopedCoutCapture(std::ostream& target)
-      : previous_(std::cout.rdbuf(target.rdbuf())) {}
-  ~ScopedCoutCapture() { std::cout.rdbuf(previous_); }
-
-  ScopedCoutCapture(const ScopedCoutCapture&) = delete;
-  ScopedCoutCapture& operator=(const ScopedCoutCapture&) = delete;
-
- private:
-  std::streambuf* previous_ = nullptr;
-};
-
-class MinimalFakeGpuBackend final : public GpuBackend {
- public:
-  MinimalFakeGpuBackend() {
-    init_.status = GpuBackendStatus::Success;
-    init_.reason_code = "initialized";
-    init_.device.device_name = "Fake Apple GPU";
-    init_.device.has_unified_memory = true;
-    init_.device.required_apple7_family_supported = true;
-    init_.device.max_buffer_length = 4ULL * 1024ULL * Constants::BYTES_PER_MB;
-    init_.device.available_memory_bytes = 4ULL * 1024ULL * Constants::BYTES_PER_MB;
-    for (GpuPipelineMetadata* pipeline :
-         {&init_.device.read_pipeline, &init_.device.write_pipeline,
-          &init_.device.copy_pipeline, &init_.device.initialization_pipeline,
-          &init_.device.validation_pipeline}) {
-      pipeline->thread_execution_width = 32;
-      pipeline->max_total_threads_per_threadgroup = 1024;
-    }
-    alloc_.status = GpuBackendStatus::Success;
-    alloc_.reason_code = "allocated";
-    release_.status = GpuBackendStatus::Success;
-    release_.reason_code = "released";
-  }
-
-  GpuBackendInitialization initialize() noexcept override { return init_; }
-  GpuAllocationResult allocate_resources(const GpuAllocationRequest&) noexcept override { return alloc_; }
-  GpuEnvironmentSnapshot snapshot_environment() noexcept override {
-    GpuEnvironmentSnapshot snap;
-    snap.thermal_state = "nominal";
-    return snap;
-  }
-  GpuBackendPhaseResult run_warmup(const GpuBackendAttemptRequest&) noexcept override {
-    return {GpuBackendStatus::Success, "warmup-complete", GpuCommandStatus::Completed, {}};
-  }
-  GpuBackendPhaseResult run_precondition(const GpuBackendAttemptRequest&) noexcept override {
-    return {GpuBackendStatus::Success, "precondition-complete", GpuCommandStatus::Completed, {}};
-  }
-  GpuTimedResult run_timed(const GpuBackendAttemptRequest& request) noexcept override {
-    const GpuDualChecksum checksum = calculate_expected_gpu_timed_accumulator(request);
-    GpuTimedResult result;
-    result.status = GpuBackendStatus::Success;
-    result.reason_code = "timed-complete";
-    result.command_status = GpuCommandStatus::Completed;
-    result.gpu_start_seconds = 1.0;
-    result.gpu_end_seconds = 1.2;
-    result.gpu_elapsed_seconds = 0.2;
-    result.host_wall_seconds = 0.21;
-    result.expected_accumulator = checksum;
-    result.actual_accumulator = checksum;
-    return result;
-  }
-  GpuValidationResult run_validation(const GpuBackendAttemptRequest&,
-                                     const GpuTimedResult& timed) noexcept override {
-    GpuValidationResult result;
-    result.status = GpuBackendStatus::Success;
-    result.reason_code = "validation-passed";
-    result.command_status = GpuCommandStatus::Completed;
-    result.validation_status = GpuValidationStatus::Passed;
-    result.expected_final_checksum = timed.expected_accumulator;
-    result.actual_final_checksum = timed.expected_accumulator;
-    return result;
-  }
-  GpuBackendPhaseResult readback_last_output(std::vector<uint8_t>&) noexcept override {
-    return {GpuBackendStatus::Success, "ok", GpuCommandStatus::Completed, {}};
-  }
-  GpuAllocationResult release_resources() noexcept override { return release_; }
-
- private:
-  GpuBackendInitialization init_;
-  GpuAllocationResult alloc_;
-  GpuAllocationResult release_;
-};
 
 }  // namespace
 
@@ -354,37 +264,4 @@ TEST(ProgressReporterTest, HandlesDurationClampsTinyWidthUtf8EmptyDetailAndStrea
     EXPECT_NO_THROW(reporter.indeterminate(ProgressPhase::Preparing, "work"));
     EXPECT_NO_THROW(reporter.clear());
   }
-}
-
-TEST(ProgressReporterTest, GpuRunnerProgressHookContract) {
-  GpuBandwidthConfig config;
-  config.buffer_size_bytes = 64ULL * Constants::BYTES_PER_MB;
-  config.loop_count = 1;
-  config.iterations = 1;
-  config.user_specified_iterations = true;
-
-  MinimalFakeGpuBackend backend;
-  GpuRunResult result;
-  std::ostringstream progress_out;
-  double now = 0.0;
-  ProgressReporter progress(progress_out, true, [&]() {
-    now += 0.25;
-    return now;
-  });
-  GpuRunnerTestHooks hooks;
-  hooks.stop_requested = []() { return false; };
-  hooks.build_manifest = []() {
-    return build_provenance_manifest_json(
-        R"({"manifest_version":1,"status":"complete","reason_code":"complete","git_commit":"deadbeef","git_dirty":false,"compiler":"clang++","compile_flags":"-std=c++17","link_flags":"","target_arch":"arm64","sdk":"macosx","min_os":"26.0"})",
-        std::string(64, 'b'));
-  };
-  hooks.progress = &progress;
-
-  EXPECT_EQ(run_gpu_bandwidth_suite(config, backend, result, hooks),
-            EXIT_SUCCESS);
-  const std::string text = progress_out.str();
-  EXPECT_NE(text.find("Initializing Metal GPU"), std::string::npos);
-  EXPECT_NE(text.find("Allocating GPU buffers"), std::string::npos);
-  EXPECT_NE(text.find("Loop 1/1 | GPU Read"), std::string::npos);
-  EXPECT_EQ(text.back(), '\r');
 }

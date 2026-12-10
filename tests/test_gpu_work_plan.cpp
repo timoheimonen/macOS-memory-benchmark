@@ -265,8 +265,21 @@ TEST(GpuWorkPlanTest, CalibrationHelpersScaleClampAndClassifyGuardrails) {
   EXPECT_EQ(calculate_gpu_pilot_passes(small),
             Constants::GPU_MAX_DISPATCHES_PER_MEASUREMENT);
   EXPECT_EQ(calculate_gpu_pilot_passes(payload_limited), 1u);
+  EXPECT_EQ(calculate_gpu_pilot_passes(GpuPassLimits{}), 0u);
   EXPECT_EQ(calculate_gpu_calibrated_passes(0.010, 100, small), 1500u);
+  EXPECT_EQ(calculate_gpu_calibrated_passes(1e-9, 100, small), small.effective_maximum_passes);
+  EXPECT_EQ(calculate_gpu_calibrated_passes(10.0, 1, small), 1u);
   EXPECT_EQ(calculate_gpu_calibrated_passes(0.0, 100, small), 0u);
+  EXPECT_EQ(calculate_gpu_calibrated_passes(-1.0, 100, small), 0u);
+  EXPECT_EQ(calculate_gpu_calibrated_passes(std::numeric_limits<double>::quiet_NaN(), 100, small), 0u);
+
+  // Exact cap tie: buffer_bytes * 16384 == GPU_MAX_EXACT_PAYLOAD_BYTES -> both caps limiting.
+  const size_t tie_bytes = Constants::GPU_MAX_EXACT_PAYLOAD_BYTES / Constants::GPU_MAX_DISPATCHES_PER_MEASUREMENT;
+  const GpuPassLimits tie_limits = calculate_gpu_pass_limits(tie_bytes, GpuOperation::Read);
+  ASSERT_TRUE(tie_limits.valid);
+  EXPECT_TRUE(tie_limits.payload_cap_is_limiting);
+  EXPECT_TRUE(tie_limits.dispatch_cap_is_limiting);
+  EXPECT_EQ(tie_limits.effective_maximum_passes, Constants::GPU_MAX_DISPATCHES_PER_MEASUREMENT);
 
   EXPECT_FALSE(gpu_duration_in_target_window(
       std::nextafter(Constants::GPU_CALIBRATION_MIN_SECONDS, 0.0)));
@@ -280,6 +293,8 @@ TEST(GpuWorkPlanTest, CalibrationHelpersScaleClampAndClassifyGuardrails) {
 
   EXPECT_EQ(classify_gpu_duration_quality(0.150, 10, small),
             "within-target-window");
+  EXPECT_EQ(classify_gpu_duration_quality(0.050, 10, small),
+            "below-target-window");
   EXPECT_EQ(classify_gpu_duration_quality(
                 0.050, small.effective_maximum_passes, small),
             "dispatch-cap-below-target");
@@ -291,9 +306,20 @@ TEST(GpuWorkPlanTest, CalibrationHelpersScaleClampAndClassifyGuardrails) {
             "single-pass-exceeds-window");
   EXPECT_EQ(classify_gpu_duration_quality(0.300, 2, small),
             "above-target-window");
+  EXPECT_EQ(classify_gpu_duration_quality(0.0, 1, small),
+            "invalid-duration");
   EXPECT_EQ(classify_gpu_duration_quality(
                 std::numeric_limits<double>::quiet_NaN(), 1, small),
             "invalid-duration");
+  EXPECT_STREQ(gpu_operation_to_string(GpuOperation::Read), "read");
+  EXPECT_STREQ(gpu_operation_to_string(GpuOperation::Write), "write");
+  EXPECT_STREQ(gpu_operation_to_string(GpuOperation::Copy), "copy");
+}
+
+TEST(GpuWorkPlanTest, CanonicalGpuSourceBytesMatchLockedRevisionHash) {
+  EXPECT_EQ(canonical_gpu_kernel_source_sha256(),
+            "21def2d75d3545dba31aa4897ea57ec2f"
+            "d0e4481cd86ce21725338ab0f322ac5");
 }
 
 TEST(GpuWorkPlanTest, FrozenPlanIdentityIsCanonicalAndSensitiveToWork) {
