@@ -57,7 +57,9 @@ TEST(AuditPrimitivesTest, HostEnvironmentSnapshotDefaultsAndAliasesMatch) {
   EXPECT_FALSE(defaults.low_power_mode_available);
   EXPECT_FALSE(defaults.low_power_mode_enabled);
   EXPECT_EQ(defaults.physical_memory_bytes, 0u);
+}
 
+TEST(AuditPrimitivesIntegrationTest, HostEnvironmentAndBinarySha256Integration) {
   const AuditHostEnvironmentSnapshot env = capture_host_environment();
   const LlmHostEnvironmentSnapshot llm_env = capture_llm_host_environment();
   const std::set<std::string> valid_thermal_tokens = {
@@ -90,6 +92,21 @@ TEST(AuditPrimitivesTest, BuildManifestResolvesProvenanceAndFallbacks) {
   EXPECT_EQ(unavailable["manifest_version"], 1);
   EXPECT_EQ(unavailable["status"], "unavailable");
   EXPECT_EQ(unavailable["reason_code"], "build-provenance-not-provided");
+
+  const std::string valid_provenance_json =
+      R"({"manifest_version":1,"status":"complete","reason_code":"complete","binary_sha256":null,"git_commit":"abc123","git_dirty":false,"compiler":"clang++","compile_flags":"-std=c++17","link_flags":"","target_arch":"arm64","sdk":"macosx","min_os":"26.0"})";
+  const nlohmann::ordered_json complete_manifest =
+      build_provenance_manifest_json(valid_provenance_json, fake_digest);
+  EXPECT_EQ(complete_manifest["manifest_version"], 1);
+  EXPECT_EQ(complete_manifest["status"], "complete");
+  EXPECT_EQ(complete_manifest["reason_code"], "complete");
+  EXPECT_EQ(complete_manifest["binary_sha256"], fake_digest);
+
+  const nlohmann::ordered_json partial_manifest =
+      build_provenance_manifest_json(valid_provenance_json, "");
+  EXPECT_EQ(partial_manifest["status"], "partial");
+  EXPECT_EQ(partial_manifest["reason_code"], "binary-hash-unavailable");
+  EXPECT_TRUE(partial_manifest["binary_sha256"].is_null());
 
   const nlohmann::ordered_json runtime_with_hash =
       build_runtime_provenance_manifest_json(fake_digest);

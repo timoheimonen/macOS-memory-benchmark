@@ -340,6 +340,43 @@ TEST(JsonOutputSessionTest, WriteFlushSerializationAndBuilderFailuresAreContaine
   }
 
   {
+    SCOPED_TRACE("null-stdout-buffer-unavailable");
+    std::ostringstream stderr_capture;
+    int result = EXIT_SUCCESS;
+    {
+      ScopedStreamBuffers capture(nullptr, stderr_capture.rdbuf());
+      JsonOutputSession session(make_json_output_target("-"));
+      EXPECT_NO_THROW(result = session.write_final({{"status", "complete"}}));
+    }
+    EXPECT_EQ(result, EXIT_FAILURE);
+    EXPECT_EQ(stderr_capture.str(),
+              Messages::error_prefix() +
+                  Messages::error_json_stdout_write_failed(Messages::json_stdout_reason_stream_unavailable()) + "\n");
+  }
+
+  {
+    SCOPED_TRACE("file-builder-unknown-exception");
+    TemporaryDirectory temporary("builder_unknown_exception");
+    const std::filesystem::path target_path = temporary.path() / "result.json";
+    std::ostringstream stdout_capture;
+    std::ostringstream stderr_capture;
+    int result = EXIT_SUCCESS;
+    {
+      ScopedStreamBuffers capture(stdout_capture.rdbuf(), stderr_capture.rdbuf());
+      JsonOutputSession session(make_json_output_target(target_path.string(), JsonFilePathPolicy::PreserveRaw));
+      EXPECT_NO_THROW(result = session.checkpoint(
+                          []() -> nlohmann::ordered_json { throw 42; }, false));
+    }
+    EXPECT_EQ(result, EXIT_FAILURE);
+    EXPECT_FALSE(std::filesystem::exists(target_path));
+    EXPECT_EQ(stderr_capture.str(),
+              Messages::error_prefix() +
+                  Messages::error_file_write_failed(
+                      target_path.string(), Messages::error_json_payload_construction_failed("")) +
+                  "\n");
+  }
+
+  {
     SCOPED_TRACE("file-builder-exception");
     TemporaryDirectory temporary("builder_exception");
     const std::filesystem::path target_path = temporary.path() / "result.json";
@@ -381,10 +418,15 @@ TEST(JsonOutputSessionTest, FileObservationsCountWriterEntryAfterBuilderAndOnlyS
   }), EXIT_SUCCESS);
   EXPECT_EQ(session.file_writer_attempts(), 1u);
   EXPECT_EQ(session.successful_file_writes(), 1u);
+  testing::internal::CaptureStdout();
+  EXPECT_EQ(session.write_final({{"final", true}}, true), EXIT_SUCCESS);
+  const std::string announced = testing::internal::GetCapturedStdout();
+  EXPECT_EQ(announced, Messages::msg_results_saved_to((temporary.path() / "result.json").string()) + "\n");
+  EXPECT_EQ(session.file_writer_attempts(), 2u);
+  EXPECT_EQ(session.successful_file_writes(), 2u);
   std::ifstream input(temporary.path() / "result.json");
   const auto document = nlohmann::ordered_json::parse(input);
-  EXPECT_EQ(document["prior_attempts"], 0);
-  EXPECT_EQ(document["prior_successes"], 0);
+  EXPECT_EQ(document["final"], true);
   JsonOutputSession failing(make_json_output_target(temporary.path().string()));
   EXPECT_EQ(failing.checkpoint([]() { return nlohmann::ordered_json::object(); }), EXIT_FAILURE);
   EXPECT_EQ(failing.file_writer_attempts(), 1u);

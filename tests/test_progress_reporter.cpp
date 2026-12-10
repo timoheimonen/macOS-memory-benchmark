@@ -341,14 +341,64 @@ TEST(ProgressReporterTest, WidthTruncationIsUtf8SafeAndClearErasesFullWidth) {
   reporter.indeterminate(ProgressPhase::Preparing, "x");
   const std::string second = output.str();
   EXPECT_EQ(count_utf8_codepoints(second.substr(1)), 30U);
+  const std::string second_body = second.substr(1);
+  const size_t trimmed_end = second_body.find_last_not_of(' ');
+  ASSERT_NE(trimmed_end, std::string::npos);
+  const size_t visible_second_width = count_utf8_codepoints(second_body.substr(0, trimmed_end + 1));
+  EXPECT_LT(visible_second_width, 30U);
 
   output.str("");
   reporter.clear();
   reporter.clear();
   const std::string cleared = output.str();
-  EXPECT_FALSE(cleared.empty());
-  EXPECT_EQ(cleared.front(), '\r');
-  EXPECT_EQ(cleared.back(), '\r');
+  EXPECT_EQ(cleared, "\r" + std::string(visible_second_width, ' ') + "\r");
+}
+
+TEST(ProgressReporterTest, HandlesDurationClampsTinyWidthUtf8EmptyDetailAndStreamErrors) {
+  {
+    SCOPED_TRACE("duration-clamps-and-empty-detail");
+    std::ostringstream output;
+    double now = -5.0;
+    ProgressReporter reporter(output, true, [&]() { return now; }, 80, 0.0);
+    reporter.indeterminate(ProgressPhase::Preparing, "");
+    now = 400000.0;
+    reporter.indeterminate(ProgressPhase::Preparing, "");
+    reporter.phase_step(ProgressPhase::Calibrating, 1, 2, "");
+    reporter.start_determinate(2, false, ProgressPhase::Measuring);
+    reporter.update(1, 2, "");
+    const std::string text = output.str();
+    EXPECT_NE(text.find("00:00"), std::string::npos);
+    EXPECT_NE(text.find("99:59:59"), std::string::npos);
+  }
+
+  {
+    SCOPED_TRACE("tiny-width-and-multibyte-utf8-truncation");
+    std::ostringstream output;
+    double now = 0.0;
+    ProgressReporter tiny(output, true, [&]() { return now; }, 3, 0.0);
+    tiny.indeterminate(ProgressPhase::Preparing, "abcdef");
+    EXPECT_LE(count_utf8_codepoints(output.str().substr(1)), 3U);
+
+    output.str("");
+    ProgressReporter narrow(output, true, [&]() { return now; }, 22, 0.0);
+    narrow.indeterminate(ProgressPhase::Preparing, "ääääääääääääääääääää");
+    const std::string line = output.str().substr(1);
+    EXPECT_LE(count_utf8_codepoints(line), 22U);
+    EXPECT_NE(line.find("..."), std::string::npos);
+  }
+
+  {
+    SCOPED_TRACE("throwing-stream-contained");
+    struct ThrowingBuf : std::streambuf {
+      int_type overflow(int_type) override { throw std::runtime_error("broken stderr"); }
+    } bad_buf;
+    std::ostream bad_out(&bad_buf);
+    bad_out.exceptions(std::ios::badbit | std::ios::failbit);
+    double now = 0.0;
+    ProgressReporter reporter(bad_out, true, [&]() { return now; }, 80, 0.0);
+    EXPECT_NO_THROW(reporter.indeterminate(ProgressPhase::Preparing, "work"));
+    EXPECT_NO_THROW(reporter.clear());
+  }
 }
 
 TEST(ProgressReporterTest, CoreToCoreRunnerProgressHookContract) {
