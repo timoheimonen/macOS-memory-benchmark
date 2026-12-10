@@ -135,4 +135,80 @@ TEST(CpuLatencyChainTest, PointerToNodeIndexHandlesBoundsAndMisalignment) {
                    .has_value());
 }
 
+TEST(CpuLatencyChainTest, AutoResolutionNegativePathsAndBoxOrderInvariants) {
+  // Auto resolution: locality > 0 -> RandomInBoxRandomBox; locality == 0 -> GlobalRandom.
+  const auto auto_boxed = generate_cpu_latency_chain_permutation(
+      424242ULL, kCpuLatencyDomainCustom, 65536ULL, 256ULL, LatencyChainMode::Auto, 16ULL);
+  const auto explicit_boxed = generate_cpu_latency_chain_permutation(
+      424242ULL, kCpuLatencyDomainCustom, 65536ULL, 256ULL, LatencyChainMode::RandomInBoxRandomBox, 16ULL);
+  ASSERT_TRUE(auto_boxed.valid);
+  ASSERT_TRUE(explicit_boxed.valid);
+  EXPECT_EQ(auto_boxed.permutation_sha256, explicit_boxed.permutation_sha256);
+
+  const auto auto_global = generate_cpu_latency_chain_permutation(
+      424242ULL, kCpuLatencyDomainCustom, 65536ULL, 256ULL, LatencyChainMode::Auto, 0ULL);
+  const auto explicit_global = generate_cpu_latency_chain_permutation(
+      424242ULL, kCpuLatencyDomainCustom, 65536ULL, 256ULL, LatencyChainMode::GlobalRandom, 0ULL);
+  ASSERT_TRUE(auto_global.valid);
+  ASSERT_TRUE(explicit_global.valid);
+  EXPECT_EQ(auto_global.permutation_sha256, explicit_global.permutation_sha256);
+
+  // Negative paths: invalid stride, bytes < 2*stride, locality == 0 for boxed mode, buffer size mismatch.
+  EXPECT_FALSE(generate_cpu_latency_chain_permutation(1ULL, 1ULL, 4096ULL, 4ULL, LatencyChainMode::GlobalRandom, 0ULL).valid);
+  EXPECT_FALSE(generate_cpu_latency_chain_permutation(1ULL, 1ULL, 256ULL, 256ULL, LatencyChainMode::GlobalRandom, 0ULL).valid);
+  EXPECT_FALSE(generate_cpu_latency_chain_permutation(1ULL, 1ULL, 65536ULL, 256ULL, LatencyChainMode::RandomInBoxRandomBox, 0ULL).valid);
+  std::vector<uint8_t> too_small(128, 0);
+  std::string err_reason;
+  EXPECT_FALSE(populate_cpu_latency_chain_buffer(too_small.data(), too_small.size(), auto_boxed, err_reason));
+  EXPECT_FALSE(err_reason.empty());
+
+  // Structural box-order invariants across all 3 boxed modes (4 boxes of 64 nodes each).
+  constexpr size_t kNodesPerBox = 64u;
+  constexpr size_t kBoxCount = 4u;
+  for (LatencyChainMode mode : {LatencyChainMode::RandomInBoxRandomBox,
+                                LatencyChainMode::SameRandomInBoxIncreasingBox,
+                                LatencyChainMode::DiffRandomInBoxIncreasingBox}) {
+    SCOPED_TRACE(static_cast<int>(mode));
+    const auto perm = generate_cpu_latency_chain_permutation(
+        7777ULL, kCpuLatencyDomainCustom, 65536ULL, 256ULL, mode, 16ULL);
+    ASSERT_TRUE(perm.valid);
+    ASSERT_EQ(perm.indices.size(), kNodesPerBox * kBoxCount);
+    // Chain is rotated so indices[0] == 0, which may fall mid-box. Find a box boundary on the ring
+    // and verify every contiguous block of kNodesPerBox visits stays inside one box.
+    const size_t n = perm.indices.size();
+    size_t start = n;
+    for (size_t i = 0; i < n; ++i) {
+      const size_t prev_box = static_cast<size_t>(perm.indices[(i + n - 1) % n] / kNodesPerBox);
+      const size_t cur_box = static_cast<size_t>(perm.indices[i] / kNodesPerBox);
+      if (prev_box != cur_box) {
+        start = i;
+        break;
+      }
+    }
+    ASSERT_LT(start, n);
+    std::vector<size_t> visited_boxes;
+    for (size_t b = 0; b < kBoxCount; ++b) {
+      const size_t box_id = static_cast<size_t>(perm.indices[(start + b * kNodesPerBox) % n] / kNodesPerBox);
+      visited_boxes.push_back(box_id);
+      for (size_t k = 0; k < kNodesPerBox; ++k) {
+        EXPECT_EQ(perm.indices[(start + b * kNodesPerBox + k) % n] / kNodesPerBox, box_id);
+      }
+    }
+    if (mode == LatencyChainMode::SameRandomInBoxIncreasingBox ||
+        mode == LatencyChainMode::DiffRandomInBoxIncreasingBox) {
+      for (size_t b = 1; b < kBoxCount; ++b) {
+        EXPECT_EQ(visited_boxes[b], (visited_boxes[b - 1] + 1u) % kBoxCount);
+      }
+    }
+    if (mode == LatencyChainMode::SameRandomInBoxIncreasingBox) {
+      for (size_t b = 1; b < kBoxCount; ++b) {
+        for (size_t k = 0; k < kNodesPerBox; ++k) {
+          EXPECT_EQ(perm.indices[(start + b * kNodesPerBox + k) % n] % kNodesPerBox,
+                    perm.indices[(start + k) % n] % kNodesPerBox);
+        }
+      }
+    }
+  }
+}
+
 }  // namespace

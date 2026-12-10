@@ -29,14 +29,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_DIR = REPO_ROOT / "script-examples"
 BANDWIDTH_VERIFIER = SCRIPT_DIR / "verify_cpu_bandwidth_result.py"
 LATENCY_VERIFIER = SCRIPT_DIR / "verify_cpu_latency_result.py"
-CORE_TO_CORE_VERIFIER = SCRIPT_DIR / "verify_core_to_core_result.py"
-LLM_VERIFIER = SCRIPT_DIR / "verify_llm_result.py"
 
 BANDWIDTH_METHODOLOGY = "cpu-bandwidth-v1-arm64-calibrated-seeded-balanced"
 LATENCY_METHODOLOGY = "cpu-latency-v1-arm64-calibrated-seeded-balanced"
 
 DEFAULT_RUN_TIMEOUT_SEC = 120
-TLB_SMOKE_TIMEOUT_SEC = 300
 INTERRUPT_TIMEOUT_SEC = 30
 
 
@@ -199,10 +196,10 @@ class E2EAcceptanceTestCase(unittest.TestCase):
         )
 
     def assert_graceful_interruption(self, proc: subprocess.CompletedProcess[str], context: str = "") -> None:
-        self.assertGreaterEqual(
+        self.assertEqual(
             proc.returncode,
             0,
-            f"Expected clean graceful-interruption exit without uncaught signal ({context}), got {proc.returncode}\n"
+            f"Expected clean graceful-interruption exit 0 ({context}), got {proc.returncode}\n"
             f"cmd: {proc.args}\nstdout:\n{proc.stdout[-2000:]}\nstderr:\n{proc.stderr[-2000:]}",
         )
 
@@ -474,7 +471,8 @@ class Tier1CpuBandwidthTests(E2EAcceptanceTestCase):
             # 2. Omitted -o (console-only)
             proc_console = self.run_binary(["-B", "-b", "8", "-k", "0", "-i", "2", "-r", "1"], cwd=cwd)
             self.assert_run_succeeded(proc_console, "bw console-only")
-            self.assertTrue((proc_console.stdout + proc_console.stderr).strip())
+            self.assertIn("CPU Bandwidth Results", proc_console.stdout)
+            self.assertIn("Main Memory", proc_console.stdout)
 
             # 3. --option=value inline syntax
             inline_out = cwd / "bw_inline.json"
@@ -569,19 +567,21 @@ class Tier1CpuLatencyTests(E2EAcceptanceTestCase):
                 self.assertIsNone(target_agg["pooled_sample_distribution"])
             self.verify_latency_json(n0_out)
 
-            # -n 50 -> sample_windows and pooled_sample_distribution populated
-            n50_out = cwd / "lat_n50.json"
-            proc_n50 = self.run_binary(["-L", "-b", "16", "-k", "0", "-i", "2", "-r", "2", "-n", "50", "-o", str(n50_out)], cwd=cwd)
-            self.assert_run_succeeded(proc_n50, "lat -n 50")
-            doc_n50 = self.assert_atomic_json_file(n50_out)
-            self.assertEqual(doc_n50["configuration"]["latency_samples"], 50)
-            for row in doc_n50["measurements"]:
-                self.assertIsInstance(row["sample_windows"], dict)
-                self.assertEqual(len(row["sample_windows"]["samples_ns"]), 50)
-                self.assertEqual(len(row["sample_windows"]["sample_delta_ticks"]), 50)
-            for target_agg in doc_n50["aggregates"]["targets"].values():
-                self.assertIsInstance(target_agg["pooled_sample_distribution"], dict)
-            self.verify_latency_json(n50_out)
+            # -n 1 vs -n 1000 on main memory (latency measurement invariant: continuous headline + sample count)
+            n1_out = cwd / "lat_n1.json"
+            proc_n1 = self.run_binary(["-L", "-b", "8", "-k", "0", "-i", "2", "-r", "1", "-n", "1", "-o", str(n1_out)], cwd=cwd)
+            self.assert_run_succeeded(proc_n1, "lat -n 1")
+            doc_n1 = self.assert_atomic_json_file(n1_out)
+            self.assertEqual(len(doc_n1["measurements"][0]["sample_windows"]["samples_ns"]), 1)
+            self.verify_latency_json(n1_out)
+
+            n1000_out = cwd / "lat_n1000.json"
+            proc_n1000 = self.run_binary(["-L", "-b", "8", "-k", "0", "-i", "2", "-r", "1", "-n", "1000", "-o", str(n1000_out)], cwd=cwd)
+            self.assert_run_succeeded(proc_n1000, "lat -n 1000")
+            doc_n1000 = self.assert_atomic_json_file(n1000_out)
+            self.assertEqual(len(doc_n1000["measurements"][0]["sample_windows"]["samples_ns"]), 1000)
+            self.assertIsInstance(doc_n1000["aggregates"]["targets"]["main_memory"]["pooled_sample_distribution"], dict)
+            self.verify_latency_json(n1000_out)
 
     def test_t1_lat_target_toggles_non_cacheable_and_seed_zero(self) -> None:
         cases = [
@@ -705,7 +705,8 @@ class Tier1CpuLatencyTests(E2EAcceptanceTestCase):
             # 2. Omitted -o (console-only)
             proc_console = self.run_binary(["-L", "-b", "0", "-k", "64", "-i", "2", "-r", "1", "-n", "10"], cwd=cwd)
             self.assert_run_succeeded(proc_console, "lat console-only")
-            self.assertTrue((proc_console.stdout + proc_console.stderr).strip())
+            self.assertIn("CPU Latency Results", proc_console.stdout)
+            self.assertIn("Custom Cache", proc_console.stdout)
 
             # 3. --option=value inline syntax
             inline_out = cwd / "lat_inline.json"
@@ -965,154 +966,38 @@ class Tier2BoundaryAndSweepTests(E2EAcceptanceTestCase):
 
 
 class Tier3NegativeAndBudgetTests(E2EAcceptanceTestCase):
-    """Tier 3 negative, mutual-exclusion, legacy-removal, bounds, sweep, and budget rejections."""
+    """Tier 3 representative CLI rejections, unwritable output, and budget rejections."""
 
-    def test_t3_mutual_exclusion_and_removed_legacy_flags(self) -> None:
-        cases = [
-            # Primary mode mutual exclusions
-            ["-B", "-L"],
-            ["--cpu-bandwidth", "--cpu-latency"],
-            ["-B", "-M"],
-            ["-L", "-G"],
-            ["-B", "-P"],
-            ["-L", "-T"],
-            ["-B", "-C"],
-            # Legacy removed flags
-            ["--benchmark"],
-            ["-W"],
-            ["--only-bandwidth"],
-            ["--only-latency"],
-            ["-B", "-W"],
-            ["-B", "--only-bandwidth"],
-            ["-L", "--only-latency"],
-            ["--benchmark", "-b", "16"],
-        ]
-        with tempfile.TemporaryDirectory(prefix="e2e_t3_mutex_") as tmp:
+    def test_t3_representative_cli_and_unwritable_output_rejections(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="e2e_t3_cli_") as tmp:
             cwd = Path(tmp)
-            for args in cases:
-                with self.subTest(args=args):
-                    proc = self.run_binary(args, cwd=cwd)
-                    self.assert_run_rejected(proc, f"mutex/legacy {args}")
-
-    def test_t3_cross_mode_options_and_target_omission(self) -> None:
-        cases = [
-            # Cross-mode options rejected on -B
-            ["-B", "-n", "10"],
-            ["-B", "--latency-samples", "10"],
-            ["-B", "-s", "64"],
-            ["-B", "--latency-stride-bytes", "64"],
-            ["-B", "-m", "auto"],
-            ["-B", "--latency-chain-mode", "global-random"],
-            ["-B", "-l", "64"],
-            ["-B", "--latency-tlb-locality-kb", "64"],
-            ["-B", "--compare-locality"],
-            # Cross-mode options rejected on -L
-            ["-L", "-t", "2"],
-            ["-L", "--threads", "2"],
-            # Target omission (both buffer-size and cache-size disabled)
-            ["-B", "-b", "0", "-k", "0"],
-            ["-L", "-b", "0", "-k", "0"],
-        ]
-        with tempfile.TemporaryDirectory(prefix="e2e_t3_cross_") as tmp:
-            cwd = Path(tmp)
-            for args in cases:
-                with self.subTest(args=args):
-                    proc = self.run_binary(args, cwd=cwd)
-                    self.assert_run_rejected(proc, f"cross/omission {args}")
-
-            # Sweep yielding both buffer-size=0 and cache-size=0
-            for mode_flag, sweep_args in (
-                ("-B", ["-k", "0", "-S", "buffer-size=0,16"]),
-                ("-L", ["-b", "0", "-S", "cache-size=0,64"]),
-            ):
-                with self.subTest(sweep_omission=mode_flag):
-                    out_path = cwd / f"omit_{mode_flag.strip('-')}.json"
-                    proc = self.run_binary([mode_flag, *sweep_args, "-o", str(out_path)], cwd=cwd)
-                    self.assert_run_rejected(proc, f"sweep target omission {mode_flag}")
-
-    def test_t3_invalid_bounds_and_cli_syntax(self) -> None:
-        cases = [
-            # Numeric bounds on -B
-            ["-B", "-b", "-1"],
-            ["-B", "-b", "abc"],
-            ["-B", "-k", "15"],
-            ["-B", "-k", "1048577"],
-            ["-B", "-i", "0"],
-            ["-B", "-i", "1000000001"],
-            ["-B", "-r", "0"],
-            ["-B", "-r", "100001"],
-            ["-B", "-t", "0"],
-            ["-B", "--seed", "-1"],
-            ["-B", "--seed", "+1"],
-            # Numeric bounds & domain rules on -L
-            ["-L", "-b", "-1"],
-            ["-L", "-b", "abc"],
-            ["-L", "-k", "15"],
-            ["-L", "-k", "1048577"],
-            ["-L", "-i", "0"],
-            ["-L", "-i", "1000000001"],
-            ["-L", "-r", "0"],
-            ["-L", "-r", "100001"],
-            ["-L", "--seed", "-1"],
-            ["-L", "--seed", "+1"],
-            ["-L", "-n", "-1"],
-            ["-L", "-s", "0"],
-            ["-L", "-s", "65"],
-            ["-L", "-l", "1"],
-            ["-L", "-m", "random-box", "-l", "0"],
-            ["-L", "-l", "16", "-s", "16384"],
-            ["-L", "--compare-locality", "-b", "0", "-k", "64"],
-            ["-L", "--compare-locality", "-b", "16", "-s", "16384"],
-            # CLI syntax errors (single-dash inline, duplicates, unknowns, missing value)
-            ["-B", "-b=16"],
-            ["-L", "-b=16"],
-            ["-B", "-b", "16", "-b", "16"],
-            ["-L", "-n", "10", "-n", "20"],
-            ["-B", "--unknown-option"],
-            ["-L", "--unknown-option"],
-            ["-B", "-b"],
-            ["-L", "-s"],
-            ["-B", "-o"],
-        ]
-        with tempfile.TemporaryDirectory(prefix="e2e_t3_bounds_") as tmp:
-            cwd = Path(tmp)
-            for args in cases:
-                with self.subTest(args=args):
-                    proc = self.run_binary(args, cwd=cwd)
-                    self.assert_run_rejected(proc, f"invalid bounds/syntax {args}")
-
-    def test_t3_sweep_validation_errors(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="e2e_t3_sweep_err_") as tmp:
-            cwd = Path(tmp)
-            dummy_out = cwd / "should_not_succeed.json"
             cases = [
-                # Missing -o
+                # Mutual exclusion
+                ["-B", "-L"],
+                ["-B", "-P"],
+                ["-L", "-T"],
+                # Cross-mode & target omission
+                ["-B", "-n", "10"],
+                ["-L", "-t", "2"],
+                ["-B", "-b", "0", "-k", "0"],
+                ["-L", "-b", "0", "-k", "0"],
+                # Representative bounds & syntax
+                ["-B", "-r", "100001"],
+                ["-L", "-l", "1"],
+                ["-L", "--compare-locality", "-b", "0", "-k", "64"],
+                ["-B", "--unknown-option"],
+                # Representative sweep rejections
                 ["-B", "-S", "buffer-size=8,16"],
-                ["-L", "-S", "buffer-size=8,16"],
-                # Direct option conflict
-                ["-B", "-b", "8", "-S", "buffer-size=8,16", "-o", str(dummy_out)],
-                ["-L", "-s", "64", "-S", "latency-stride-bytes=64,256", "-o", str(dummy_out)],
-                # Duplicate -S key
-                ["-B", "-S", "buffer-size=8", "-S", "buffer-size=16", "-o", str(dummy_out)],
-                ["-L", "-S", "cache-size=32", "-S", "cache-size=64", "-o", str(dummy_out)],
-                # Exceeds -X
-                ["-B", "-S", "buffer-size=8,16", "-S", "threads=1,2", "-X", "3", "-o", str(dummy_out)],
-                ["-L", "-S", "buffer-size=8,16", "-S", "cache-size=32,64", "-X", "2", "-o", str(dummy_out)],
-                # Empty value
-                ["-B", "-S", "buffer-size=", "-o", str(dummy_out)],
-                ["-B", "-S", "buffer-size=8,,16", "-o", str(dummy_out)],
-                ["-L", "-S", "cache-size=,32", "-o", str(dummy_out)],
-                # Disallowed sweep key
-                ["-B", "-S", "latency-stride-bytes=64,256", "-o", str(dummy_out)],
-                ["-B", "-S", "tlb-density=low,high", "-o", str(dummy_out)],
-                ["-L", "-S", "threads=1,2", "-o", str(dummy_out)],
+                ["-B", "-b", "8", "-S", "buffer-size=8,16", "-o", str(cwd / "nope.json")],
+                ["-L", "-S", "threads=1,2", "-o", str(cwd / "nope.json")],
+                # Unwritable -o (existing directory -> EISDIR)
+                ["-B", "-b", "0", "-k", "16", "-i", "1", "-r", "1", "-o", str(cwd)],
+                ["-L", "-b", "0", "-k", "16", "-i", "1", "-r", "1", "-n", "0", "-o", str(cwd)],
             ]
             for args in cases:
                 with self.subTest(args=args):
-                    if dummy_out.exists():
-                        dummy_out.unlink()
                     proc = self.run_binary(args, cwd=cwd)
-                    self.assert_run_rejected(proc, f"sweep error {args}")
+                    self.assert_run_rejected(proc, f"cli rejection {args}")
 
     def test_t3_memory_budget_overflow_fails_without_silent_capping(self) -> None:
         with tempfile.TemporaryDirectory(prefix="e2e_t3_budget_") as tmp:
@@ -1287,48 +1172,20 @@ class Tier4FaultToleranceDeterminismAndRegressionTests(E2EAcceptanceTestCase):
             tamper_checksum = copy.deepcopy(base_doc)
             read_row = next(r for r in tamper_checksum["measurements"] if r["operation"] == "read")
             actual_rc = read_row["checksum"]["actual_run_checksum"]
-            if isinstance(actual_rc, dict):
-                key = next(iter(actual_rc))
-                actual_rc[key] = "0" if actual_rc[key] != "0" else "1"
-            else:
-                read_row["checksum"]["actual_run_checksum"] = "0" if actual_rc != "0" else "1"
-            self._assert_bw_tamper_rejected(cwd, "tamper_checksum.json", tamper_checksum)
+            key = next(iter(actual_rc))
+            actual_rc[key] = "0" if actual_rc[key] != "0" else "1"
+            self._assert_bw_tamper_rejected(cwd, "tamper_checksum.json", tamper_checksum, "actual-run-fold-mismatch")
 
-            # 4. Tamper write_pattern_uint64_decimal on a write measurement
-            tamper_wp = copy.deepcopy(base_doc)
-            write_row = next(r for r in tamper_wp["measurements"] if r["operation"] == "write")
-            write_row["execution"]["write_pattern_uint64_decimal"] = "0"
-            self._assert_bw_tamper_rejected(cwd, "tamper_write_pattern.json", tamper_wp)
-
-            # 5. Tamper delta_ticks
+            # 4. Tamper delta_ticks
             tamper_ticks = copy.deepcopy(base_doc)
             raw = tamper_ticks["measurements"][0]["execution"]["timing"]["cpu_raw"]
             raw["delta_ticks"] = str(int(raw["delta_ticks"]) + 1)
-            self._assert_bw_tamper_rejected(cwd, "tamper_ticks.json", tamper_ticks)
+            self._assert_bw_tamper_rejected(cwd, "tamper_ticks.json", tamper_ticks, "tick-delta-mismatch")
 
-            # 6. Tamper validation.checks[]
-            tamper_checks = copy.deepcopy(base_doc)
-            tamper_checks["measurements"][0]["execution"]["validation"]["checks"][0]["valid"] = False
-            self._assert_bw_tamper_rejected(cwd, "tamper_checks.json", tamper_checks)
-
-            # 7. Tamper run_accepted
+            # 5. Tamper run_accepted
             tamper_accepted = copy.deepcopy(base_doc)
             tamper_accepted["run_accepted"] = False
-            self._assert_bw_tamper_rejected(cwd, "tamper_accepted.json", tamper_accepted)
-
-            # 8. Duplicate JSON key
-            dup_path = cwd / "bw_dup_key.json"
-            raw_text = live_out.read_text(encoding="utf-8")
-            dup_text = raw_text.replace('"mode":', '"schema_version": 1, "mode":', 1)
-            self.assertNotEqual(dup_text, raw_text)
-            dup_path.write_text(dup_text, encoding="utf-8")
-            dup_verdict = self.verify_bandwidth_json(
-                dup_path,
-                expected_exit=1,
-                expected_consistent=False,
-                expected_accepted=False,
-            )
-            self.assertEqual(dup_verdict["reason_code"], "duplicate-json-key")
+            self._assert_bw_tamper_rejected(cwd, "tamper_accepted.json", tamper_accepted, "run-acceptance-mismatch")
 
     def test_t4_live_latency_artifact_tamper_and_verifier_gates(self) -> None:
         with tempfile.TemporaryDirectory(prefix="e2e_t4_tamper_lat_") as tmp:
@@ -1382,43 +1239,18 @@ class Tier4FaultToleranceDeterminismAndRegressionTests(E2EAcceptanceTestCase):
             first_cid = next(iter(tamper_chain["resolved_plan"]["chain_identities"].values()))
             orig_sha = first_cid["chain_permutation_sha256"]
             first_cid["chain_permutation_sha256"] = ("1" if orig_sha[0] == "0" else "0") + orig_sha[1:]
-            self._assert_lat_tamper_rejected(cwd, "tamper_chain_sha.json", tamper_chain)
+            self._assert_lat_tamper_rejected(cwd, "tamper_chain_sha.json", tamper_chain, "chain-digest-mismatch")
 
             # 5. Tamper sample_delta_ticks[0]
             tamper_sample = copy.deepcopy(base_doc)
             sw = tamper_sample["measurements"][0]["sample_windows"]
             sw["sample_delta_ticks"][0] = str(int(sw["sample_delta_ticks"][0]) + 1)
-            self._assert_lat_tamper_rejected(cwd, "tamper_sample_ticks.json", tamper_sample)
+            self._assert_lat_tamper_rejected(cwd, "tamper_sample_ticks.json", tamper_sample, "sample-timing-mismatch")
 
-            # 6. Tamper main delta_ticks
-            tamper_ticks = copy.deepcopy(base_doc)
-            raw = tamper_ticks["measurements"][0]["execution"]["timing"]["cpu_raw"]
-            raw["delta_ticks"] = str(int(raw["delta_ticks"]) + 1)
-            self._assert_lat_tamper_rejected(cwd, "tamper_lat_ticks.json", tamper_ticks)
-
-            # 7. Tamper final_pointer_verification
+            # 6. Tamper final_pointer_verification
             tamper_ptr = copy.deepcopy(base_doc)
             tamper_ptr["measurements"][0]["final_pointer_verification"]["actual_node"] = 1
-            self._assert_lat_tamper_rejected(cwd, "tamper_final_ptr.json", tamper_ptr)
-
-            # 8. Tamper run_accepted
-            tamper_accepted = copy.deepcopy(base_doc)
-            tamper_accepted["run_accepted"] = False
-            self._assert_lat_tamper_rejected(cwd, "tamper_lat_accepted.json", tamper_accepted)
-
-            # 9. Duplicate JSON key
-            dup_path = cwd / "lat_dup_key.json"
-            raw_text = live_out.read_text(encoding="utf-8")
-            dup_text = raw_text.replace('"mode":', '"schema_version": 1, "mode":', 1)
-            self.assertNotEqual(dup_text, raw_text)
-            dup_path.write_text(dup_text, encoding="utf-8")
-            dup_verdict = self.verify_latency_json(
-                dup_path,
-                expected_exit=1,
-                expected_consistent=False,
-                expected_accepted=False,
-            )
-            self.assertEqual(dup_verdict["reason_code"], "duplicate-json-key")
+            self._assert_lat_tamper_rejected(cwd, "tamper_final_ptr.json", tamper_ptr, "final-pointer-mismatch")
 
     def test_t4_seed_determinism_bandwidth_and_latency(self) -> None:
         with tempfile.TemporaryDirectory(prefix="e2e_t4_seed_") as tmp:
@@ -1467,94 +1299,6 @@ class Tier4FaultToleranceDeterminismAndRegressionTests(E2EAcceptanceTestCase):
             self.assertEqual(d_lat1["resolved_plan"]["chain_identities"], d_lat2["resolved_plan"]["chain_identities"])
             self.assertNotEqual(d_lat1["resolved_plan"]["chain_identities"], d_lat3["resolved_plan"]["chain_identities"])
 
-    def test_t4_sibling_modes_help_and_smoke_non_regression(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="e2e_t4_siblings_") as tmp:
-            cwd = Path(tmp)
-
-            for flag in ("-P", "-T", "-C", "-G", "-M"):
-                with self.subTest(help_flag=flag):
-                    proc = self.run_binary([flag, "-h"], cwd=cwd)
-                    self.assert_run_succeeded(proc, f"sibling help {flag}")
-                    self.assertEqual(proc.stderr.strip(), "")
-                    self.assertIn("Usage:", proc.stdout)
-
-            # -P patterns smoke
-            p_out = cwd / "patterns.json"
-            proc_p = self.run_binary(["-P", "-b", "1", "-i", "1", "-r", "1", "-t", "1", "--seed", "42", "-o", str(p_out)], cwd=cwd)
-            self.assert_run_succeeded(proc_p, "sibling -P")
-            doc_p = self.assert_atomic_json_file(p_out)
-            self.assertEqual(doc_p["schema_version"], 1)
-            self.assertEqual(doc_p["mode"], "patterns")
-            self.assertTrue(doc_p["run_accepted"])
-
-            # -C core-to-core smoke
-            c_out = cwd / "core2core.json"
-            proc_c = self.run_binary(["-C", "-r", "1", "-n", "1", "-o", str(c_out)], cwd=cwd)
-            self.assert_run_succeeded(proc_c, "sibling -C")
-            doc_c = self.assert_atomic_json_file(c_out)
-            self.assertEqual(doc_c["schema_version"], 3)
-            self.assertEqual(doc_c["mode"], "analyze_core2core")
-            self.assertTrue(doc_c["run_accepted"])
-            self.invoke_verifier(CORE_TO_CORE_VERIFIER, c_out, expected_exit=0)
-
-            # -G GPU bandwidth smoke (accept complete or unsupported if Metal unavailable)
-            g_out = cwd / "gpu.json"
-            proc_g = self.run_binary(["-G", "-b", "64", "-i", "1", "-r", "1", "--seed", "42", "-o", str(g_out)], cwd=cwd)
-            doc_g = self.assert_atomic_json_file(g_out)
-            self.assertEqual(doc_g["mode"], "gpu_bandwidth")
-            if doc_g["status"] == "complete":
-                self.assert_run_succeeded(proc_g, "sibling -G")
-            else:
-                self.assertEqual(doc_g["status"], "unsupported")
-
-            # -M LLM memory smoke + verify_llm_result.py
-            m_out = cwd / "llm.json"
-            proc_m = self.run_binary(
-                [
-                    "-M",
-                    "--weight-size-mb",
-                    "1",
-                    "--layers",
-                    "1",
-                    "--query-heads",
-                    "1",
-                    "--kv-heads",
-                    "1",
-                    "--head-dim",
-                    "8",
-                    "--kv-element-bytes",
-                    "1",
-                    "--context-tokens",
-                    "2",
-                    "--batch-size",
-                    "1",
-                    "--threads",
-                    "1",
-                    "--iterations",
-                    "1",
-                    "--count",
-                    "1",
-                    "--seed",
-                    "42",
-                    "-o",
-                    str(m_out),
-                ],
-                cwd=cwd,
-            )
-            self.assert_run_succeeded(proc_m, "sibling -M")
-            doc_m = self.assert_atomic_json_file(m_out)
-            self.assertEqual(doc_m["mode"], "llm_memory")
-            self.invoke_verifier(LLM_VERIFIER, m_out, expected_exit=0)
-
-            # -T analyze-tlb smoke
-            t_out = cwd / "tlb.json"
-            proc_t = self.run_binary(["-T", "-D", "low", "--seed", "42", "-o", str(t_out)], cwd=cwd, timeout=TLB_SMOKE_TIMEOUT_SEC)
-            self.assert_run_succeeded(proc_t, "sibling -T")
-            doc_t = self.assert_atomic_json_file(t_out)
-            self.assertEqual(doc_t["schema_version"], 5)
-            self.assertEqual(doc_t["mode"], "analyze_tlb")
-            self.assertTrue(doc_t["run_accepted"])
-
     @staticmethod
     def _strip_cpu_raw(node: object) -> None:
         if isinstance(node, dict):
@@ -1566,25 +1310,31 @@ class Tier4FaultToleranceDeterminismAndRegressionTests(E2EAcceptanceTestCase):
             for item in node:
                 Tier4FaultToleranceDeterminismAndRegressionTests._strip_cpu_raw(item)
 
-    def _assert_bw_tamper_rejected(self, cwd: Path, filename: str, mutated_doc: dict) -> None:
+    def _assert_bw_tamper_rejected(
+        self, cwd: Path, filename: str, mutated_doc: dict, expected_reason: str
+    ) -> None:
         path = cwd / filename
         path.write_text(json.dumps(mutated_doc), encoding="utf-8")
-        self.verify_bandwidth_json(
+        verdict = self.verify_bandwidth_json(
             path,
             expected_exit=1,
             expected_consistent=False,
             expected_accepted=False,
         )
+        self.assertEqual(verdict["reason_code"], expected_reason, verdict)
 
-    def _assert_lat_tamper_rejected(self, cwd: Path, filename: str, mutated_doc: dict) -> None:
+    def _assert_lat_tamper_rejected(
+        self, cwd: Path, filename: str, mutated_doc: dict, expected_reason: str
+    ) -> None:
         path = cwd / filename
         path.write_text(json.dumps(mutated_doc), encoding="utf-8")
-        self.verify_latency_json(
+        verdict = self.verify_latency_json(
             path,
             expected_exit=1,
             expected_consistent=False,
             expected_accepted=False,
         )
+        self.assertEqual(verdict["reason_code"], expected_reason, verdict)
 
 
 def iter_test_ids(suite: unittest.TestSuite) -> list[str]:

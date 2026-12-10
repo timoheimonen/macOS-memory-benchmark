@@ -813,7 +813,7 @@ class GpuBandwidthVerifierTests(unittest.TestCase):
         doc = load_fixture()
         self.assert_reason(doc, "unsupported-work-limit", unsupported=True, max_work=1)
 
-        with tempfile.TemporaryDirectory(prefix="gpu-bw-budget-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="gpu-bw-budget-", dir="/tmp") as tmpdir:
             p = Path(tmpdir) / "doc.json"
             p.write_text(json.dumps(doc), encoding="utf-8")
 
@@ -847,7 +847,7 @@ class GpuBandwidthVerifierTests(unittest.TestCase):
             self.assertEqual(json.loads(proc_sw.stdout)["reason_code"], "unsupported-sweep")
 
     def test_strict_json_and_binary_binding(self):
-        with tempfile.TemporaryDirectory(prefix="gpu-bw-strict-") as tmpdir:
+        with tempfile.TemporaryDirectory(prefix="gpu-bw-strict-", dir="/tmp") as tmpdir:
             d = Path(tmpdir)
             p = d / "in.json"
 
@@ -949,7 +949,7 @@ class GpuBandwidthVerifierTests(unittest.TestCase):
             ("run-acceptance-mismatch", lambda d: d.update(run_accepted=False), False),
             ("results-complete-mismatch", lambda d: d.update(results_complete=False), False),
             ("order-balance-mismatch", lambda d: d.update(operation_order_balance_complete=False), False),
-            ("quality-warnings-invalid", lambda d: d.update(quality_warnings=[]), False),
+            ("quality-warnings-invalid", lambda d: (d["environment"]["start"].update(thermal_state="serious"), d.update(quality_warnings=[])), False),
             ("quality-warnings-invalid", lambda d: d["quality_warnings"].append("fabricated-warning"), False),
             ("integer-encoding", lambda d: d["work_plans"][0].update(base_seed_uint64_decimal="01"), False),
         ]

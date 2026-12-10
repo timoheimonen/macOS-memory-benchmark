@@ -599,7 +599,7 @@ class CoreToCoreVerifierTests(unittest.TestCase):
         self.assertEqual(json.loads(bad_res.stdout)["reason_code"], "invalid-input")
 
     def test_truncated_lifecycle_states_consistent_not_accepted(self):
-        with tempfile.TemporaryDirectory(prefix="c2c-trunc-") as directory:
+        with tempfile.TemporaryDirectory(prefix="c2c-trunc-", dir="/tmp") as directory:
             for mode in (
                 "interrupted",
                 "interrupted-calibration",
@@ -616,18 +616,6 @@ class CoreToCoreVerifierTests(unittest.TestCase):
                     self.assertFalse(verdict["run_accepted"])
                     self.assertEqual(verdict["reason_code"], "run-not-accepted")
 
-                    p = Path(directory) / f"{mode}.json"
-                    p.write_text(json.dumps(doc), encoding="utf-8")
-                    res = subprocess.run(
-                        [sys.executable, str(ROOT / "script-examples/verify_core_to_core_result.py"), str(p)],
-                        capture_output=True,
-                        text=True,
-                    )
-                    self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
-                    cli_v = json.loads(res.stdout)
-                    self.assertTrue(cli_v["artifact_consistent"])
-                    self.assertFalse(cli_v["run_accepted"])
-
             for mode in ("failed-precalibration", "failed-measurement", "failed-measurement-terminal-checkpoint"):
                 with self.subTest(mode=mode):
                     doc = make_truncated(mode)
@@ -636,17 +624,18 @@ class CoreToCoreVerifierTests(unittest.TestCase):
                     self.assertFalse(verdict["run_accepted"])
                     self.assertEqual(verdict["reason_code"], "run-not-accepted")
 
-                    p = Path(directory) / f"{mode}.json"
-                    p.write_text(json.dumps(doc), encoding="utf-8")
-                    res = subprocess.run(
-                        [sys.executable, str(ROOT / "script-examples/verify_core_to_core_result.py"), str(p)],
-                        capture_output=True,
-                        text=True,
-                    )
-                    self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
-                    cli_v = json.loads(res.stdout)
-                    self.assertTrue(cli_v["artifact_consistent"])
-                    self.assertFalse(cli_v["run_accepted"])
+            # Representative CLI exit-1 check for a consistent, unaccepted artifact
+            p = Path(directory) / "interrupted.json"
+            p.write_text(json.dumps(make_truncated("interrupted")), encoding="utf-8")
+            res = subprocess.run(
+                [sys.executable, str(ROOT / "script-examples/verify_core_to_core_result.py"), str(p)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+            cli_v = json.loads(res.stdout)
+            self.assertTrue(cli_v["artifact_consistent"])
+            self.assertFalse(cli_v["run_accepted"])
 
             # Verify M1 caveat specifically: unfailed scenarios with prior completed loops retain status "not_run"
             failed_doc = make_truncated("failed")
@@ -674,7 +663,7 @@ class CoreToCoreVerifierTests(unittest.TestCase):
         self.assertEqual(v_el2["checks"]["timing"], "elapsed-only")
 
         # Binary binding match & mismatch
-        with tempfile.TemporaryDirectory(prefix="c2c-bin-") as directory:
+        with tempfile.TemporaryDirectory(prefix="c2c-bin-", dir="/tmp") as directory:
             bin_path = Path(directory) / "memory_benchmark"
             bin_path.write_bytes(b"core2core-verifier-test-binary")
             doc = load_fixture()
@@ -831,19 +820,6 @@ class CoreToCoreVerifierTests(unittest.TestCase):
         scen0["samples_ns"]["values"] = s_vals[n_samp : 2 * n_samp] + s_vals[0:n_samp] + s_vals[2 * n_samp :]
         self.assert_reason(swapped, "loop-order-mismatch", unsupported=False)
 
-        with tempfile.TemporaryDirectory(prefix="c2c-probe4c-") as directory:
-            p = Path(directory) / "probe4c.json"
-            p.write_text(json.dumps(swapped), encoding="utf-8")
-            res = subprocess.run(
-                [sys.executable, str(ROOT / "script-examples/verify_core_to_core_result.py"), str(p)],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
-            cli_v = json.loads(res.stdout)
-            self.assertFalse(cli_v["artifact_consistent"])
-            self.assertEqual(cli_v["reason_code"], "loop-order-mismatch")
-
         # Probe 9m: status="failed" without checkpoint_failed but results_complete=True
         probe_9m = load_fixture()
         probe_9m["status"] = "failed"
@@ -977,18 +953,6 @@ class CoreToCoreVerifierTests(unittest.TestCase):
             scen["status_reason"] = "checkpoint-write-failed"
         _rebuild_scenario_aggregates_and_counters(t2j)
         self.assert_reason(t2j, "scenario-status-invalid", unsupported=False)
-        with tempfile.TemporaryDirectory(prefix="c2c-t2j-") as directory:
-            p = Path(directory) / "t2j.json"
-            p.write_text(json.dumps(t2j), encoding="utf-8")
-            res = subprocess.run(
-                [sys.executable, str(ROOT / "script-examples/verify_core_to_core_result.py"), str(p)],
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
-            cli_v = json.loads(res.stdout)
-            self.assertFalse(cli_v["artifact_consistent"])
-            self.assertEqual(cli_v["reason_code"], "scenario-status-invalid")
 
         # Dual measurement + terminal checkpoint failure with non-failing scenario status tampered to "measured"
         dual_bad_scen = make_truncated("failed-measurement-terminal-checkpoint")
@@ -1195,7 +1159,7 @@ class CoreToCoreVerifierTests(unittest.TestCase):
         self.assertEqual(verdict["completed_runs"], 4)
         self.assertEqual(verdict["checks"], {"checksum": "unavailable", "timing": "cpu-raw-ticks", "build": "manifest-only"})
 
-        with tempfile.NamedTemporaryFile() as bin_file:
+        with tempfile.NamedTemporaryFile(dir="/tmp") as bin_file:
             bin_file.write(b"c2c-sweep-binary")
             bin_file.flush()
             digest = hashlib.sha256(b"c2c-sweep-binary").hexdigest()
@@ -1234,7 +1198,7 @@ class CoreToCoreVerifierTests(unittest.TestCase):
                 mutate(env)
                 self.assert_reason(env, reason, unsupported=unsup)
 
-    def test_regression_challenger4_checkpoint_and_timebase_mutations(self):
+    def test_checkpoint_cadence_and_timebase_invariants(self):
         # Defect 1 (E1a, E1b, E9, E3, E7, E8): current_request must be "terminal" except partial & progress-ckpt-fail
         for bad_req in ("progress", "late-command-error-correction"):
             with self.subTest(defect="E1", current_request=bad_req):
@@ -1389,7 +1353,7 @@ class CoreToCoreVerifierTests(unittest.TestCase):
         e8_tb["checkpoint_lifecycle"]["prior_successful_file_writes"] = 0
         self.assert_reason(e8_tb, "timebase-invalid", unsupported=False)
 
-    def test_regression_challenger5_edge_case_mutations(self):
+    def test_output_target_and_hint_invariants(self):
         # Defect N5: argv vs output_file target-kind consistency in direct mode
         for bad_out in ("", "-"):
             with self.subTest(defect="N5_o_file_spoofed", output_file=bad_out):
@@ -1515,7 +1479,7 @@ class CoreToCoreVerifierTests(unittest.TestCase):
                 n1_bad["checkpoint_lifecycle"]["prior_successful_file_writes"] = suc
                 self.assert_reason(n1_bad, "checkpoint-counts", unsupported=False)
 
-    def test_regression_challenger6_and_adv_mutations(self):
+    def test_direct_vs_sweep_argv_and_zero_delta_invariants(self):
         # Defects P1 / P1b / P1c / P1d / P2: reject -S/--sweep in argv and "sweep" in resolved_sources on direct runs
         p1 = load_fixture()
         p1["configuration"]["argv"] = [

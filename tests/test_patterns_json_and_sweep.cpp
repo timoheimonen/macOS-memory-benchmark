@@ -36,6 +36,7 @@
 #include "pattern_benchmark/patterns_runner.h"
 #include "pattern_benchmark/patterns_sweep_runner.h"
 #include "pattern_benchmark/patterns_work_plan.h"
+#include "test_temp_paths.h"
 
 namespace {
 
@@ -52,17 +53,8 @@ int run_python_verifier(const std::string& json_path,
   return WEXITSTATUS(raw);
 }
 
-struct TempDirGuard {
-  std::filesystem::path dir;
-  explicit TempDirGuard(const std::string& prefix) {
-    dir = std::filesystem::temp_directory_path() /
-          (prefix + "_" + std::to_string(::getpid()) + "_gtest");
-    std::filesystem::create_directories(dir);
-  }
-  ~TempDirGuard() {
-    std::error_code ec;
-    std::filesystem::remove_all(dir, ec);
-  }
+struct TimerResetGuard {
+  ~TimerResetGuard() { reset_timer_system_calls_for_testing(); }
 };
 
 struct ArgvBuilder {
@@ -121,62 +113,6 @@ constexpr std::array<const char*, 7> kCanonicalPatterns = {
     "strided_2mb",
     "random",
 };
-
-TEST(PatternsJsonAndSweepTest, ClassifyPatternsCompletionStates) {
-  nlohmann::ordered_json complete = {
-      {"schema_version", 1},
-      {"mode", "patterns"},
-      {"status", "complete"},
-      {"reason_code", "complete"},
-      {"results_complete", true},
-      {"run_accepted", true},
-      {"measurements", {{{"status", "measured"}}}},
-  };
-  const auto c_res =
-      classify_sweep_nested_completion(SweepNestedMode::Patterns, complete);
-  EXPECT_EQ(c_res.status, SweepAttemptStatus::Complete);
-
-  nlohmann::ordered_json interrupted = complete;
-  interrupted["status"] = "interrupted";
-  interrupted["reason_code"] = "interruption-requested";
-  interrupted["results_complete"] = false;
-  interrupted["run_accepted"] = false;
-  const auto i_res =
-      classify_sweep_nested_completion(SweepNestedMode::Patterns, interrupted);
-  EXPECT_EQ(i_res.status, SweepAttemptStatus::Interrupted);
-  EXPECT_EQ(i_res.reason, "interruption-requested");
-
-  nlohmann::ordered_json failed = complete;
-  failed["status"] = "failed";
-  failed["reason_code"] = "memory-budget-exceeded";
-  failed["results_complete"] = false;
-  failed["run_accepted"] = false;
-  const auto f_res =
-      classify_sweep_nested_completion(SweepNestedMode::Patterns, failed);
-  EXPECT_EQ(f_res.status, SweepAttemptStatus::Failed);
-  EXPECT_EQ(f_res.reason, "memory-budget-exceeded");
-
-  nlohmann::ordered_json bad_mode = complete;
-  bad_mode["mode"] = "cpu_bandwidth";
-  EXPECT_EQ(
-      classify_sweep_nested_completion(SweepNestedMode::Patterns, bad_mode)
-          .reason,
-      "invalid-patterns-schema-contract");
-
-  nlohmann::ordered_json bad_schema = complete;
-  bad_schema["schema_version"] = 3;
-  EXPECT_EQ(
-      classify_sweep_nested_completion(SweepNestedMode::Patterns, bad_schema)
-          .reason,
-      "unsupported-patterns-schema-version");
-
-  nlohmann::ordered_json empty_meas = complete;
-  empty_meas["measurements"] = nlohmann::ordered_json::array();
-  EXPECT_EQ(
-      classify_sweep_nested_completion(SweepNestedMode::Patterns, empty_meas)
-          .reason,
-      "invalid-patterns-schema-contract");
-}
 
 TEST(PatternsJsonAndSweepTest, SweepRunConfigsShareSeedAndEmptyOutputFile) {
   PatternsConfig base;
@@ -296,7 +232,7 @@ TEST(PatternsJsonAndSweepTest,
     EXPECT_TRUE(has("sequential_forward-read-high-cv"));
   }
 
-  // 3. Complete -b 1 run: strided_2mb skipped in plan/aggregates/frozen_refs, absent in calibration.attempts.
+  // 3. Complete -b 1 run: strided_2mb skipped in plan/aggregates/frozen_refs, absent in calibration.attempts (synthetic, zero ASM).
   {
     auto cfg_1mb = cfg;
     cfg_1mb.iterations = 1;
@@ -306,12 +242,21 @@ TEST(PatternsJsonAndSweepTest,
     ASSERT_TRUE(plan_1mb.valid);
 
     PatternsResourceSet res;
-    ASSERT_TRUE(prepare_patterns_resources(plan_1mb, true, res));
+    res.valid = true;
+    res.src.requested_bytes = plan_1mb.buffer_bytes;
+    res.src.mapped_bytes = plan_1mb.buffer_bytes;
+    res.src.read_only_protected = true;
+    res.dst.requested_bytes = plan_1mb.buffer_bytes;
+    res.dst.mapped_bytes = plan_1mb.buffer_bytes;
+
     PatternsResult complete_res;
-    PatternsRunnerHooks hooks;
-    ASSERT_EQ(run_patterns_suite(cfg_1mb.to_work_plan_config(), plan_1mb, res,
-                                 complete_res, hooks),
-              EXIT_SUCCESS);
+    complete_res.status = PatternsRunStatus::Complete;
+    complete_res.reason_code = "complete";
+    complete_res.results_complete = true;
+    complete_res.run_accepted = true;
+    auto& s2m_agg = complete_res.aggregates[patterns_kind_index(PatternKind::Strided2MiB)][0];
+    s2m_agg.status = PatternsAggregateStatus::Skipped;
+    s2m_agg.reason_code = PatternsWorkPlanReason::SKIPPED_BUFFER_TOO_SMALL;
 
     PatternsResultMetadata meta;
     meta.processor_name = "Test Apple Silicon";
@@ -329,7 +274,6 @@ TEST(PatternsJsonAndSweepTest,
     const auto doc =
         build_patterns_json(cfg_1mb, plan_1mb, res, meta, complete_res);
 
-    // Exact 26 top-level keys in canonical order.
     std::vector<std::string> top_keys;
     for (const auto& item : doc.items()) {
       top_keys.push_back(item.key());
@@ -345,7 +289,6 @@ TEST(PatternsJsonAndSweepTest,
     EXPECT_EQ(doc["status"], "complete");
     EXPECT_TRUE(doc["run_accepted"].get<bool>());
 
-    // All 7 canonical patterns in resolved_plan.patterns, frozen_plan_refs, aggregates.patterns.
     std::vector<std::string> plan_keys;
     for (const auto& item : doc["resolved_plan"]["patterns"].items()) {
       plan_keys.push_back(item.key());
@@ -370,10 +313,9 @@ TEST(PatternsJsonAndSweepTest,
     EXPECT_TRUE(doc["environment"]["start"]["physical_memory_bytes"].is_null());
     EXPECT_TRUE(doc["resolved_plan"]["resources"]["src"]["read_only_protected"]
                     .get<bool>());
-    release_patterns_resources(res);
   }
 
-  // 4. Complete -b 3 run: all 7 active, random SHA-256, 6 validation checks, CV thresholds, relative_to_forward_pct.
+  // 4. Complete -b 3 run: all 7 active, random SHA-256, CV thresholds, relative_to_forward_pct (synthetic, zero ASM).
   {
     auto cfg_3mb = cfg;
     cfg_3mb.buffer_size_mb = 3;
@@ -382,27 +324,42 @@ TEST(PatternsJsonAndSweepTest,
     auto plan_3mb =
         build_patterns_work_plan(cfg_3mb.to_work_plan_config(), sys_info);
     ASSERT_TRUE(plan_3mb.valid);
+    plan_3mb.patterns[patterns_kind_index(PatternKind::Random)]
+        .random_workload.random_indices_sha256 = std::string(64, 'a');
 
     PatternsResourceSet res;
-    ASSERT_TRUE(prepare_patterns_resources(plan_3mb, false, res));
+    res.valid = true;
+    res.src.requested_bytes = plan_3mb.buffer_bytes;
+    res.src.mapped_bytes = plan_3mb.buffer_bytes;
+    res.src.read_only_protected = true;
+    res.dst.requested_bytes = plan_3mb.buffer_bytes;
+    res.dst.mapped_bytes = plan_3mb.buffer_bytes;
+
     PatternsResult complete_res;
-    PatternsRunnerHooks hooks;
-    ASSERT_EQ(run_patterns_suite(cfg_3mb.to_work_plan_config(), plan_3mb, res,
-                                 complete_res, hooks),
-              EXIT_SUCCESS);
+    complete_res.status = PatternsRunStatus::Complete;
+    complete_res.reason_code = "complete";
+    complete_res.results_complete = true;
+    complete_res.run_accepted = true;
+    auto& fwd_agg = complete_res.aggregates[patterns_kind_index(PatternKind::SequentialForward)][0];
+    fwd_agg.status = PatternsAggregateStatus::Measured;
+    fwd_agg.value = 100.0;
+    fwd_agg.relative_to_forward_pct = 100.0;
+    fwd_agg.cv_warning_threshold_pct = 5.0;
+    auto& s4k_agg = complete_res.aggregates[patterns_kind_index(PatternKind::Strided4096)][0];
+    s4k_agg.status = PatternsAggregateStatus::Measured;
+    s4k_agg.value = 50.0;
+    s4k_agg.relative_to_forward_pct = 50.0;
+    s4k_agg.cv_warning_threshold_pct = 10.0;
 
     PatternsResultMetadata meta;
     meta.environment_start.thermal_state = "nominal";
     meta.environment_end = meta.environment_start;
     const auto doc =
         build_patterns_json(cfg_3mb, plan_3mb, res, meta, complete_res);
-    EXPECT_EQ(doc["measurements"].size(), 2u * 7u * 3u);
     EXPECT_FALSE(
         doc["resolved_plan"]["patterns"]["random"]["random_workload"]
            ["random_indices_sha256"]
                .is_null());
-    EXPECT_EQ(
-        doc["measurements"][0]["execution"]["validation"]["checks"].size(), 6u);
     EXPECT_DOUBLE_EQ(
         doc["aggregates"]["patterns"]["sequential_forward"]["read"]
            ["relative_to_forward_pct"]
@@ -418,7 +375,6 @@ TEST(PatternsJsonAndSweepTest,
            ["cv_warning_threshold_pct"]
                .get<double>(),
         10.0);
-    release_patterns_resources(res);
   }
 
   // 5. Partial & early work-plan failure JSON states (unavailable normalization when buffer_bytes == 0).
@@ -549,110 +505,107 @@ TEST(PatternsJsonAndSweepTest,
   }
 }
 
-TEST(PatternsJsonAndSweepTest, SweepPreflightAndRunnerLifecycleUnitPaths) {
-  TempDirGuard tmp("pat_sweep_unit");
-
+TEST(PatternsJsonAndSweepTest, SweepPreflightUnitPaths) {
   PatternsSystemInfo sys_info;
   sys_info.page_size_bytes = 16384ULL;
   sys_info.available_memory_bytes = 8ULL * 1024ULL * 1024ULL * 1024ULL;
 
-  // 1. Preflight rejections & valid sweep.
-  {
-    PatternsConfig cfg;
-    EXPECT_FALSE(preflight_patterns_sweep(cfg, sys_info));  // !run_sweep
-    cfg.run_sweep = true;
-    EXPECT_FALSE(preflight_patterns_sweep(cfg, sys_info));  // empty specs
+  PatternsConfig cfg;
+  EXPECT_FALSE(preflight_patterns_sweep(cfg, sys_info));  // !run_sweep
+  cfg.run_sweep = true;
+  EXPECT_FALSE(preflight_patterns_sweep(cfg, sys_info));  // empty specs
 
-    cfg.sweep_specs = {
-        {PatternsSweepParameter::BufferSizeMb,
-         "buffer-size",
-         {{"1", 1}, {"3", 3}}}};
-    cfg.sweep_max_runs = 1;
-    EXPECT_FALSE(preflight_patterns_sweep(cfg, sys_info));  // > sweep_max_runs
+  cfg.sweep_specs = {
+      {PatternsSweepParameter::BufferSizeMb,
+       "buffer-size",
+       {{"1", 1}, {"3", 3}}}};
+  cfg.sweep_max_runs = 1;
+  EXPECT_FALSE(preflight_patterns_sweep(cfg, sys_info));  // > sweep_max_runs
 
-    cfg.sweep_max_runs = 16;
-    EXPECT_TRUE(preflight_patterns_sweep(cfg, sys_info));
+  cfg.sweep_max_runs = 16;
+  EXPECT_TRUE(preflight_patterns_sweep(cfg, sys_info));
 
-    std::ostringstream err;
-    auto* old_err = std::cerr.rdbuf(err.rdbuf());
-    cfg.sweep_specs = {{PatternsSweepParameter::BufferSizeMb,
-                        "buffer-size",
-                        {{"999999999", 999999999ULL}}}};
-    EXPECT_FALSE(preflight_patterns_sweep(cfg, sys_info));  // budget exceeded
-    std::cerr.rdbuf(old_err);
-  }
+  std::ostringstream err;
+  auto* old_err = std::cerr.rdbuf(err.rdbuf());
+  cfg.sweep_specs = {{PatternsSweepParameter::BufferSizeMb,
+                      "buffer-size",
+                      {{"999999999", 999999999ULL}}}};
+  EXPECT_FALSE(preflight_patterns_sweep(cfg, sys_info));  // budget exceeded
+  std::cerr.rdbuf(old_err);
+}
 
-  // 2. Multi-point run_patterns_sweep with File session & nested failure.
-  {
-    const auto sweep_out = (tmp.dir / "unit_sweep.json").string();
-    PatternsConfig cfg;
-    cfg.buffer_size_mb = 1;
-    cfg.iterations = 1;
-    cfg.user_specified_iterations = true;
-    cfg.loop_count = 1;
-    cfg.requested_workers = 1;
-    cfg.available_workers = 1;
-    cfg.seed = 42ULL;
-    cfg.user_specified_seed = true;
-    cfg.run_sweep = true;
-    cfg.output_file = sweep_out;
-    cfg.sweep_specs = {{PatternsSweepParameter::BufferSizeMb,
-                        "buffer-size",
-                        {{"1", 1}, {"3", 3}}}};
+TEST(PatternsModeIntegrationTest, SweepRunnerLifecycleIntegration) {
+  TestTempPaths::ScopedTempDir tmp("pat_sweep_lifecycle");
+  TimerResetGuard timer_guard;
 
-    JsonOutputSession session(make_json_output_target(sweep_out));
-    std::ostringstream out, err;
-    auto* old_out = std::cout.rdbuf(out.rdbuf());
-    auto* old_err = std::cerr.rdbuf(err.rdbuf());
-    const SweepExecutionResult exec = run_patterns_sweep(cfg, session);
-    std::cout.rdbuf(old_out);
-    std::cerr.rdbuf(old_err);
-    EXPECT_EQ(exec.exit_code, EXIT_SUCCESS);
-    EXPECT_EQ(exec.output_json["status"], "complete");
-    EXPECT_EQ(exec.output_json["completed_runs"], 2u);
-    EXPECT_TRUE(exec.output_json["conclusions_valid"].get<bool>());
-    EXPECT_EQ(exec.output_json["configuration"]["base_mode"], "patterns");
+  const auto sweep_out = (tmp.path() / "unit_sweep.json").string();
+  PatternsConfig cfg;
+  cfg.buffer_size_mb = 1;
+  cfg.iterations = 1;
+  cfg.user_specified_iterations = true;
+  cfg.loop_count = 1;
+  cfg.requested_workers = 1;
+  cfg.available_workers = 1;
+  cfg.seed = 42ULL;
+  cfg.user_specified_seed = true;
+  cfg.run_sweep = true;
+  cfg.output_file = sweep_out;
+  cfg.sweep_specs = {{PatternsSweepParameter::BufferSizeMb,
+                      "buffer-size",
+                      {{"1", 1}, {"3", 3}}}};
 
-    // Timer failure path in run_patterns_sweep.
-    TimerSystemCalls bad_timer;
-    bad_timer.timebase_info = [](mach_timebase_info_t) -> kern_return_t {
-      return KERN_FAILURE;
-    };
-    set_timer_system_calls_for_testing(bad_timer);
-    JsonOutputSession disabled_session(make_json_output_target(""));
-    std::ostringstream out2, err2;
-    old_out = std::cout.rdbuf(out2.rdbuf());
-    old_err = std::cerr.rdbuf(err2.rdbuf());
-    const SweepExecutionResult timer_fail =
-        run_patterns_sweep(cfg, disabled_session);
-    std::cout.rdbuf(old_out);
-    std::cerr.rdbuf(old_err);
-    reset_timer_system_calls_for_testing();
-    EXPECT_NE(timer_fail.exit_code, EXIT_SUCCESS);
+  JsonOutputSession session(make_json_output_target(sweep_out));
+  std::ostringstream out, err;
+  auto* old_out = std::cout.rdbuf(out.rdbuf());
+  auto* old_err = std::cerr.rdbuf(err.rdbuf());
+  const SweepExecutionResult exec = run_patterns_sweep(cfg, session);
+  std::cout.rdbuf(old_out);
+  std::cerr.rdbuf(old_err);
+  EXPECT_EQ(exec.exit_code, EXIT_SUCCESS);
+  EXPECT_EQ(exec.output_json["status"], "complete");
+  EXPECT_EQ(exec.output_json["completed_runs"], 2u);
+  EXPECT_TRUE(exec.output_json["conclusions_valid"].get<bool>());
+  EXPECT_EQ(exec.output_json["configuration"]["base_mode"], "patterns");
 
-    // Nested run failure in sweep (bypassing preflight with huge buffer size).
-    cfg.sweep_specs = {{PatternsSweepParameter::BufferSizeMb,
-                        "buffer-size",
-                        {{"999999999", 999999999ULL}}}};
-    cfg.output_file.clear();
-    std::ostringstream out3, err3;
-    old_out = std::cout.rdbuf(out3.rdbuf());
-    old_err = std::cerr.rdbuf(err3.rdbuf());
-    const SweepExecutionResult fail_exec =
-        run_patterns_sweep(cfg, disabled_session);
-    std::cout.rdbuf(old_out);
-    std::cerr.rdbuf(old_err);
-    EXPECT_NE(fail_exec.exit_code, EXIT_SUCCESS);
-    EXPECT_EQ(fail_exec.output_json["status"], "failed");
-  }
+  // Timer failure path in run_patterns_sweep.
+  TimerSystemCalls bad_timer;
+  bad_timer.timebase_info = [](mach_timebase_info_t) -> kern_return_t {
+    return KERN_FAILURE;
+  };
+  set_timer_system_calls_for_testing(bad_timer);
+  JsonOutputSession disabled_session(make_json_output_target(""));
+  std::ostringstream out2, err2;
+  old_out = std::cout.rdbuf(out2.rdbuf());
+  old_err = std::cerr.rdbuf(err2.rdbuf());
+  const SweepExecutionResult timer_fail =
+      run_patterns_sweep(cfg, disabled_session);
+  std::cout.rdbuf(old_out);
+  std::cerr.rdbuf(old_err);
+  reset_timer_system_calls_for_testing();
+  EXPECT_NE(timer_fail.exit_code, EXIT_SUCCESS);
+
+  // Nested run failure in sweep (bypassing preflight with huge buffer size).
+  cfg.sweep_specs = {{PatternsSweepParameter::BufferSizeMb,
+                      "buffer-size",
+                      {{"999999999", 999999999ULL}}}};
+  cfg.output_file.clear();
+  std::ostringstream out3, err3;
+  old_out = std::cout.rdbuf(out3.rdbuf());
+  old_err = std::cerr.rdbuf(err3.rdbuf());
+  const SweepExecutionResult fail_exec =
+      run_patterns_sweep(cfg, disabled_session);
+  std::cout.rdbuf(old_out);
+  std::cerr.rdbuf(old_err);
+  EXPECT_NE(fail_exec.exit_code, EXIT_SUCCESS);
+  EXPECT_EQ(fail_exec.output_json["status"], "failed");
 }
 
 TEST(PatternsModeIntegrationTest,
      EndToEndDirectStdoutAndSweepProduceValidSchemaV1) {
-  TempDirGuard tmp("pat_e2e");
+  TestTempPaths::ScopedTempDir tmp("pat_e2e");
 
   // 1. Direct file output with -b 3 (all 7 active), explicit iterations & seed.
-  const auto direct_path = (tmp.dir / "direct_3mb.json").string();
+  const auto direct_path = (tmp.path() / "direct_3mb.json").string();
   {
     ArgvBuilder args({"memory_benchmark", "-P", "-b", "3", "-t", "2", "-i", "2",
                       "-r", "3", "--seed", "424242", "-o",
@@ -684,7 +637,7 @@ TEST(PatternsModeIntegrationTest,
   }
 
   // 2. Stdout JSON transport (`-o -`) with -b 1 (strided_2mb skipped).
-  const auto stdout_captured = (tmp.dir / "stdout_1mb.json").string();
+  const auto stdout_captured = (tmp.path() / "stdout_1mb.json").string();
   {
     ArgvBuilder args({"memory_benchmark", "-P", "-b", "1", "-t", "2", "-i", "2",
                       "-r", "1", "--seed", "424242", "-o", "-"});
@@ -708,7 +661,7 @@ TEST(PatternsModeIntegrationTest,
   }
 
   // 3. Budget overflow writes failed JSON with memory_budget.valid == false.
-  const auto budget_path = (tmp.dir / "budget_fail.json").string();
+  const auto budget_path = (tmp.path() / "budget_fail.json").string();
   {
     ArgvBuilder args({"memory_benchmark", "-P", "-b", "999999999", "-i", "1",
                       "-r", "1", "-o", budget_path.c_str()});
@@ -752,7 +705,7 @@ TEST(PatternsModeIntegrationTest,
   }
 
   // 4. Sweep mode (`-S buffer-size=1,3`).
-  const auto sweep_path = (tmp.dir / "sweep.json").string();
+  const auto sweep_path = (tmp.path() / "sweep.json").string();
   {
     ArgvBuilder args({"memory_benchmark", "-P", "-i", "1", "-r", "1", "-S",
                       "buffer-size=1,3", "-o", sweep_path.c_str()});
@@ -775,16 +728,15 @@ TEST(PatternsModeIntegrationTest,
     EXPECT_TRUE(doc["conclusions_valid"].get<bool>());
   }
 
-  if (std::filesystem::exists("script-examples/verify_patterns_result.py")) {
-    const auto v_out = (tmp.dir / "verdict.json").string();
-    EXPECT_EQ(run_python_verifier(direct_path, "--require-raw-timing", v_out),
-              0);
-    EXPECT_EQ(
-        run_python_verifier(stdout_captured, "--require-raw-timing", v_out), 0);
-    EXPECT_EQ(run_python_verifier(sweep_path, "--require-raw-timing", v_out),
-              0);
-    EXPECT_EQ(run_python_verifier(budget_path, "", v_out), 1);
-  }
+  ASSERT_TRUE(std::filesystem::exists("script-examples/verify_patterns_result.py"));
+  const auto v_out = (tmp.path() / "verdict.json").string();
+  EXPECT_EQ(run_python_verifier(direct_path, "--require-raw-timing", v_out),
+            0);
+  EXPECT_EQ(
+      run_python_verifier(stdout_captured, "--require-raw-timing", v_out), 0);
+  EXPECT_EQ(run_python_verifier(sweep_path, "--require-raw-timing", v_out),
+            0);
+  EXPECT_EQ(run_python_verifier(budget_path, "", v_out), 1);
 }
 
 }  // namespace

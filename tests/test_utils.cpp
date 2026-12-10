@@ -15,18 +15,16 @@
 
 /**
  * @file test_utils.cpp
- * @brief Unit tests for shared seed, progress, and thread utilities
+ * @brief Unit tests for shared seed and cyclic-order utilities
  */
 
 #include <gtest/gtest.h>
 
-#include <atomic>
-#include <sstream>
-#include <thread>
+#include <stdexcept>
 #include <vector>
 
+#include "utils/cyclic_order.h"
 #include "utils/seed_utils.h"
-#include "utils/utils.h"
 
 TEST(SeedUtilsTest, ZeroProviderResultFallsBackToNonZeroGeneration) {
   size_t provider_calls = 0;
@@ -40,59 +38,34 @@ TEST(SeedUtilsTest, ZeroProviderResultFallsBackToNonZeroGeneration) {
   EXPECT_EQ(provider_calls, 1U);
 }
 
-TEST(ProgressSpinnerTest, ForcedDisabledModeProducesNoOutput) {
-  std::ostringstream output;
-  {
-    ProgressSpinner spinner(output, false);
-    spinner.tick("hidden");
-    spinner.clear();
-  }
+TEST(SeedUtilsTest, NonZeroProviderPassesThroughAndExceptionsPropagate) {
+  size_t provider_calls = 0;
+  const uint64_t seed = SeedUtils::generate_seed([&provider_calls]() {
+    ++provider_calls;
+    return 0x123456789ABCDEF0ULL;
+  });
+  EXPECT_EQ(seed, 0x123456789ABCDEF0ULL);
+  EXPECT_EQ(provider_calls, 1U);
 
-  EXPECT_TRUE(output.str().empty());
+  EXPECT_THROW(
+      SeedUtils::generate_seed([]() -> uint64_t {
+        throw std::runtime_error("entropy source unavailable");
+      }),
+      std::runtime_error);
+
+  EXPECT_NE(SeedUtils::generate_seed(), 0U);
 }
 
-TEST(ProgressSpinnerTest, ForcedEnabledModeCyclesFramesExactly) {
-  std::ostringstream output;
-  {
-    ProgressSpinner spinner(output, true);
-    spinner.tick("work");
-    spinner.tick("work");
-    spinner.tick("work");
-    spinner.tick("work");
-    spinner.tick("work");
-  }
+TEST(CyclicOrderTest, RotatesDeterministicallyAcrossEmptySingleAndWrappedIndices) {
+  EXPECT_TRUE(build_cyclic_order(0, 0).empty());
+  EXPECT_TRUE(build_cyclic_order(0, 7).empty());
 
-  EXPECT_EQ(output.str(),
-            "\r| work"
-            "\r/ work"
-            "\r- work"
-            "\r\\ work"
-            "\r| work"
-            "\r      \r");
-}
+  EXPECT_EQ(build_cyclic_order(1, 0), (std::vector<size_t>{0}));
+  EXPECT_EQ(build_cyclic_order(1, 5), (std::vector<size_t>{0}));
 
-TEST(ProgressSpinnerTest, ShorterMessageIsPaddedAndClearErasesFullWidth) {
-  std::ostringstream output;
-  ProgressSpinner spinner(output, true);
-
-  spinner.tick("longer");
-  spinner.tick("x");
-  spinner.clear();
-
-  EXPECT_EQ(output.str(),
-            "\r| longer"
-            "\r/ x     "
-            "\r        \r");
-}
-
-TEST(ProgressSpinnerTest, ExplicitClearMakesClearAndDestructorIdempotent) {
-  std::ostringstream output;
-  {
-    ProgressSpinner spinner(output, true);
-    spinner.tick("done");
-    spinner.clear();
-    spinner.clear();
-  }
-
-  EXPECT_EQ(output.str(), "\r| done\r      \r");
+  EXPECT_EQ(build_cyclic_order(3, 0), (std::vector<size_t>{0, 1, 2}));
+  EXPECT_EQ(build_cyclic_order(3, 1), (std::vector<size_t>{1, 2, 0}));
+  EXPECT_EQ(build_cyclic_order(3, 2), (std::vector<size_t>{2, 0, 1}));
+  EXPECT_EQ(build_cyclic_order(3, 3), (std::vector<size_t>{0, 1, 2}));
+  EXPECT_EQ(build_cyclic_order(3, 8), (std::vector<size_t>{2, 0, 1}));
 }

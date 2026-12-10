@@ -33,6 +33,7 @@
 #include "cpu_bandwidth/cpu_bandwidth_sweep_runner.h"
 #include "cpu_bandwidth/cpu_bandwidth_work_plan.h"
 #include "output/json/json_output/json_output_session.h"
+#include "test_temp_paths.h"
 
 namespace {
 
@@ -49,16 +50,8 @@ int run_python_verifier(const std::string& json_path,
   return WEXITSTATUS(raw);
 }
 
-struct TempDirGuard {
-  std::filesystem::path dir;
-  explicit TempDirGuard(const std::string& prefix) {
-    dir = std::filesystem::temp_directory_path() / (prefix + "_gtest");
-    std::filesystem::create_directories(dir);
-  }
-  ~TempDirGuard() {
-    std::error_code ec;
-    std::filesystem::remove_all(dir, ec);
-  }
+struct TimerResetGuard {
+  ~TimerResetGuard() { reset_timer_system_calls_for_testing(); }
 };
 
 struct ArgvBuilder {
@@ -78,40 +71,6 @@ struct ArgvBuilder {
   int argc() const { return static_cast<int>(ptrs.size()); }
   char** argv() { return ptrs.data(); }
 };
-
-TEST(CpuBandwidthJsonAndSweepTest, ClassifyCpuBandwidthCompletionStates) {
-  nlohmann::ordered_json complete = {
-      {"schema_version", 1},
-      {"mode", "cpu_bandwidth"},
-      {"status", "complete"},
-      {"reason_code", "complete"},
-      {"results_complete", true},
-      {"run_accepted", true},
-      {"measurements", {{{"status", "measured"}}}},
-  };
-  const auto c_res = classify_sweep_nested_completion(
-      SweepNestedMode::CpuBandwidth, complete);
-  EXPECT_EQ(c_res.status, SweepAttemptStatus::Complete);
-
-  nlohmann::ordered_json interrupted = complete;
-  interrupted["status"] = "interrupted";
-  interrupted["reason_code"] = "interruption-requested";
-  interrupted["results_complete"] = false;
-  interrupted["run_accepted"] = false;
-  const auto i_res = classify_sweep_nested_completion(
-      SweepNestedMode::CpuBandwidth, interrupted);
-  EXPECT_EQ(i_res.status, SweepAttemptStatus::Interrupted);
-
-  nlohmann::ordered_json failed = complete;
-  failed["status"] = "failed";
-  failed["reason_code"] = "memory-budget-exceeded";
-  failed["results_complete"] = false;
-  failed["run_accepted"] = false;
-  const auto f_res = classify_sweep_nested_completion(
-      SweepNestedMode::CpuBandwidth, failed);
-  EXPECT_EQ(f_res.status, SweepAttemptStatus::Failed);
-  EXPECT_EQ(f_res.reason, "memory-budget-exceeded");
-}
 
 TEST(CpuBandwidthJsonAndSweepTest, SweepRunConfigsKeepFixedKeysAndEmptyOutputFile) {
   CpuBandwidthConfig base;
@@ -184,7 +143,10 @@ TEST(CpuBandwidthJsonAndSweepTest,
     const auto active_est =
         calculate_cpu_bandwidth_json_peak_estimate(cfg_out, plan_out);
     EXPECT_TRUE(active_est.valid);
-    EXPECT_GT(active_est.total_bytes, 0u);
+    EXPECT_EQ(active_est.total_bytes,
+              active_est.fixed_schema_bytes + active_est.input_string_bytes +
+                  active_est.measurement_record_bytes + active_est.worker_checksum_bytes);
+    EXPECT_GT(active_est.total_bytes, active_est.fixed_schema_bytes);
   }
 
   // 2. Quality warning tokens across all conditions.
@@ -228,22 +190,39 @@ TEST(CpuBandwidthJsonAndSweepTest,
     EXPECT_TRUE(has("custom-read-high-cv"));
   }
 
-  // 3. Complete run JSON (auto-calibrated, Write/Read/Copy, MachTimingSnapshot, calibration attempts).
+  // 3. Complete run JSON (synthetic result & resource evidence — zero ASM).
   {
+    const size_t c_idx = cpu_bandwidth_target_index(CpuBandwidthTarget::Custom);
     CpuBandwidthResourceSet res;
-    ASSERT_TRUE(prepare_cpu_bandwidth_resources(plan, true, res));
-    CpuBandwidthResult complete_res;
-    CpuBandwidthRunnerHooks hooks;
+    res.valid = true;
+    res.targets[c_idx].target = CpuBandwidthTarget::Custom;
+    res.targets[c_idx].active = true;
+    res.targets[c_idx].valid = true;
+    res.targets[c_idx].src.requested_bytes = 16384;
+    res.targets[c_idx].src.read_only_protected = true;
+    res.targets[c_idx].dst.requested_bytes = 16384;
+
     auto cfg_exp = cfg;
     cfg_exp.iterations = 1;
     cfg_exp.user_specified_iterations = true;
-    ASSERT_EQ(run_cpu_bandwidth_suite(cfg_exp, plan, res, complete_res, hooks),
-              EXIT_SUCCESS);
+    const auto plan_exp = build_cpu_bandwidth_work_plan(cfg_exp, sys_info);
+    ASSERT_TRUE(plan_exp.valid);
 
-    // Add a synthetic calibration placeholder & invalid calibration attempt to exercise serialization branches.
-    const size_t c_idx = cpu_bandwidth_target_index(CpuBandwidthTarget::Custom);
+    CpuBandwidthResult complete_res;
+    complete_res.status = CpuBandwidthRunStatus::Complete;
+    complete_res.reason_code = "complete";
+    complete_res.results_complete = true;
+    complete_res.run_accepted = true;
+    complete_res.counters.planned_loops = 2;
+    complete_res.counters.attempted_loops = 2;
+    complete_res.counters.completed_loops = 2;
+    complete_res.counters.planned_measurements = 6;
+    complete_res.counters.attempted_measurements = 6;
+    complete_res.counters.terminal_measurements = 6;
+    complete_res.counters.measured_measurements = 6;
+
     CpuBandwidthCalibrationAttempt placeholder;
-    placeholder.attempt_index = complete_res.calibration_attempts[c_idx][0].size();
+    placeholder.attempt_index = 0;
     placeholder.target = CpuBandwidthTarget::Custom;
     placeholder.operation = CpuBandwidthOperation::Read;
     placeholder.purpose = "placeholder";
@@ -261,7 +240,7 @@ TEST(CpuBandwidthJsonAndSweepTest,
     meta.environment_start.physical_memory_bytes = 0;
     meta.environment_end = meta.environment_start;
 
-    const auto doc = build_cpu_bandwidth_json(cfg_exp, plan, res, meta, complete_res);
+    const auto doc = build_cpu_bandwidth_json(cfg_exp, plan_exp, res, meta, complete_res);
     EXPECT_EQ(doc["schema_version"], 1);
     EXPECT_EQ(doc["status"], "complete");
     EXPECT_TRUE(doc["run_accepted"].get<bool>());
@@ -270,7 +249,6 @@ TEST(CpuBandwidthJsonAndSweepTest,
     EXPECT_TRUE(doc["environment"]["start"]["physical_memory_bytes"].is_null());
     EXPECT_TRUE(doc["resolved_plan"]["resources"]["custom"]["src"]["read_only_protected"].get<bool>());
     EXPECT_FALSE(doc["calibration"]["attempts"]["custom"]["read"].back()["execution"]["valid"].is_boolean());
-    release_cpu_bandwidth_resources(res);
   }
 
   // 4. Partial, Interrupted, and Failed JSON states (including empty resources & invalid work_plan).
@@ -406,117 +384,114 @@ TEST(CpuBandwidthJsonAndSweepTest, PostGeometryRejectedPlanSchedulesNoTargets) {
   check_rejection(limit_cfg, "measurement-limit-exceeded");
 }
 
-TEST(CpuBandwidthJsonAndSweepTest, SweepPreflightAndRunnerLifecycleUnitPaths) {
-  TempDirGuard tmp("cpu_bw_sweep_unit");
-
+TEST(CpuBandwidthJsonAndSweepTest, SweepPreflightUnitPaths) {
   CpuBandwidthSystemInfo sys_info;
   sys_info.l1_cache_bytes = 128ULL * 1024ULL;
   sys_info.l2_cache_bytes = 16ULL * 1024ULL * 1024ULL;
   sys_info.page_size_bytes = 16384ULL;
   sys_info.available_memory_bytes = 8ULL * 1024ULL * 1024ULL * 1024ULL;
 
-  // 1. Preflight rejections & valid sweep.
-  {
-    CpuBandwidthConfig cfg;
-    EXPECT_FALSE(preflight_cpu_bandwidth_sweep(cfg, sys_info));  // !run_sweep
-    cfg.run_sweep = true;
-    EXPECT_FALSE(preflight_cpu_bandwidth_sweep(cfg, sys_info));  // empty specs
+  CpuBandwidthConfig cfg;
+  EXPECT_FALSE(preflight_cpu_bandwidth_sweep(cfg, sys_info));  // !run_sweep
+  cfg.run_sweep = true;
+  EXPECT_FALSE(preflight_cpu_bandwidth_sweep(cfg, sys_info));  // empty specs
 
-    cfg.sweep_specs = {{CpuBandwidthSweepParameter::BufferSizeMb,
-                        "buffer-size",
-                        {{"0", 0}, {"1", 1}}}};
-    cfg.sweep_max_runs = 1;
-    EXPECT_FALSE(preflight_cpu_bandwidth_sweep(cfg, sys_info));  // > sweep_max_runs
+  cfg.sweep_specs = {{CpuBandwidthSweepParameter::BufferSizeMb,
+                      "buffer-size",
+                      {{"0", 0}, {"1", 1}}}};
+  cfg.sweep_max_runs = 1;
+  EXPECT_FALSE(preflight_cpu_bandwidth_sweep(cfg, sys_info));  // > sweep_max_runs
 
-    cfg.sweep_max_runs = 16;
-    cfg.custom_cache_size_kb = 0;
-    std::ostringstream err;
-    auto* old_err = std::cerr.rdbuf(err.rdbuf());
-    EXPECT_FALSE(preflight_cpu_bandwidth_sweep(cfg, sys_info));  // (-b 0, -k 0) omission
-    cfg.sweep_specs = {{CpuBandwidthSweepParameter::BufferSizeMb,
-                        "buffer-size",
-                        {{"999999999", 999999999ULL}}}};
-    EXPECT_FALSE(preflight_cpu_bandwidth_sweep(cfg, sys_info));  // budget exceeded
-    std::cerr.rdbuf(old_err);
+  cfg.sweep_max_runs = 16;
+  cfg.custom_cache_size_kb = 0;
+  std::ostringstream err;
+  auto* old_err = std::cerr.rdbuf(err.rdbuf());
+  EXPECT_FALSE(preflight_cpu_bandwidth_sweep(cfg, sys_info));  // (-b 0, -k 0) omission
+  cfg.sweep_specs = {{CpuBandwidthSweepParameter::BufferSizeMb,
+                      "buffer-size",
+                      {{"999999999", 999999999ULL}}}};
+  EXPECT_FALSE(preflight_cpu_bandwidth_sweep(cfg, sys_info));  // budget exceeded
+  std::cerr.rdbuf(old_err);
 
-    cfg.sweep_specs = {{CpuBandwidthSweepParameter::CacheSizeKb,
-                        "cache-size",
-                        {{"16", 16}, {"32", 32}}}};
-    cfg.buffer_size_mb = 0;
-    EXPECT_TRUE(preflight_cpu_bandwidth_sweep(cfg, sys_info));
-  }
+  cfg.sweep_specs = {{CpuBandwidthSweepParameter::CacheSizeKb,
+                      "cache-size",
+                      {{"16", 16}, {"32", 32}}}};
+  cfg.buffer_size_mb = 0;
+  EXPECT_TRUE(preflight_cpu_bandwidth_sweep(cfg, sys_info));
+}
 
-  // 2. Multi-point run_cpu_bandwidth_sweep with File session & nested failure.
-  {
-    const auto sweep_out = (tmp.dir / "unit_sweep.json").string();
-    CpuBandwidthConfig cfg;
-    cfg.buffer_size_mb = 0;
-    cfg.custom_cache_size_kb = 16;
-    cfg.iterations = 1;
-    cfg.user_specified_iterations = true;
-    cfg.loop_count = 1;
-    cfg.requested_workers = 1;
-    cfg.available_workers = 1;
-    cfg.seed = 42ULL;
-    cfg.user_specified_seed = true;
-    cfg.run_sweep = true;
-    cfg.output_file = sweep_out;
-    cfg.sweep_specs = {{CpuBandwidthSweepParameter::CacheSizeKb,
-                        "cache-size",
-                        {{"16", 16}, {"32", 32}}}};
+TEST(CpuBandwidthModeIntegrationTest, SweepRunnerLifecycleIntegration) {
+  TestTempPaths::ScopedTempDir tmp("cpu_bw_sweep_lifecycle");
+  TimerResetGuard timer_guard;
 
-    JsonOutputSession session(make_json_output_target(sweep_out));
-    std::ostringstream out, err;
-    auto* old_out = std::cout.rdbuf(out.rdbuf());
-    auto* old_err = std::cerr.rdbuf(err.rdbuf());
-    const SweepExecutionResult exec = run_cpu_bandwidth_sweep(cfg, session);
-    std::cout.rdbuf(old_out);
-    std::cerr.rdbuf(old_err);
-    EXPECT_EQ(exec.exit_code, EXIT_SUCCESS);
-    EXPECT_EQ(exec.output_json["status"], "complete");
-    EXPECT_EQ(exec.output_json["completed_runs"], 2u);
-    EXPECT_TRUE(exec.output_json["conclusions_valid"].get<bool>());
+  const auto sweep_out = (tmp.path() / "unit_sweep.json").string();
+  CpuBandwidthConfig cfg;
+  cfg.buffer_size_mb = 0;
+  cfg.custom_cache_size_kb = 16;
+  cfg.iterations = 1;
+  cfg.user_specified_iterations = true;
+  cfg.loop_count = 1;
+  cfg.requested_workers = 1;
+  cfg.available_workers = 1;
+  cfg.seed = 42ULL;
+  cfg.user_specified_seed = true;
+  cfg.run_sweep = true;
+  cfg.output_file = sweep_out;
+  cfg.sweep_specs = {{CpuBandwidthSweepParameter::CacheSizeKb,
+                      "cache-size",
+                      {{"16", 16}, {"32", 32}}}};
 
-    // Timer failure path in run_cpu_bandwidth_sweep.
-    TimerSystemCalls bad_timer;
-    bad_timer.timebase_info = [](mach_timebase_info_t) -> kern_return_t {
-      return KERN_FAILURE;
-    };
-    set_timer_system_calls_for_testing(bad_timer);
-    JsonOutputSession disabled_session(make_json_output_target(""));
-    std::ostringstream out2, err2;
-    old_out = std::cout.rdbuf(out2.rdbuf());
-    old_err = std::cerr.rdbuf(err2.rdbuf());
-    const SweepExecutionResult timer_fail =
-        run_cpu_bandwidth_sweep(cfg, disabled_session);
-    std::cout.rdbuf(old_out);
-    std::cerr.rdbuf(old_err);
-    reset_timer_system_calls_for_testing();
-    EXPECT_NE(timer_fail.exit_code, EXIT_SUCCESS);
+  JsonOutputSession session(make_json_output_target(sweep_out));
+  std::ostringstream out, err;
+  auto* old_out = std::cout.rdbuf(out.rdbuf());
+  auto* old_err = std::cerr.rdbuf(err.rdbuf());
+  const SweepExecutionResult exec = run_cpu_bandwidth_sweep(cfg, session);
+  std::cout.rdbuf(old_out);
+  std::cerr.rdbuf(old_err);
+  EXPECT_EQ(exec.exit_code, EXIT_SUCCESS);
+  EXPECT_EQ(exec.output_json["status"], "complete");
+  EXPECT_EQ(exec.output_json["completed_runs"], 2u);
+  EXPECT_TRUE(exec.output_json["conclusions_valid"].get<bool>());
 
-    // Nested run failure in sweep (bypassing preflight with huge buffer size).
-    cfg.sweep_specs = {{CpuBandwidthSweepParameter::BufferSizeMb,
-                        "buffer-size",
-                        {{"999999999", 999999999ULL}}}};
-    cfg.custom_cache_size_kb = 0;
-    cfg.output_file.clear();
-    std::ostringstream out3, err3;
-    old_out = std::cout.rdbuf(out3.rdbuf());
-    old_err = std::cerr.rdbuf(err3.rdbuf());
-    const SweepExecutionResult fail_exec =
-        run_cpu_bandwidth_sweep(cfg, disabled_session);
-    std::cout.rdbuf(old_out);
-    std::cerr.rdbuf(old_err);
-    EXPECT_NE(fail_exec.exit_code, EXIT_SUCCESS);
-    EXPECT_EQ(fail_exec.output_json["status"], "failed");
-  }
+  // Timer failure path in run_cpu_bandwidth_sweep.
+  TimerSystemCalls bad_timer;
+  bad_timer.timebase_info = [](mach_timebase_info_t) -> kern_return_t {
+    return KERN_FAILURE;
+  };
+  set_timer_system_calls_for_testing(bad_timer);
+  JsonOutputSession disabled_session(make_json_output_target(""));
+  std::ostringstream out2, err2;
+  old_out = std::cout.rdbuf(out2.rdbuf());
+  old_err = std::cerr.rdbuf(err2.rdbuf());
+  const SweepExecutionResult timer_fail =
+      run_cpu_bandwidth_sweep(cfg, disabled_session);
+  std::cout.rdbuf(old_out);
+  std::cerr.rdbuf(old_err);
+  reset_timer_system_calls_for_testing();
+  EXPECT_NE(timer_fail.exit_code, EXIT_SUCCESS);
+
+  // Nested run failure in sweep (bypassing preflight with huge buffer size).
+  cfg.sweep_specs = {{CpuBandwidthSweepParameter::BufferSizeMb,
+                      "buffer-size",
+                      {{"999999999", 999999999ULL}}}};
+  cfg.custom_cache_size_kb = 0;
+  cfg.output_file.clear();
+  std::ostringstream out3, err3;
+  old_out = std::cout.rdbuf(out3.rdbuf());
+  old_err = std::cerr.rdbuf(err3.rdbuf());
+  const SweepExecutionResult fail_exec =
+      run_cpu_bandwidth_sweep(cfg, disabled_session);
+  std::cout.rdbuf(old_out);
+  std::cerr.rdbuf(old_err);
+  EXPECT_NE(fail_exec.exit_code, EXIT_SUCCESS);
+  EXPECT_EQ(fail_exec.output_json["status"], "failed");
 }
 
 TEST(CpuBandwidthModeIntegrationTest, EndToEndDirectStdoutAndSweepProduceValidSchemaV1) {
-  TempDirGuard tmp("cpu_bw_e2e");
+  TestTempPaths::ScopedTempDir tmp("cpu_bw_e2e");
 
   // 1. Direct file output with explicit iterations & seed.
-  const auto direct_path = (tmp.dir / "direct.json").string();
+  const auto direct_path = (tmp.path() / "direct.json").string();
   {
     ArgvBuilder args({"memory_benchmark", "-B", "-b", "1", "-k", "16", "-t", "2",
                       "-i", "2", "-r", "3", "--seed", "424242", "-o",
@@ -565,7 +540,7 @@ TEST(CpuBandwidthModeIntegrationTest, EndToEndDirectStdoutAndSweepProduceValidSc
   }
 
   // 3. Budget overflow writes failed JSON with memory_budget.valid == false.
-  const auto budget_path = (tmp.dir / "budget_fail.json").string();
+  const auto budget_path = (tmp.path() / "budget_fail.json").string();
   {
     ArgvBuilder args({"memory_benchmark", "-B", "-b", "999999999", "-k", "0",
                       "-i", "1", "-r", "1", "-o", budget_path.c_str()});
@@ -586,7 +561,7 @@ TEST(CpuBandwidthModeIntegrationTest, EndToEndDirectStdoutAndSweepProduceValidSc
   }
 
   // 4. Sweep mode (`-S buffer-size=1,2`).
-  const auto sweep_path = (tmp.dir / "sweep.json").string();
+  const auto sweep_path = (tmp.path() / "sweep.json").string();
   {
     ArgvBuilder args({"memory_benchmark", "-B", "-k", "0", "-i", "1", "-r", "1",
                       "-S", "buffer-size=1,2", "-o", sweep_path.c_str()});
@@ -610,7 +585,7 @@ TEST(CpuBandwidthModeIntegrationTest, EndToEndDirectStdoutAndSweepProduceValidSc
   }
 
   // 5. Auto-calibrated run (default L1+L2+main with -b 8 -r 1) + Python verifier check.
-  const auto autocal_path = (tmp.dir / "autocal.json").string();
+  const auto autocal_path = (tmp.path() / "autocal.json").string();
   {
     ArgvBuilder args({"memory_benchmark", "-B", "-b", "8", "-r", "1", "-o",
                       autocal_path.c_str()});
@@ -623,21 +598,20 @@ TEST(CpuBandwidthModeIntegrationTest, EndToEndDirectStdoutAndSweepProduceValidSc
     EXPECT_EQ(rc, EXIT_SUCCESS) << err.str();
   }
 
-  if (std::filesystem::exists("script-examples/verify_cpu_bandwidth_result.py")) {
-    const auto v_out = (tmp.dir / "verdict.json").string();
-    EXPECT_EQ(run_python_verifier(direct_path, "--require-raw-timing", v_out),
-              0);
-    EXPECT_EQ(run_python_verifier(autocal_path, "--require-raw-timing", v_out),
-              0);
-    EXPECT_EQ(run_python_verifier(sweep_path, "--require-raw-timing", v_out),
-              0);
-    EXPECT_EQ(run_python_verifier(budget_path, "", v_out), 1);
-    std::ifstream vifs(v_out);
-    ASSERT_TRUE(vifs.is_open());
-    const auto verdict = nlohmann::ordered_json::parse(vifs);
-    EXPECT_TRUE(verdict["artifact_consistent"].get<bool>());
-    EXPECT_FALSE(verdict["run_accepted"].get<bool>());
-  }
+  ASSERT_TRUE(std::filesystem::exists("script-examples/verify_cpu_bandwidth_result.py"));
+  const auto v_out = (tmp.path() / "verdict.json").string();
+  EXPECT_EQ(run_python_verifier(direct_path, "--require-raw-timing", v_out),
+            0);
+  EXPECT_EQ(run_python_verifier(autocal_path, "--require-raw-timing", v_out),
+            0);
+  EXPECT_EQ(run_python_verifier(sweep_path, "--require-raw-timing", v_out),
+            0);
+  EXPECT_EQ(run_python_verifier(budget_path, "", v_out), 1);
+  std::ifstream vifs(v_out);
+  ASSERT_TRUE(vifs.is_open());
+  const auto verdict = nlohmann::ordered_json::parse(vifs);
+  EXPECT_TRUE(verdict["artifact_consistent"].get<bool>());
+  EXPECT_FALSE(verdict["run_accepted"].get<bool>());
 }
 
 }  // namespace

@@ -817,3 +817,33 @@ TEST(LlmMemoryOutputTest, EmitsDeduplicatedWarningsInContractOrder) {
             "Warning: LLM Mixed duration quality is above-target-single-work-unit\n"
             "Warning: LLM KV only duration quality is above-target-window\n");
 }
+
+TEST(LlmMemoryOutputTest, PrintsMultiSampleDistributionLineWhenSampleCountAtLeastTwo) {
+  LlmMemoryWorkPlan plan = make_console_plan();
+  LlmResultMetadata metadata;
+  LlmMemoryResult result;
+  result.status = LlmRunStatus::Complete;
+  result.reason_code = LlmRunnerReason::COMPLETE;
+  result.results_complete = true;
+  result.run_accepted = true;
+  auto& agg = result.aggregates[static_cast<size_t>(LlmScenario::WeightsOnly)];
+  agg.status = "available";
+  agg.accepted_measurement_ids = {0, 1, 2};
+  agg.effective_model_payload_gb_s.headline = 100.0;
+  agg.effective_model_payload_gb_s.statistics.sample_count = 3;
+  agg.effective_model_payload_gb_s.statistics.median = 100.0;
+  agg.effective_model_payload_gb_s.statistics.min = 95.0;
+  agg.effective_model_payload_gb_s.statistics.max = 105.0;
+  agg.effective_model_payload_gb_s.statistics.median_absolute_deviation = 2.0;
+  agg.effective_model_payload_gb_s.statistics.coefficient_of_variation_pct = 2.5;
+
+  testing::internal::CaptureStdout();
+  testing::internal::CaptureStderr();
+  print_llm_memory_console_report(plan, cpu_backend_evidence(), metadata, result);
+  const std::string output = testing::internal::GetCapturedStdout();
+  static_cast<void>(testing::internal::GetCapturedStderr());
+
+  EXPECT_NE(output.find("n=3, median=100.00 GB/s, min=95.00, max=105.00, CV=2.50%, MAD=2.00 GB/s"),
+            std::string::npos)
+      << output;
+}

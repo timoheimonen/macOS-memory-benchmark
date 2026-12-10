@@ -7,70 +7,22 @@
 
 #include <gtest/gtest.h>
 
-#include <sys/mman.h>
-#include <unistd.h>
-
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <thread>
 #include <vector>
 
 #include "asm/asm_functions.h"
 #include "core/config/constants.h"
-#include "core/timing/timer.h"
-
-extern "C" uint64_t verify_pattern_callee_saved_registers_asm(
-    uintptr_t function_address, uintptr_t arg0, uintptr_t arg1, uintptr_t arg2,
-    uintptr_t arg3, uintptr_t arg4, uintptr_t arg5);
+#include "test_kernel_helpers.h"
 
 namespace {
 
-constexpr std::array<size_t, 6> kTailSizes = {1, 31, 32, 511, 512, 513};
+using TestKernelHelpers::GuardedMapping;
 
-class GuardedMapping {
- public:
-  explicit GuardedMapping(size_t payload_size)
-      : page_size_(static_cast<size_t>(getpagesize())),
-        mapping_size_(page_size_ * 3) {
-    mapping_ = mmap(nullptr, mapping_size_, PROT_READ | PROT_WRITE,
-                    MAP_PRIVATE | MAP_ANON, -1, 0);
-    if (mapping_ == MAP_FAILED) {
-      mapping_ = nullptr;
-      return;
-    }
-    if (mprotect(mapping_, page_size_, PROT_NONE) != 0 ||
-        mprotect(static_cast<unsigned char*>(mapping_) + 2 * page_size_,
-                 page_size_, PROT_NONE) != 0) {
-      munmap(mapping_, mapping_size_);
-      mapping_ = nullptr;
-      return;
-    }
-    payload_ = static_cast<unsigned char*>(mapping_) + 2 * page_size_ -
-               payload_size;
-  }
-
-  ~GuardedMapping() {
-    if (mapping_ != nullptr) munmap(mapping_, mapping_size_);
-  }
-
-  GuardedMapping(const GuardedMapping&) = delete;
-  GuardedMapping& operator=(const GuardedMapping&) = delete;
-
-  unsigned char* payload() const { return payload_; }
-  unsigned char* accessible_begin() const {
-    return static_cast<unsigned char*>(mapping_) + page_size_;
-  }
-  size_t prefix_size() const {
-    return static_cast<size_t>(payload_ - accessible_begin());
-  }
-  bool valid() const { return mapping_ != nullptr; }
-
- private:
-  void* mapping_ = nullptr;
-  unsigned char* payload_ = nullptr;
-  size_t page_size_ = 0;
-  size_t mapping_size_ = 0;
-};
+constexpr std::array<size_t, 7> kTailSizes = {0, 1, 31, 32, 511, 512, 513};
 
 uint64_t expected_streaming_checksum(const unsigned char* data, size_t size) {
   const size_t vector_bytes = size - size % 32;
@@ -305,6 +257,146 @@ TEST(PatternKernelIntegrationTest, RandomCopyTouchesOnlySelectedAccesses) {
               selected ? source.payload()[index] : 0xa5u)
         << "index=" << index;
   }
+
+  // Zero accesses and null index pointer must be safe no-ops.
+  std::memset(destination.payload(), 0x5a, kPayloadSize);
+  memory_copy_random_loop_asm(destination.payload(), source.payload(), nullptr, 0);
+  for (size_t index = 0; index < kPayloadSize; ++index) {
+    EXPECT_EQ(destination.payload()[index], 0x5au);
+  }
+}
+
+TEST(PatternKernelIntegrationTest, StridedPhasedReadAndCopyHonorGuardsEdgeInputsAndIsolation) {
+  auto expected_phased_checksum = [](const unsigned char* data, size_t span, size_t stride, size_t passes,
+                                     size_t initial_phase) -> uint64_t {
+    uint64_t checksum = 0;
+    size_t phase = initial_phase;
+    for (size_t pass = 0; pass < passes; ++pass) {
+      for (size_t off = phase; off + 32 <= span; off += stride) {
+        for (size_t lane = 0; lane < 4; ++lane) {
+          uint64_t word = 0;
+          std::memcpy(&word, data + off + lane * 8, sizeof(word));
+          checksum ^= word;
+        }
+      }
+      phase += 32;
+      if (phase >= stride) {
+        phase -= stride;
+      }
+    }
+    return checksum;
+  };
+
+  constexpr size_t kSpan = 288;
+  constexpr size_t kStride = 128;
+  GuardedMapping source(kSpan);
+  GuardedMapping destination(kSpan);
+  ASSERT_TRUE(source.valid());
+  ASSERT_TRUE(destination.valid());
+  std::memset(source.accessible_begin(), 0xc7, source.prefix_size());
+  std::memset(destination.accessible_begin(), 0xd3, destination.prefix_size());
+  for (size_t i = 0; i < kSpan; ++i) {
+    source.payload()[i] = static_cast<unsigned char>((i * 43 + 9) & 0xff);
+  }
+  std::memset(destination.payload(), 0xa5, kSpan);
+  const std::vector<unsigned char> source_prefix_before(source.accessible_begin(), source.payload());
+  const std::vector<unsigned char> destination_prefix_before(destination.accessible_begin(), destination.payload());
+  const std::vector<unsigned char> source_before(source.payload(), source.payload() + kSpan);
+
+  // Zero passes with valid contract inputs must be a safe no-op.
+  EXPECT_EQ(memory_read_strided_phased_loop_asm(source.payload(), kSpan, kStride, 0, 0), 0u);
+  memory_copy_strided_phased_loop_asm(destination.payload(), source.payload(), kSpan, kStride, 0, 0);
+  for (size_t i = 0; i < kSpan; ++i) {
+    EXPECT_EQ(destination.payload()[i], 0xa5u);
+  }
+
+  // Single pass at phase 0: touches [0..31], [128..159], [256..287].
+  EXPECT_EQ(memory_read_strided_phased_loop_asm(source.payload(), kSpan, kStride, 1, 0),
+            expected_phased_checksum(source.payload(), kSpan, kStride, 1, 0));
+  memory_copy_strided_phased_loop_asm(destination.payload(), source.payload(), kSpan, kStride, 1, 0);
+  EXPECT_TRUE(std::equal(source_prefix_before.begin(), source_prefix_before.end(), source.accessible_begin()));
+  EXPECT_TRUE(
+      std::equal(destination_prefix_before.begin(), destination_prefix_before.end(), destination.accessible_begin()));
+  EXPECT_TRUE(std::equal(source_before.begin(), source_before.end(), source.payload()));
+  for (size_t i = 0; i < kSpan; ++i) {
+    const bool touched = (i % kStride) < 32;
+    EXPECT_EQ(destination.payload()[i], touched ? source.payload()[i] : 0xa5u) << "i=" << i;
+  }
+
+  // Multi-pass phase rotation and wraparound: initial_phase=96, passes=2 visits phase 96 then wraps to phase 0.
+  std::memset(destination.payload(), 0xa5, kSpan);
+  EXPECT_EQ(memory_read_strided_phased_loop_asm(source.payload(), kSpan, kStride, 2, 96),
+            expected_phased_checksum(source.payload(), kSpan, kStride, 2, 96));
+  memory_copy_strided_phased_loop_asm(destination.payload(), source.payload(), kSpan, kStride, 2, 96);
+  for (size_t i = 0; i < kSpan; ++i) {
+    const size_t mod = i % kStride;
+    const bool touched = (mod < 32) || (mod >= 96);
+    EXPECT_EQ(destination.payload()[i], touched ? source.payload()[i] : 0xa5u) << "i=" << i;
+  }
+
+  // Minimum contract span boundary: byteCount == stride + 32 right against the guard page.
+  constexpr size_t kMinStride = 64;
+  constexpr size_t kMinSpan = kMinStride + 32;
+  GuardedMapping min_src(kMinSpan);
+  GuardedMapping min_dst(kMinSpan);
+  ASSERT_TRUE(min_src.valid());
+  ASSERT_TRUE(min_dst.valid());
+  for (size_t i = 0; i < kMinSpan; ++i) {
+    min_src.payload()[i] = static_cast<unsigned char>((i * 19 + 5) & 0xff);
+  }
+  std::memset(min_dst.payload(), 0x5a, kMinSpan);
+  EXPECT_EQ(memory_read_strided_phased_loop_asm(min_src.payload(), kMinSpan, kMinStride, 2, 32),
+            expected_phased_checksum(min_src.payload(), kMinSpan, kMinStride, 2, 32));
+  memory_copy_strided_phased_loop_asm(min_dst.payload(), min_src.payload(), kMinSpan, kMinStride, 2, 32);
+  EXPECT_TRUE(std::equal(min_src.payload(), min_src.payload() + kMinSpan, min_dst.payload()));
+}
+
+TEST(StandardKernelIntegrationTest, LatencyChaseHonorsZeroRemainderAndUnrolledCounts) {
+  constexpr size_t kNodes = 16;
+  std::array<uintptr_t, kNodes> ring{};
+  for (size_t i = 0; i < kNodes; ++i) {
+    ring[i] = reinterpret_cast<uintptr_t>(&ring[(i + 1) % kNodes]);
+  }
+  for (size_t count : {size_t{0}, size_t{1}, size_t{3}, size_t{7}, size_t{8}, size_t{9}, size_t{15}, size_t{16}}) {
+    SCOPED_TRACE(count);
+    uintptr_t* end_ptr = memory_latency_chase_asm(&ring[0], count);
+    EXPECT_EQ(end_ptr, &ring[count % kNodes]);
+  }
+}
+
+TEST(StandardKernelIntegrationTest, CoreToCoreAsmRoundTripsAndZeroCountHonorContractAndAbi) {
+  alignas(64) uint32_t turn = 1;
+  core_to_core_initiator_round_trips_asm(&turn, 0, 1, 2);
+  EXPECT_EQ(turn, 1u);
+  core_to_core_responder_round_trips_asm(&turn, 0, 2, 1);
+  EXPECT_EQ(turn, 1u);
+
+  for (size_t rounds : {size_t{1}, size_t{100}}) {
+    SCOPED_TRACE(rounds);
+    alignas(64) uint32_t ping_pong_turn = 1;
+    std::thread responder([&]() {
+      core_to_core_responder_round_trips_asm(&ping_pong_turn, rounds, 2, 1);
+    });
+    core_to_core_initiator_round_trips_asm(&ping_pong_turn, rounds, 1, 2);
+    responder.join();
+    EXPECT_EQ(ping_pong_turn, 1u);
+  }
+
+  // Callee-saved register preservation for both core-to-core assembly entrypoints.
+  alignas(64) uint32_t abi_turn = 1;
+  uint64_t responder_abi = 0;
+  std::thread responder([&]() {
+    responder_abi = verify_pattern_callee_saved_registers_asm(
+        reinterpret_cast<uintptr_t>(core_to_core_responder_round_trips_asm),
+        reinterpret_cast<uintptr_t>(&abi_turn), 8, 2, 1, 0, 0);
+  });
+  const uint64_t initiator_abi = verify_pattern_callee_saved_registers_asm(
+      reinterpret_cast<uintptr_t>(core_to_core_initiator_round_trips_asm),
+      reinterpret_cast<uintptr_t>(&abi_turn), 8, 1, 2, 0, 0);
+  responder.join();
+  EXPECT_EQ(initiator_abi, 1u);
+  EXPECT_EQ(responder_abi, 1u);
+  EXPECT_EQ(abi_turn, 1u);
 }
 
 TEST(StandardKernelIntegrationTest, MainAndCacheCopiesHonorExactBoundaries) {

@@ -20,18 +20,11 @@
 
 #include <gtest/gtest.h>
 
-#include <iostream>
 #include <sstream>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 
-#include "core/audit/build_manifest.h"
-#include "core/audit/host_environment.h"
-#include "core/config/constants.h"
-#include "core_to_core/core_to_core_latency.h"
-#include "core_to_core/core_to_core_latency_internal.h"
-#include "gpu_bandwidth/gpu_backend.h"
-#include "gpu_bandwidth/gpu_bandwidth.h"
-#include "gpu_bandwidth/gpu_runner.h"
 #include "output/console/progress_reporter.h"
 
 namespace {
@@ -44,134 +37,6 @@ size_t count_utf8_codepoints(std::string_view text) {
     }
   }
   return count;
-}
-
-class ScopedCoutCapture {
- public:
-  explicit ScopedCoutCapture(std::ostream& target)
-      : previous_(std::cout.rdbuf(target.rdbuf())) {}
-  ~ScopedCoutCapture() { std::cout.rdbuf(previous_); }
-
-  ScopedCoutCapture(const ScopedCoutCapture&) = delete;
-  ScopedCoutCapture& operator=(const ScopedCoutCapture&) = delete;
-
- private:
-  std::streambuf* previous_ = nullptr;
-};
-
-class MinimalFakeGpuBackend final : public GpuBackend {
- public:
-  MinimalFakeGpuBackend() {
-    init_.status = GpuBackendStatus::Success;
-    init_.reason_code = "initialized";
-    init_.device.device_name = "Fake Apple GPU";
-    init_.device.has_unified_memory = true;
-    init_.device.required_apple7_family_supported = true;
-    init_.device.max_buffer_length = 4ULL * 1024ULL * Constants::BYTES_PER_MB;
-    init_.device.available_memory_bytes = 4ULL * 1024ULL * Constants::BYTES_PER_MB;
-    for (GpuPipelineMetadata* pipeline :
-         {&init_.device.read_pipeline, &init_.device.write_pipeline,
-          &init_.device.copy_pipeline, &init_.device.initialization_pipeline,
-          &init_.device.validation_pipeline}) {
-      pipeline->thread_execution_width = 32;
-      pipeline->max_total_threads_per_threadgroup = 1024;
-    }
-    alloc_.status = GpuBackendStatus::Success;
-    alloc_.reason_code = "allocated";
-    release_.status = GpuBackendStatus::Success;
-    release_.reason_code = "released";
-  }
-
-  GpuBackendInitialization initialize() noexcept override { return init_; }
-  GpuAllocationResult allocate_resources(const GpuAllocationRequest&) noexcept override { return alloc_; }
-  GpuEnvironmentSnapshot snapshot_environment() noexcept override {
-    GpuEnvironmentSnapshot snap;
-    snap.thermal_state = "nominal";
-    return snap;
-  }
-  GpuBackendPhaseResult run_warmup(const GpuBackendAttemptRequest&) noexcept override {
-    return {GpuBackendStatus::Success, "warmup-complete", GpuCommandStatus::Completed, {}};
-  }
-  GpuBackendPhaseResult run_precondition(const GpuBackendAttemptRequest&) noexcept override {
-    return {GpuBackendStatus::Success, "precondition-complete", GpuCommandStatus::Completed, {}};
-  }
-  GpuTimedResult run_timed(const GpuBackendAttemptRequest& request) noexcept override {
-    const GpuDualChecksum checksum = calculate_expected_gpu_timed_accumulator(request);
-    GpuTimedResult result;
-    result.status = GpuBackendStatus::Success;
-    result.reason_code = "timed-complete";
-    result.command_status = GpuCommandStatus::Completed;
-    result.gpu_start_seconds = 1.0;
-    result.gpu_end_seconds = 1.2;
-    result.gpu_elapsed_seconds = 0.2;
-    result.host_wall_seconds = 0.21;
-    result.expected_accumulator = checksum;
-    result.actual_accumulator = checksum;
-    return result;
-  }
-  GpuValidationResult run_validation(const GpuBackendAttemptRequest&,
-                                     const GpuTimedResult& timed) noexcept override {
-    GpuValidationResult result;
-    result.status = GpuBackendStatus::Success;
-    result.reason_code = "validation-passed";
-    result.command_status = GpuCommandStatus::Completed;
-    result.validation_status = GpuValidationStatus::Passed;
-    result.expected_final_checksum = timed.expected_accumulator;
-    result.actual_final_checksum = timed.expected_accumulator;
-    return result;
-  }
-  GpuBackendPhaseResult readback_last_output(std::vector<uint8_t>&) noexcept override {
-    return {GpuBackendStatus::Success, "ok", GpuCommandStatus::Completed, {}};
-  }
-  GpuAllocationResult release_resources() noexcept override { return release_; }
-
- private:
-  GpuBackendInitialization init_;
-  GpuAllocationResult alloc_;
-  GpuAllocationResult release_;
-};
-
-CoreToCoreRunnerTestHooks make_fake_c2c_hooks() {
-  CoreToCoreRunnerTestHooks hooks;
-  hooks.timebase_override = mach_timebase_info_data_t{125, 3};
-  hooks.capture_environment = []() {
-    return AuditHostEnvironmentSnapshot{"nominal", true, false, 16ULL * 1024ULL * 1024ULL * 1024ULL};
-  };
-  hooks.build_manifest = []() {
-    return build_provenance_manifest_json(
-        R"({"manifest_version":1,"status":"complete","reason_code":"complete","git_commit":"deadbeef","git_dirty":false,"compiler":"clang++","compile_flags":"-std=c++17","link_flags":"","target_arch":"arm64","sdk":"macosx","min_os":"26.0"})",
-        std::string(64, 'b'));
-  };
-  hooks.elapsed_seconds = []() { return 1.0; };
-  hooks.utc_timestamp = []() { return "2026-01-01T00:00:00Z"; };
-  hooks.stop_requested = []() { return false; };
-  hooks.execute_scenario_override = [](const ScenarioDescriptor& scenario,
-                                       const CoreToCoreWorkPlan& work_plan,
-                                       int sample_count,
-                                       ScenarioMeasurement& out_measurement) {
-    out_measurement = ScenarioMeasurement{};
-    out_measurement.status = CoreToCoreMeasurementStatus::Measured;
-    out_measurement.initiator_hint = {true, 0, scenario.apply_affinity, scenario.apply_affinity, 0,
-                                      scenario.initiator_affinity_tag};
-    out_measurement.responder_hint = {true, 0, scenario.apply_affinity, scenario.apply_affinity, 0,
-                                      scenario.responder_affinity_tag};
-    if (!work_plan.calibrated) {
-      out_measurement.headline_elapsed_seconds = 0.010;
-      out_measurement.round_trip_ns = 100.0;
-      out_measurement.headline_cpu_raw = MachTimingSnapshot{1000, 241000, 240000, 125, 3};
-      return true;
-    }
-    out_measurement.headline_elapsed_seconds = 0.250;
-    out_measurement.round_trip_ns = 100.0;
-    out_measurement.duration_quality = "within-target-window";
-    out_measurement.headline_cpu_raw = MachTimingSnapshot{500000, 6500000, 6000000, 125, 3};
-    for (int i = 0; i < sample_count; ++i) {
-      out_measurement.sample_window_delta_ticks.push_back(24000u);
-      out_measurement.samples_ns.push_back(100.0);
-    }
-    return true;
-  };
-  return hooks;
 }
 
 }  // namespace
@@ -341,81 +206,62 @@ TEST(ProgressReporterTest, WidthTruncationIsUtf8SafeAndClearErasesFullWidth) {
   reporter.indeterminate(ProgressPhase::Preparing, "x");
   const std::string second = output.str();
   EXPECT_EQ(count_utf8_codepoints(second.substr(1)), 30U);
+  const std::string second_body = second.substr(1);
+  const size_t trimmed_end = second_body.find_last_not_of(' ');
+  ASSERT_NE(trimmed_end, std::string::npos);
+  const size_t visible_second_width = count_utf8_codepoints(second_body.substr(0, trimmed_end + 1));
+  EXPECT_LT(visible_second_width, 30U);
 
   output.str("");
   reporter.clear();
   reporter.clear();
   const std::string cleared = output.str();
-  EXPECT_FALSE(cleared.empty());
-  EXPECT_EQ(cleared.front(), '\r');
-  EXPECT_EQ(cleared.back(), '\r');
+  EXPECT_EQ(cleared, "\r" + std::string(visible_second_width, ' ') + "\r");
 }
 
-TEST(ProgressReporterTest, CoreToCoreRunnerProgressHookContract) {
-  CoreToCoreLatencyConfig config;
-  config.loop_count = 1;
-  config.latency_sample_count = 1;
+TEST(ProgressReporterTest, HandlesDurationClampsTinyWidthUtf8EmptyDetailAndStreamErrors) {
+  {
+    SCOPED_TRACE("duration-clamps-and-empty-detail");
+    std::ostringstream output;
+    double now = -5.0;
+    ProgressReporter reporter(output, true, [&]() { return now; }, 80, 0.0);
+    reporter.indeterminate(ProgressPhase::Preparing, "");
+    now = 400000.0;
+    reporter.indeterminate(ProgressPhase::Preparing, "");
+    reporter.phase_step(ProgressPhase::Calibrating, 1, 2, "");
+    reporter.start_determinate(2, false, ProgressPhase::Measuring);
+    reporter.update(1, 2, "");
+    const std::string text = output.str();
+    EXPECT_NE(text.find("00:00"), std::string::npos);
+    EXPECT_NE(text.find("99:59:59"), std::string::npos);
+  }
 
   {
-    std::ostringstream captured_stdout;
-    ScopedCoutCapture cout_guard(captured_stdout);
-    std::ostringstream progress_out;
+    SCOPED_TRACE("tiny-width-and-multibyte-utf8-truncation");
+    std::ostringstream output;
     double now = 0.0;
-    ProgressReporter progress(progress_out, true, [&]() {
-      now += 0.25;
-      return now;
-    });
-    CoreToCoreRunnerTestHooks hooks = make_fake_c2c_hooks();
-    hooks.progress = &progress;
-    nlohmann::ordered_json json;
-    EXPECT_EQ(run_core_to_core_latency_with_hooks(config, nullptr, &json, &hooks),
-              EXIT_SUCCESS);
-    EXPECT_EQ(captured_stdout.str().find("[Loop 1/"), std::string::npos);
-    EXPECT_NE(progress_out.str().find("Calibrating"), std::string::npos);
-    EXPECT_NE(progress_out.str().find("Loop 1/1"), std::string::npos);
-    EXPECT_EQ(progress_out.str().back(), '\r');
+    ProgressReporter tiny(output, true, [&]() { return now; }, 3, 0.0);
+    tiny.indeterminate(ProgressPhase::Preparing, "abcdef");
+    EXPECT_LE(count_utf8_codepoints(output.str().substr(1)), 3U);
+
+    output.str("");
+    ProgressReporter narrow(output, true, [&]() { return now; }, 22, 0.0);
+    narrow.indeterminate(ProgressPhase::Preparing, "ääääääääääääääääääää");
+    const std::string line = output.str().substr(1);
+    EXPECT_LE(count_utf8_codepoints(line), 22U);
+    EXPECT_NE(line.find("..."), std::string::npos);
   }
 
   {
-    std::ostringstream captured_stdout;
-    ScopedCoutCapture cout_guard(captured_stdout);
-    CoreToCoreRunnerTestHooks hooks = make_fake_c2c_hooks();
-    nlohmann::ordered_json json;
-    EXPECT_EQ(run_core_to_core_latency_with_hooks(config, nullptr, &json, &hooks),
-              EXIT_SUCCESS);
-    EXPECT_NE(captured_stdout.str().find("[Loop 1/"), std::string::npos);
+    SCOPED_TRACE("throwing-stream-contained");
+    struct ThrowingBuf : std::streambuf {
+      int_type overflow(int_type) override { throw std::runtime_error("broken stderr"); }
+    } bad_buf;
+    std::ostream bad_out(&bad_buf);
+    bad_out.exceptions(std::ios::badbit | std::ios::failbit);
+    double now = 0.0;
+    ProgressReporter reporter(bad_out, true, [&]() { return now; }, 80, 0.0);
+    EXPECT_NO_THROW(reporter.indeterminate(ProgressPhase::Preparing, "work"));
+    EXPECT_NO_THROW(reporter.clear());
   }
-}
-
-TEST(ProgressReporterTest, GpuRunnerProgressHookContract) {
-  GpuBandwidthConfig config;
-  config.buffer_size_bytes = 64ULL * Constants::BYTES_PER_MB;
-  config.loop_count = 1;
-  config.iterations = 1;
-  config.user_specified_iterations = true;
-
-  MinimalFakeGpuBackend backend;
-  GpuRunResult result;
-  std::ostringstream progress_out;
-  double now = 0.0;
-  ProgressReporter progress(progress_out, true, [&]() {
-    now += 0.25;
-    return now;
-  });
-  GpuRunnerTestHooks hooks;
-  hooks.stop_requested = []() { return false; };
-  hooks.build_manifest = []() {
-    return build_provenance_manifest_json(
-        R"({"manifest_version":1,"status":"complete","reason_code":"complete","git_commit":"deadbeef","git_dirty":false,"compiler":"clang++","compile_flags":"-std=c++17","link_flags":"","target_arch":"arm64","sdk":"macosx","min_os":"26.0"})",
-        std::string(64, 'b'));
-  };
-  hooks.progress = &progress;
-
-  EXPECT_EQ(run_gpu_bandwidth_suite(config, backend, result, hooks),
-            EXIT_SUCCESS);
-  const std::string text = progress_out.str();
-  EXPECT_NE(text.find("Initializing Metal GPU"), std::string::npos);
-  EXPECT_NE(text.find("Allocating GPU buffers"), std::string::npos);
-  EXPECT_NE(text.find("Loop 1/1 | GPU Read"), std::string::npos);
-  EXPECT_EQ(text.back(), '\r');
 }

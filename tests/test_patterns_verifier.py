@@ -779,6 +779,8 @@ class PatternsVerifierTests(unittest.TestCase):
             ("calibration-invalid", mutate_explicit_multi_warmup, False),
             ("metric-null", lambda d: d["measurements"][0]["execution"]["timing"].update(diagnostic_elapsed_seconds=0.123), False),
             ("plan-invalid", lambda d: d["resolved_plan"].update(valid=False), False),
+            ("unsupported-plan-limit", lambda d: d["resolved_plan"].update(operation_plans=[d["resolved_plan"]["operation_plans"][0]] * 4097), True),
+            ("unsupported-measurement-limit", lambda d: d.update(measurements=[d["measurements"][0]] * 100001), True),
         ]
         for idx, (reason, mutate, unsup) in enumerate(cases):
             with self.subTest(idx=idx, reason=reason):
@@ -796,7 +798,7 @@ class PatternsVerifierTests(unittest.TestCase):
         self.assert_reason(skipped_agg, "aggregate-status-mismatch", False)
 
     def test_strict_json_cli_limits_random_cap_and_binary_binding(self):
-        with tempfile.TemporaryDirectory(prefix="patterns-verifier-") as directory:
+        with tempfile.TemporaryDirectory(prefix="patterns-verifier-", dir="/tmp") as directory:
             d = Path(directory)
             p = d / "input.json"
             p.write_text('{"schema_version":1,"schema_version":1}')
@@ -870,6 +872,16 @@ class PatternsVerifierTests(unittest.TestCase):
             doc["build_manifest"]["status"] = "partial"
             self.assert_reason(doc, "binary-hash-unavailable", binary=bin_path)
 
+            # Verify stdin ('-') CLI transport.
+            stdin_res = subprocess.run(
+                [sys.executable, str(ROOT / "script-examples/verify_patterns_result.py"), "-"],
+                input=json.dumps(load_fixture(COMPLETE_FIXTURE)),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(stdin_res.returncode, 0, stdin_res.stdout + stdin_res.stderr)
+            self.assertTrue(json.loads(stdin_res.stdout)["run_accepted"])
+
     @staticmethod
     def _strip_cli_flag(argv, flag):
         out = list(argv)
@@ -927,7 +939,7 @@ class PatternsVerifierTests(unittest.TestCase):
         self.assertTrue(verdict["run_accepted"])
         self.assertEqual(verdict["artifact_kind"], "patterns_sweep")
 
-        with tempfile.NamedTemporaryFile() as bin_file:
+        with tempfile.NamedTemporaryFile(dir="/tmp") as bin_file:
             bin_file.write(b"patterns-sweep-binary")
             bin_file.flush()
             digest = hashlib.sha256(b"patterns-sweep-binary").hexdigest()
@@ -1622,7 +1634,7 @@ class PatternsVerifierTests(unittest.TestCase):
 
         bin_path = ROOT / "memory_benchmark"
         if bin_path.is_file():
-            with tempfile.TemporaryDirectory(prefix="patterns-preflight-") as directory:
+            with tempfile.TemporaryDirectory(prefix="patterns-preflight-", dir="/tmp") as directory:
                 d = Path(directory)
                 for name, cli_args, expected_reason in (
                     ("work_cap", ["-P", "-b", "10", "-t", "1", "-i", "10000", "-r", "1"], "work-cap-exceeded"),

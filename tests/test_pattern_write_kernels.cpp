@@ -25,10 +25,7 @@
 #include <vector>
 
 #include "asm/asm_functions.h"
-
-extern "C" uint64_t verify_pattern_callee_saved_registers_asm(
-    uintptr_t function_address, uintptr_t arg0, uintptr_t arg1, uintptr_t arg2,
-    uintptr_t arg3, uintptr_t arg4, uintptr_t arg5);
+#include "test_kernel_helpers.h"
 
 // Test-only AAPCS64 probe. It seeds x19-x29 and the preserved low 64 bits of
 // d8-d15, calls a pattern kernel with up to six integer arguments, and returns
@@ -171,57 +168,7 @@ _verify_pattern_callee_saved_registers_asm:
 namespace {
 
 using PatternWriteKernel = void (*)(void*, size_t, uint64_t);
-
-class PatternGuardedMapping {
- public:
-  explicit PatternGuardedMapping(size_t payload_size)
-      : page_size_(static_cast<size_t>(getpagesize())),
-        accessible_pages_(std::max<size_t>(
-            1, (payload_size + page_size_ - 1) / page_size_)),
-        mapping_size_(page_size_ * (accessible_pages_ + 2)) {
-    mapping_ = mmap(nullptr, mapping_size_, PROT_READ | PROT_WRITE,
-                    MAP_PRIVATE | MAP_ANON, -1, 0);
-    if (mapping_ == MAP_FAILED) {
-      mapping_ = nullptr;
-      return;
-    }
-    if (mprotect(mapping_, page_size_, PROT_NONE) != 0 ||
-        mprotect(static_cast<unsigned char*>(mapping_) +
-                     (accessible_pages_ + 1) * page_size_,
-                 page_size_, PROT_NONE) != 0) {
-      munmap(mapping_, mapping_size_);
-      mapping_ = nullptr;
-      return;
-    }
-    payload_ = static_cast<unsigned char*>(mapping_) +
-               (accessible_pages_ + 1) * page_size_ - payload_size;
-  }
-
-  ~PatternGuardedMapping() {
-    if (mapping_ != nullptr) {
-      munmap(mapping_, mapping_size_);
-    }
-  }
-
-  PatternGuardedMapping(const PatternGuardedMapping&) = delete;
-  PatternGuardedMapping& operator=(const PatternGuardedMapping&) = delete;
-
-  unsigned char* payload() const { return payload_; }
-  unsigned char* accessible_begin() const {
-    return static_cast<unsigned char*>(mapping_) + page_size_;
-  }
-  size_t prefix_size() const {
-    return static_cast<size_t>(payload_ - accessible_begin());
-  }
-  bool valid() const { return mapping_ != nullptr; }
-
- private:
-  void* mapping_ = nullptr;
-  unsigned char* payload_ = nullptr;
-  size_t page_size_ = 0;
-  size_t accessible_pages_ = 0;
-  size_t mapping_size_ = 0;
-};
+using PatternGuardedMapping = TestKernelHelpers::GuardedMapping;
 
 class PatternFrontGuardedMapping {
  public:
@@ -362,17 +309,17 @@ void verify_pattern_kernel_callee_saved_registers(PatternWriteKernel kernel,
 
 }  // namespace
 
-TEST(PatternWriteKernelTest, NonTemporalPatternWriteExactBytesAndGuards) {
+TEST(PatternWriteKernelIntegrationTest, NonTemporalPatternWriteExactBytesAndGuards) {
   verify_pattern_kernel_on_guarded_sizes(memory_write_pattern_loop_asm,
                                          "memory_write_pattern_loop_asm");
 }
 
-TEST(PatternWriteKernelTest, CachePatternWriteExactBytesAndGuards) {
+TEST(PatternWriteKernelIntegrationTest, CachePatternWriteExactBytesAndGuards) {
   verify_pattern_kernel_on_guarded_sizes(memory_write_cache_pattern_loop_asm,
                                          "memory_write_cache_pattern_loop_asm");
 }
 
-TEST(PatternWriteKernelTest, ReversePatternWriteExactBytesAndGuards) {
+TEST(PatternWriteKernelIntegrationTest, ReversePatternWriteExactBytesAndGuards) {
   verify_pattern_kernel_on_guarded_sizes(
       memory_write_reverse_pattern_loop_asm,
       "memory_write_reverse_pattern_loop_asm");
@@ -403,7 +350,7 @@ TEST(PatternWriteKernelTest, ReversePatternWriteExactBytesAndGuards) {
   }
 }
 
-TEST(PatternWriteKernelTest, UnalignedDestinationsPreserveSurroundingSentinels) {
+TEST(PatternWriteKernelIntegrationTest, UnalignedDestinationsPreserveSurroundingSentinels) {
   verify_pattern_kernel_on_unaligned_offsets(memory_write_pattern_loop_asm,
                                              "memory_write_pattern_loop_asm");
   verify_pattern_kernel_on_unaligned_offsets(memory_write_cache_pattern_loop_asm,
@@ -413,7 +360,7 @@ TEST(PatternWriteKernelTest, UnalignedDestinationsPreserveSurroundingSentinels) 
       "memory_write_reverse_pattern_loop_asm");
 }
 
-TEST(PatternWriteKernelTest, PreservesAapcs64CalleeSavedRegisters) {
+TEST(PatternWriteKernelIntegrationTest, PreservesAapcs64CalleeSavedRegisters) {
   verify_pattern_kernel_callee_saved_registers(memory_write_pattern_loop_asm,
                                                "memory_write_pattern_loop_asm");
   verify_pattern_kernel_callee_saved_registers(memory_write_cache_pattern_loop_asm,
@@ -423,7 +370,7 @@ TEST(PatternWriteKernelTest, PreservesAapcs64CalleeSavedRegisters) {
       "memory_write_reverse_pattern_loop_asm");
 }
 
-TEST(PatternWriteKernelTest, StridedPhasedPatternWriteGuardsEdgeInputs) {
+TEST(PatternWriteKernelIntegrationTest, StridedPhasedPatternWriteGuardsEdgeInputs) {
   constexpr size_t kSpan = 256;
   PatternGuardedMapping mapping(kSpan);
   ASSERT_TRUE(mapping.valid());
@@ -454,7 +401,7 @@ TEST(PatternWriteKernelTest, StridedPhasedPatternWriteGuardsEdgeInputs) {
   reset_and_verify_untouched(kSpan, 64, 1, 96);   // initial_phase > stride
 }
 
-TEST(PatternWriteKernelTest, StridedPhasedPatternWriteExactBytesAndIsolation) {
+TEST(PatternWriteKernelIntegrationTest, StridedPhasedPatternWriteExactBytesAndIsolation) {
   struct StrideCase {
     size_t stride;
     size_t span;
@@ -527,7 +474,7 @@ TEST(PatternWriteKernelTest, StridedPhasedPatternWriteExactBytesAndIsolation) {
   }
 }
 
-TEST(PatternWriteKernelTest, Strided2MiBPhasedPatternWriteAndPhaseWrapIsolation) {
+TEST(PatternWriteKernelIntegrationTest, Strided2MiBPhasedPatternWriteAndPhaseWrapIsolation) {
   constexpr size_t kStride2MiB = 2097152;
   constexpr size_t kSpan2MiBPlus32 = kStride2MiB + 32;
   constexpr size_t kInitialPhase = kStride2MiB - 32;
@@ -570,7 +517,7 @@ TEST(PatternWriteKernelTest, Strided2MiBPhasedPatternWriteAndPhaseWrapIsolation)
   EXPECT_EQ(ok, 1u);
 }
 
-TEST(PatternWriteKernelTest, StridedPhasedPatternWriteUnalignedAndCalleeSaved) {
+TEST(PatternWriteKernelIntegrationTest, StridedPhasedPatternWriteUnalignedAndCalleeSaved) {
   constexpr uint64_t kPattern = 0x1122334455667788ULL;
   constexpr size_t kHeadPad = 16;
   constexpr size_t kTailPad = 16;
@@ -619,7 +566,7 @@ TEST(PatternWriteKernelTest, StridedPhasedPatternWriteUnalignedAndCalleeSaved) {
   }
 }
 
-TEST(PatternWriteKernelTest, RandomPatternWriteGuardsAndExactBytes) {
+TEST(PatternWriteKernelIntegrationTest, RandomPatternWriteGuardsAndExactBytes) {
   constexpr size_t kPayloadSize = 256;
   PatternGuardedMapping mapping(kPayloadSize);
   ASSERT_TRUE(mapping.valid());
@@ -680,7 +627,7 @@ TEST(PatternWriteKernelTest, RandomPatternWriteGuardsAndExactBytes) {
   }
 }
 
-TEST(PatternWriteKernelTest, RandomPatternWriteUnalignedAndCalleeSaved) {
+TEST(PatternWriteKernelIntegrationTest, RandomPatternWriteUnalignedAndCalleeSaved) {
   constexpr uint64_t kPattern = 0x1122334455667788ULL;
   constexpr size_t kHeadPad = 16;
   constexpr size_t kTailPad = 16;

@@ -770,7 +770,7 @@ For manual validation, prefer several loops and inspect:
 | `script-examples/cpu_verify_common.py` | Shared strict JSON, Mach timing, statistics, manifest, environment, and sweep checks |
 | `tests/test_cli_parser.cpp` | Shared CLI option parser and `--option=value` coverage |
 | `tests/test_core_to_core_cli.cpp` | CLI (`--latency-samples 0`) and sweep/conflict validation coverage |
-| `tests/test_core_to_core_messages.cpp` | Console message contract coverage |
+| `tests/test_messages.cpp` (`CoreToCoreMessagesTest`) | Console message contract coverage |
 | `tests/test_core_to_core_runner.cpp` | Calibration, schedule, `CoreToCoreRunnerTestHooks`, bounded checkpoints, and hardware integration coverage |
 | `tests/test_json_schema.cpp` | Core-to-core schema-3 and audit-trail coverage |
 | `tests/test_sweep_runner.cpp` | `classify_core_to_core_completion()` schema-3 coverage |

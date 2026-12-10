@@ -24,15 +24,14 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <string>
-#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -42,8 +41,11 @@
 #include "core/config/constants.h"
 #include "core/timing/timer.h"
 #include "core_to_core/core_to_core_latency_internal.h"
+#include "core_to_core/core_to_core_sweep_runner.h"
 #include "output/console/messages/messages_api.h"
+#include "output/console/progress_reporter.h"
 #include "output/json/json_output/json_output_session.h"
+#include "test_temp_paths.h"
 #include "test_timer_system_calls.h"
 
 namespace {
@@ -54,28 +56,13 @@ using ScopedDeterministicTimerSystemCalls = test_timer_system_calls::ScopedTimer
 
 class TemporaryRunnerJsonFile {
  public:
-  explicit TemporaryRunnerJsonFile(const std::string& stem) {
-    static std::atomic<unsigned long> sequence{0};
-    path_ = std::filesystem::path("/tmp") /
-            ("membenchmark_c2c_runner_" + stem + "_" + std::to_string(::getpid()) + "_" +
-             std::to_string(sequence.fetch_add(1)) + ".json");
-    std::error_code ignored;
-    std::filesystem::remove(path_, ignored);
-    std::filesystem::remove(path_.string() + ".tmp", ignored);
-  }
-
-  ~TemporaryRunnerJsonFile() {
-    std::error_code ignored;
-    std::filesystem::remove(path_, ignored);
-    std::filesystem::remove(path_.string() + ".tmp", ignored);
-  }
-
-  TemporaryRunnerJsonFile(const TemporaryRunnerJsonFile&) = delete;
-  TemporaryRunnerJsonFile& operator=(const TemporaryRunnerJsonFile&) = delete;
+  explicit TemporaryRunnerJsonFile(const std::string& stem)
+      : dir_("membenchmark_c2c_runner_" + stem), path_(dir_.path() / (stem + ".json")) {}
 
   const std::filesystem::path& path() const { return path_; }
 
  private:
+  TestTempPaths::ScopedTempDir dir_;
   std::filesystem::path path_;
 };
 
@@ -155,6 +142,19 @@ TEST(CoreToCoreRunnerTest, WorkPlanUsesDurationTargetsFromExcludedPilot) {
   EXPECT_EQ(plan.headline_round_trips, 2500000u);
   EXPECT_EQ(plan.sample_window_round_trips, 10000u);
 
+  // Slow pilot clamps to minimum floor; ultra-fast pilot clamps to maximum cap.
+  CoreToCoreWorkPlan floor_plan;
+  ASSERT_TRUE(build_core_to_core_work_plan(10.0, floor_plan));
+  EXPECT_EQ(floor_plan.warmup_round_trips, Constants::CORE_TO_CORE_WARMUP_ROUND_TRIPS);
+  EXPECT_EQ(floor_plan.headline_round_trips, Constants::CORE_TO_CORE_HEADLINE_ROUND_TRIPS);
+  EXPECT_EQ(floor_plan.sample_window_round_trips, Constants::CORE_TO_CORE_SAMPLE_WINDOW_ROUND_TRIPS);
+
+  CoreToCoreWorkPlan ceiling_plan;
+  ASSERT_TRUE(build_core_to_core_work_plan(1e-7, ceiling_plan));
+  EXPECT_EQ(ceiling_plan.warmup_round_trips, Constants::CORE_TO_CORE_MAX_ROUND_TRIPS);
+  EXPECT_EQ(ceiling_plan.headline_round_trips, Constants::CORE_TO_CORE_MAX_ROUND_TRIPS);
+  EXPECT_EQ(ceiling_plan.sample_window_round_trips, Constants::CORE_TO_CORE_MAX_ROUND_TRIPS);
+
   for (double invalid_pilot : {0.0, -1.0, std::numeric_limits<double>::quiet_NaN(),
                                std::numeric_limits<double>::infinity()}) {
     SCOPED_TRACE(invalid_pilot);
@@ -213,6 +213,9 @@ TEST(CoreToCoreRunnerTest, DurationQualityIncludesExactWindowBoundaries) {
   EXPECT_EQ(classify_core_to_core_duration_quality(maximum), "within-target-window");
   EXPECT_EQ(classify_core_to_core_duration_quality(std::nextafter(maximum, std::numeric_limits<double>::infinity())),
             "above-target-window");
+  EXPECT_EQ(classify_core_to_core_duration_quality(0.0), "invalid-elapsed");
+  EXPECT_EQ(classify_core_to_core_duration_quality(-0.5), "invalid-elapsed");
+  EXPECT_EQ(classify_core_to_core_duration_quality(std::numeric_limits<double>::quiet_NaN()), "invalid-elapsed");
 }
 
 TEST(CoreToCoreRunnerTest, ScenarioOrderRotatesAcrossLoops) {
@@ -275,15 +278,58 @@ TEST(CoreToCoreRunnerTest, LoopRecordSampleRangesCountOnlySamplesAppendedToPool)
   EXPECT_EQ(core_to_core_measurement_status_to_string(CoreToCoreMeasurementStatus::NotRun), std::string("not_run"));
 }
 
-TEST(CoreToCoreRunnerTest, BoundedSnapshotIntervalMatchesPolicy) {
-  EXPECT_EQ(calculate_bounded_snapshot_interval_loops(0), 1u);
-  EXPECT_EQ(calculate_bounded_snapshot_interval_loops(1), 1u);
-  EXPECT_EQ(calculate_bounded_snapshot_interval_loops(8), 1u);
-  EXPECT_EQ(calculate_bounded_snapshot_interval_loops(9), 2u);
-  EXPECT_EQ(calculate_bounded_snapshot_interval_loops(16), 2u);
-  EXPECT_EQ(calculate_bounded_snapshot_interval_loops(17), 3u);
-  EXPECT_EQ(calculate_bounded_snapshot_interval_loops(std::numeric_limits<size_t>::max()),
-            std::numeric_limits<size_t>::max() / 8 + 1);
+TEST(CoreToCoreRunnerTest, SweepRunCountComputesCartesianProductAndHandlesEmpty) {
+  CoreToCoreLatencyConfig config;
+  EXPECT_EQ(calculate_core_to_core_sweep_run_count(config), 1u);
+
+  config.run_sweep = true;
+  config.sweep_specs.push_back(CoreToCoreSweepSpec{
+      CoreToCoreSweepParameter::Count, "count", {CoreToCoreSweepValue{"1", 1}, CoreToCoreSweepValue{"2", 2}}});
+  config.sweep_specs.push_back(CoreToCoreSweepSpec{
+      CoreToCoreSweepParameter::LatencySamples,
+      "latency-samples",
+      {CoreToCoreSweepValue{"0", 0}, CoreToCoreSweepValue{"2", 2}, CoreToCoreSweepValue{"4", 4}},
+  });
+  EXPECT_EQ(calculate_core_to_core_sweep_run_count(config), 6u);
+
+  config.sweep_specs.push_back(CoreToCoreSweepSpec{CoreToCoreSweepParameter::Count, "empty", {}});
+  EXPECT_EQ(calculate_core_to_core_sweep_run_count(config), 0u);
+}
+
+TEST(CoreToCoreRunnerTest, ProgressHookContractSuppressesLoopStdoutAndEmitsProgress) {
+  CoreToCoreLatencyConfig config;
+  config.loop_count = 1;
+  config.latency_sample_count = 1;
+
+  {
+    std::ostringstream progress_out;
+    double now = 0.0;
+    ProgressReporter progress(progress_out, true, [&]() {
+      now += 0.25;
+      return now;
+    });
+    CoreToCoreRunnerTestHooks hooks = make_deterministic_runner_hooks();
+    hooks.progress = &progress;
+    nlohmann::ordered_json json;
+    testing::internal::CaptureStdout();
+    const int rc = run_core_to_core_latency_with_hooks(config, nullptr, &json, &hooks);
+    const std::string captured_stdout = testing::internal::GetCapturedStdout();
+    EXPECT_EQ(rc, EXIT_SUCCESS);
+    EXPECT_EQ(captured_stdout.find("[Loop 1/"), std::string::npos);
+    EXPECT_NE(progress_out.str().find("Calibrating"), std::string::npos);
+    EXPECT_NE(progress_out.str().find("Loop 1/1"), std::string::npos);
+    EXPECT_EQ(progress_out.str().back(), '\r');
+  }
+
+  {
+    CoreToCoreRunnerTestHooks hooks = make_deterministic_runner_hooks();
+    nlohmann::ordered_json json;
+    testing::internal::CaptureStdout();
+    const int rc = run_core_to_core_latency_with_hooks(config, nullptr, &json, &hooks);
+    const std::string captured_stdout = testing::internal::GetCapturedStdout();
+    EXPECT_EQ(rc, EXIT_SUCCESS);
+    EXPECT_NE(captured_stdout.find("[Loop 1/"), std::string::npos);
+  }
 }
 
 TEST(CoreToCoreRunnerTest, HookedRunnerCapturesMachTimingAndZeroLatencySamples) {
@@ -399,39 +445,39 @@ TEST(CoreToCoreRunnerTest, HookedRunnerBoundedCheckpointsAndWriteCounts) {
   }
 }
 
-TEST(CoreToCoreRunnerTest, HookedRunnerFileAndStdoutSessionsAndSweepCollection) {
+TEST(CoreToCoreRunnerIntegrationTest, HookedRunnerFileSessionPersistsCheckpointsIntegration) {
   const CoreToCoreRunnerTestHooks hooks = make_deterministic_runner_hooks(125, 3);
+  const TemporaryRunnerJsonFile file("file_session");
+  CoreToCoreLatencyConfig config;
+  config.loop_count = 3;
+  config.latency_sample_count = 1;
+  config.output_file = file.path().string();
 
-  {
-    SCOPED_TRACE("file-session");
-    const TemporaryRunnerJsonFile file("file_session");
-    CoreToCoreLatencyConfig config;
-    config.loop_count = 3;
-    config.latency_sample_count = 1;
-    config.output_file = file.path().string();
+  JsonOutputSession session(make_json_output_target(config.output_file, JsonFilePathPolicy::PreserveRaw));
+  testing::internal::CaptureStdout();
+  testing::internal::CaptureStderr();
+  const int exit_code = run_core_to_core_latency_with_hooks(config, &session, nullptr, &hooks);
+  const std::string stderr_output = testing::internal::GetCapturedStderr();
+  const std::string stdout_output = testing::internal::GetCapturedStdout();
 
-    JsonOutputSession session(make_json_output_target(config.output_file, JsonFilePathPolicy::PreserveRaw));
-    testing::internal::CaptureStdout();
-    testing::internal::CaptureStderr();
-    const int exit_code = run_core_to_core_latency_with_hooks(config, &session, nullptr, &hooks);
-    const std::string stderr_output = testing::internal::GetCapturedStderr();
-    const std::string stdout_output = testing::internal::GetCapturedStdout();
+  ASSERT_EQ(exit_code, EXIT_SUCCESS) << stderr_output;
+  EXPECT_EQ(session.file_writer_attempts(), 3u);
+  EXPECT_EQ(session.successful_file_writes(), 3u);
+  const std::string saved_msg = Messages::msg_results_saved_to(config.output_file);
+  const size_t first_pos = stdout_output.find(saved_msg);
+  ASSERT_NE(first_pos, std::string::npos);
+  EXPECT_EQ(stdout_output.find(saved_msg, first_pos + 1), std::string::npos);
 
-    ASSERT_EQ(exit_code, EXIT_SUCCESS) << stderr_output;
-    EXPECT_EQ(session.file_writer_attempts(), 3u);
-    EXPECT_EQ(session.successful_file_writes(), 3u);
-    const std::string saved_msg = Messages::msg_results_saved_to(config.output_file);
-    const size_t first_pos = stdout_output.find(saved_msg);
-    ASSERT_NE(first_pos, std::string::npos);
-    EXPECT_EQ(stdout_output.find(saved_msg, first_pos + 1), std::string::npos);
+  const nlohmann::json disk_json = read_json_file(file.path());
+  EXPECT_EQ(disk_json["schema_version"], 3);
+  EXPECT_EQ(disk_json["checkpoint_lifecycle"]["current_request"], "terminal");
+  EXPECT_EQ(disk_json["checkpoint_lifecycle"]["prior_file_writer_attempts"], 2u);
+  EXPECT_EQ(disk_json["checkpoint_lifecycle"]["prior_successful_file_writes"], 2u);
+  EXPECT_TRUE(disk_json["run_accepted"].get<bool>());
+}
 
-    const nlohmann::json disk_json = read_json_file(file.path());
-    EXPECT_EQ(disk_json["schema_version"], 3);
-    EXPECT_EQ(disk_json["checkpoint_lifecycle"]["current_request"], "terminal");
-    EXPECT_EQ(disk_json["checkpoint_lifecycle"]["prior_file_writer_attempts"], 2u);
-    EXPECT_EQ(disk_json["checkpoint_lifecycle"]["prior_successful_file_writes"], 2u);
-    EXPECT_TRUE(disk_json["run_accepted"].get<bool>());
-  }
+TEST(CoreToCoreRunnerTest, HookedRunnerStdoutSessionAndSweepCollection) {
+  const CoreToCoreRunnerTestHooks hooks = make_deterministic_runner_hooks(125, 3);
 
   {
     SCOPED_TRACE("stdout-session");
@@ -775,7 +821,7 @@ TEST(CoreToCoreRunnerTest, HookedRunnerHandlesInterruptionAndOrderBalance) {
   }
 }
 
-TEST(CoreToCoreRunnerTest, InitiatorStartupFailureCleansUpResponderIntegration) {
+TEST(CoreToCoreRunnerIntegrationTest, InitiatorStartupFailureCleansUpResponderIntegration) {
   const ScenarioDescriptor scenario = {
       Constants::CORE_TO_CORE_SCENARIO_NO_AFFINITY,
       Constants::CORE_TO_CORE_AFFINITY_HINT_DISABLED,
@@ -790,7 +836,7 @@ TEST(CoreToCoreRunnerTest, InitiatorStartupFailureCleansUpResponderIntegration) 
   EXPECT_EQ(initiator_failure.status_reason, "initiator-thread-startup-failed");
 }
 
-TEST(CoreToCoreRunnerTest, ExecuteSingleScenarioCapturesMachTimingAndZeroSamplesIntegration) {
+TEST(CoreToCoreRunnerIntegrationTest, ExecuteSingleScenarioCapturesMachTimingAndZeroSamplesIntegration) {
   const ScenarioDescriptor scenario = {
       Constants::CORE_TO_CORE_SCENARIO_NO_AFFINITY,
       Constants::CORE_TO_CORE_AFFINITY_HINT_DISABLED,
@@ -814,6 +860,8 @@ TEST(CoreToCoreRunnerTest, ExecuteSingleScenarioCapturesMachTimingAndZeroSamples
     EXPECT_GT(measurement.headline_cpu_raw->delta_ticks, 0u);
     EXPECT_GT(measurement.headline_cpu_raw->numer, 0u);
     EXPECT_GT(measurement.headline_cpu_raw->denom, 0u);
+    EXPECT_GT(measurement.headline_elapsed_seconds, 0.0);
+    EXPECT_GT(measurement.round_trip_ns, 0.0);
     EXPECT_TRUE(measurement.samples_ns.empty());
     EXPECT_TRUE(measurement.sample_window_delta_ticks.empty());
   }
@@ -825,10 +873,16 @@ TEST(CoreToCoreRunnerTest, ExecuteSingleScenarioCapturesMachTimingAndZeroSamples
     EXPECT_EQ(measurement.status, CoreToCoreMeasurementStatus::Measured);
     ASSERT_TRUE(measurement.headline_cpu_raw.has_value());
     EXPECT_GT(measurement.headline_cpu_raw->delta_ticks, 0u);
-    EXPECT_EQ(measurement.samples_ns.size(), 2u);
-    EXPECT_EQ(measurement.sample_window_delta_ticks.size(), 2u);
-    for (uint64_t ticks : measurement.sample_window_delta_ticks) {
-      EXPECT_GT(ticks, 0u);
+    ASSERT_EQ(measurement.samples_ns.size(), 2u);
+    ASSERT_EQ(measurement.sample_window_delta_ticks.size(), 2u);
+    const double tick_to_ns = static_cast<double>(measurement.headline_cpu_raw->numer) /
+                              static_cast<double>(measurement.headline_cpu_raw->denom);
+    for (size_t i = 0; i < 2u; ++i) {
+      EXPECT_GT(measurement.sample_window_delta_ticks[i], 0u);
+      const double expected_ns =
+          static_cast<double>(measurement.sample_window_delta_ticks[i]) * tick_to_ns /
+          static_cast<double>(plan.sample_window_round_trips);
+      EXPECT_NEAR(measurement.samples_ns[i], expected_ns, 1e-6);
     }
   }
 }

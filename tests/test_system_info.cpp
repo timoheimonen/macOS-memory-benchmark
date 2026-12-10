@@ -29,6 +29,7 @@
 
 #include "core/config/constants.h"
 #include "core/system/benchmark_qos.h"
+#include "core/system/page_size.h"
 #include "core/system/system_info.h"
 #include "output/console/messages/messages_api.h"
 
@@ -45,6 +46,10 @@ class FakeSystemInfoProvider final : public SystemInfoProvider {
   void set_sysctl_string(const std::string& key, const std::string& value) {
     std::vector<unsigned char> bytes(value.begin(), value.end());
     bytes.push_back('\0');
+    sysctl_values_[key] = std::move(bytes);
+  }
+
+  void set_sysctl_raw_bytes(const std::string& key, std::vector<unsigned char> bytes) {
     sysctl_values_[key] = std::move(bytes);
   }
 
@@ -170,7 +175,23 @@ TEST(SystemInfoTest, CoreQueriesUseTopologyValuesAndOrderedFallbacks) {
     if (entry.expect_warning) {
       EXPECT_NE(stderr_output.find(expected_warning(Messages::warning_core_count_detection_failed())),
                 std::string::npos);
+    } else {
+      EXPECT_TRUE(stderr_output.empty()) << stderr_output;
     }
+  }
+  {
+    SCOPED_TRACE("p-cores-only-with-zero-e-cores");
+    FakeSystemInfoProvider provider;
+    provider.set_sysctl_value<int>("hw.perflevel0.logicalcpu_max", 8);
+    provider.set_sysctl_value<int>("hw.perflevel1.logicalcpu_max", 0);
+    EXPECT_EQ(get_total_logical_cores(provider), 8);
+  }
+  {
+    SCOPED_TRACE("p-cores-ok-e-cores-missing-falls-back-to-logicalcpu");
+    FakeSystemInfoProvider provider;
+    provider.set_sysctl_value<int>("hw.perflevel0.logicalcpu_max", 6);
+    provider.set_sysctl_value<int>("hw.logicalcpu_max", 10);
+    EXPECT_EQ(get_total_logical_cores(provider), 10);
   }
 }
 
@@ -182,6 +203,17 @@ TEST(SystemInfoTest, StringQueriesReturnValuesAndReportFailures) {
     provider.set_sysctl_string("kern.osproductversion", "15.5.1");
     EXPECT_EQ(get_processor_name(provider), "Apple M4 Pro");
     EXPECT_EQ(get_macos_version(provider), "15.5.1");
+  }
+  {
+    SCOPED_TRACE("empty-and-non-nul-terminated-strings");
+    FakeSystemInfoProvider provider;
+    provider.set_sysctl_raw_bytes("machdep.cpu.brand_string", {});
+    const std::string raw_ver = "26.0";
+    provider.set_sysctl_raw_bytes(
+        "kern.osproductversion",
+        std::vector<unsigned char>(raw_ver.begin(), raw_ver.end()));
+    EXPECT_TRUE(get_processor_name(provider).empty());
+    EXPECT_EQ(get_macos_version(provider), "26.0");
   }
 
   struct FailureCase {
@@ -227,6 +259,21 @@ TEST(SystemInfoTest, CacheQueriesUseDetectedValuesAndCentralizedFallbacks) {
     provider.set_sysctl_value<size_t>("hw.perflevel0.l2cachesize", 24 * 1024 * 1024);
     EXPECT_EQ(get_l1_cache_size(provider), static_cast<size_t>(192 * 1024));
     EXPECT_EQ(get_l2_cache_size(provider), static_cast<size_t>(24 * 1024 * 1024));
+  }
+  {
+    SCOPED_TRACE("l1-zero-value-falls-back");
+    FakeSystemInfoProvider provider;
+    provider.set_sysctl_value<size_t>("hw.perflevel0.l1dcachesize", 0);
+    provider.set_sysctl_value<size_t>("hw.perflevel0.l2cachesize", 0);
+    provider.set_sysctl_string("machdep.cpu.brand_string", "Apple M4");
+    testing::internal::CaptureStderr();
+    EXPECT_EQ(get_l1_cache_size(provider), Constants::L1_CACHE_FALLBACK_SIZE_BYTES);
+    EXPECT_EQ(get_l2_cache_size(provider), Constants::L2_CACHE_M2_M3_M4_M5_FALLBACK_SIZE_BYTES);
+    const std::string stderr_output = testing::internal::GetCapturedStderr();
+    EXPECT_NE(stderr_output.find(expected_warning(Messages::warning_l1_cache_size_detection_failed())),
+              std::string::npos);
+    EXPECT_NE(stderr_output.find(expected_warning(Messages::warning_l2_cache_size_detection_failed_m2_m3_m4_m5())),
+              std::string::npos);
   }
   {
     SCOPED_TRACE("l1-fallback");
@@ -326,4 +373,13 @@ TEST(SystemInfoIntegrationTest, DefaultProviderSmokeIntegration) {
   const std::string version = get_macos_version();
   EXPECT_FALSE(version.empty());
   EXPECT_NE(version.find('.'), std::string::npos) << "macOS version was: " << version;
+
+  EXPECT_GT(get_l1_cache_size(), 0u);
+  EXPECT_GT(get_l2_cache_size(), 0u);
+  EXPECT_GT(get_available_memory_mb(), 0UL);
+  const size_t page_size = get_system_page_size_bytes();
+  EXPECT_GE(page_size, 4096u);
+  EXPECT_EQ(page_size & (page_size - 1), 0u);
+  const MainThreadQosResult qos = prepare_main_thread_benchmark_qos();
+  EXPECT_TRUE(qos.requested);
 }

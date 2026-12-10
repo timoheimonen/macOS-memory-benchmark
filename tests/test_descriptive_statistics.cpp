@@ -35,13 +35,14 @@ TEST(DescriptiveStatisticsTest, ComputesPercentilesDeviationAndMadAcrossPopulati
     double stddev;
     double cv_pct;
     double mad;
-    bool check_full_percentiles;
   };
+  const double odd_stddev = std::sqrt(2.5);
   const std::vector<PopulationCase> cases = {
-      {"single nonzero sample", {42.0}, 42.0, 42.0, 42.0, 42.0, 42.0, 42.0, 42.0, 0.0, 0.0, 0.0, true},
+      {"single nonzero sample", {42.0}, 42.0, 42.0, 42.0, 42.0, 42.0, 42.0, 42.0, 0.0, 0.0, 0.0},
       {"even linear population", {10.0, 20.0, 30.0, 40.0}, 25.0, 10.0, 40.0, 25.0, 37.0, 38.5, 39.7,
-       12.909944487358056, 51.63977794943222, 10.0, true},
-      {"unsorted odd population", {5.0, 1.0, 4.0, 2.0, 3.0}, 3.0, 1.0, 5.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, false},
+       12.909944487358056, 51.63977794943222, 10.0},
+      {"unsorted odd population", {5.0, 1.0, 4.0, 2.0, 3.0}, 3.0, 1.0, 5.0, 3.0, 4.6, 4.8, 4.96, odd_stddev,
+       (odd_stddev / 3.0) * 100.0, 1.0},
   };
 
   for (const PopulationCase& entry : cases) {
@@ -54,14 +55,12 @@ TEST(DescriptiveStatisticsTest, ComputesPercentilesDeviationAndMadAcrossPopulati
     EXPECT_DOUBLE_EQ(statistics.max, entry.max);
     EXPECT_DOUBLE_EQ(statistics.median, entry.median);
     EXPECT_DOUBLE_EQ(statistics.median_absolute_deviation, entry.mad);
-    if (entry.check_full_percentiles) {
-      EXPECT_DOUBLE_EQ(statistics.p90, entry.p90);
-      EXPECT_DOUBLE_EQ(statistics.p95, entry.p95);
-      EXPECT_NEAR(statistics.p99, entry.p99, 1e-12);
-      EXPECT_NEAR(statistics.stddev, entry.stddev, 1e-12);
-      EXPECT_TRUE(statistics.coefficient_of_variation_defined);
-      EXPECT_NEAR(statistics.coefficient_of_variation_pct, entry.cv_pct, 1e-12);
-    }
+    EXPECT_DOUBLE_EQ(statistics.p90, entry.p90);
+    EXPECT_DOUBLE_EQ(statistics.p95, entry.p95);
+    EXPECT_NEAR(statistics.p99, entry.p99, 1e-12);
+    EXPECT_NEAR(statistics.stddev, entry.stddev, 1e-12);
+    EXPECT_TRUE(statistics.coefficient_of_variation_defined);
+    EXPECT_NEAR(statistics.coefficient_of_variation_pct, entry.cv_pct, 1e-12);
   }
 }
 

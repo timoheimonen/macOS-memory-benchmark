@@ -115,4 +115,12 @@ TEST(TlbSweepPlannerTest, RefinementPlanIsAlignedDeduplicatedAndTracksSources) {
   EXPECT_TRUE(tlb_sweep_density_from_string("high", parsed_density));
   EXPECT_EQ(parsed_density, TlbSweepDensity::High);
   EXPECT_FALSE(tlb_sweep_density_from_string("ultra", parsed_density));
+
+  // Medium density uses the 15-point base grid (High expands to 29 base points).
+  const std::vector<TlbSweepPoint> medium_points =
+      build_tlb_base_sweep_plan(stride, page_size, TlbSweepDensity::Medium);
+  EXPECT_EQ(medium_points.size(), 15u);
+  // Out-of-range boundary index or empty localities produce empty refinement points.
+  EXPECT_TRUE(build_tlb_refinement_points({}, 0, page_size, 4 * page_size, page_size).empty());
+  EXPECT_TRUE(build_tlb_refinement_points(localities, 99, page_size, 4 * page_size, page_size).empty());
 }

@@ -53,7 +53,10 @@ TEST(CpuLatencyWorkPlanTest, CanonicalTargetOrderAndComponentIdentities) {
   EXPECT_EQ(plan.component_identities.chain_version, "cpu-latency-chain-v1");
   EXPECT_EQ(plan.component_identities.run_policy_version,
             "bounded-loop-snapshots-v1");
-  EXPECT_EQ(plan.plan_identity.rfind("cpu-latency-work-plan-v1|", 0), 0u);
+  EXPECT_EQ(plan.plan_identity,
+            "cpu-latency-work-plan-v1|buffer_size_mb=4|cache_mode=auto|custom_cache_size_kb=none|"
+            "stride=256|mode=random-box|tlb_locality_kb=1024|samples=1000|compare_locality=0|"
+            "iterations=auto|loop_count=3|non_cacheable=0");
 
   // Custom cache replaces L1/L2 in canonical position before MainMemory.
   cfg.custom_cache_size_kb = 64;
@@ -79,6 +82,9 @@ TEST(CpuLatencyWorkPlanTest, CompareLocalityBudgetAndWorkCapPreflight) {
   // 4 MiB main buffer + 4 MiB compare buffer = 8 MiB committed.
   EXPECT_EQ(plan.memory_budget.committed_data_bytes, 8ULL * 1024ULL * 1024ULL);
   EXPECT_GT(plan.memory_budget.transient_peak_bytes, 0u);
+  EXPECT_EQ(plan.memory_budget.runtime_peak_bytes, plan.memory_budget.known_owned_peak_bytes);
+  EXPECT_GE(plan.memory_budget.known_owned_peak_bytes,
+            plan.memory_budget.committed_data_bytes + plan.memory_budget.transient_peak_bytes);
   EXPECT_TRUE(plan.memory_budget.valid);
 
   // Tight memory budget rejects without silent capping.
@@ -103,6 +109,36 @@ TEST(CpuLatencyWorkPlanTest, CompareLocalityBudgetAndWorkCapPreflight) {
       *main_tp, kCpuLatencyMaxCliIterations, true);
   EXPECT_FALSE(bad_exec.valid);
   EXPECT_EQ(bad_exec.reason_code, CpuLatencyWorkPlanReason::WORK_CAP_EXCEEDED);
+
+  // Planner guardrails & calculate_cpu_latency_max_cycles.
+  EXPECT_EQ(calculate_cpu_latency_max_cycles(0), 0u);
+  EXPECT_EQ(calculate_cpu_latency_max_cycles(1), 4000000000ULL);
+  EXPECT_EQ(calculate_cpu_latency_max_cycles(4000000000ULL), 1u);
+
+  {
+    CpuLatencyConfig bad_cfg;
+    bad_cfg.buffer_size_mb = 0;
+    bad_cfg.custom_cache_size_kb = 0;
+    EXPECT_FALSE(build_cpu_latency_work_plan(bad_cfg, make_sys_info()).valid);
+
+    bad_cfg.buffer_size_mb = 1;
+    bad_cfg.loop_count = 0;
+    EXPECT_FALSE(build_cpu_latency_work_plan(bad_cfg, make_sys_info()).valid);
+
+    bad_cfg.loop_count = 1;
+    bad_cfg.latency_stride_bytes = 0;
+    EXPECT_FALSE(build_cpu_latency_work_plan(bad_cfg, make_sys_info()).valid);
+
+    bad_cfg.latency_stride_bytes = 256;
+    auto zero_page = make_sys_info();
+    zero_page.page_size_bytes = 0;
+    EXPECT_FALSE(build_cpu_latency_work_plan(bad_cfg, zero_page).valid);
+
+    bad_cfg.buffer_size_mb = 0;
+    bad_cfg.custom_cache_size_kb = 64;
+    bad_cfg.compare_locality = true;
+    EXPECT_FALSE(build_cpu_latency_work_plan(bad_cfg, make_sys_info()).valid);
+  }
 }
 
 }  // namespace

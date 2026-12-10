@@ -120,6 +120,26 @@ TEST(CliParserTest, ParsesShortLongInlineOpaqueAndRepeatableOptions) {
   EXPECT_EQ(result.options[4].value, "buffer-size=64,128");
 }
 
+TEST(CliParserTest, SupportsShortOnlyAndLongOnlyOptionSpecs) {
+  constexpr std::array<CliOptionSpec, 2> kSingleNameSpecs{{
+      {1, "-x", nullptr, CliOptionValueKind::None, CliOptionArity::Single},
+      {2, nullptr, "--seed", CliOptionValueKind::RequiredValue, CliOptionArity::Single},
+  }};
+  const CliParseResult parsed = parse_with_specs({"program", "-x", "--seed=42"}, kSingleNameSpecs);
+  ASSERT_TRUE(parsed.ok);
+  ASSERT_EQ(parsed.options.size(), 2u);
+  EXPECT_EQ(parsed.options[0].id, 1);
+  EXPECT_STREQ(parsed.options[0].canonical_name, "-x");
+  EXPECT_EQ(parsed.options[1].id, 2);
+  EXPECT_STREQ(parsed.options[1].canonical_name, "--seed");
+  EXPECT_EQ(parsed.options[1].value, "42");
+
+  const CliParseResult dup_short = parse_with_specs({"program", "-x", "-x"}, kSingleNameSpecs);
+  EXPECT_FALSE(dup_short.ok);
+  EXPECT_EQ(dup_short.error_kind, CliParseErrorKind::DuplicateOption);
+  EXPECT_EQ(dup_short.canonical_option, "-x");
+}
+
 TEST(CliParserTest, PreservesEmptyAndFlagShapedInlineAndSpaceValues) {
   const CliParseResult empty_inline = parse_with_specs({"program", "--output="}, kTestSpecs);
   ASSERT_TRUE(empty_inline.ok);

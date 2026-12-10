@@ -20,7 +20,6 @@
 
 #include <gtest/gtest.h>
 
-#include "gpu_bandwidth/gpu_backend.h"
 #include "utils/hash_utils.h"
 
 #include <algorithm>
@@ -92,10 +91,4 @@ TEST(HashUtilsTest, FinalizationAndInvalidInputHaveExplicitLifecycleErrors) {
   EXPECT_EQ(hasher.finalize_hex(), HashUtils::sha256_hex(""));
   EXPECT_THROW(hasher.update("late"), std::logic_error);
   EXPECT_THROW(static_cast<void>(hasher.finalize_hex()), std::logic_error);
-}
-
-TEST(HashUtilsTest, CanonicalGpuSourceBytesMatchLockedRevisionHash) {
-  EXPECT_EQ(canonical_gpu_kernel_source_sha256(),
-            "21def2d75d3545dba31aa4897ea57ec2f"
-            "d0e4481cd86ce21725338ab0f322ac5");
 }

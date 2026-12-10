@@ -228,9 +228,6 @@ TEST(PatternsOracleTest, StridedFullAnd2DPartialCycleMatchBruteForceAllStrides) 
       EXPECT_EQ(compute_patterns_strided_full_cycle_xor(table, off, span),
                 brute_force_strided_slots(table, off, span, stride_2mb, Q_2mb));
       for (size_t rem : rems_2mb) {
-        if (rem >= 100 && rem < 65535 && nslots > 131072) {
-          // Verify both carry and non-carry cases efficiently.
-        }
         if (rem <= 3 || rem >= 65535 || bslot == 50000) {
           EXPECT_EQ(
               compute_patterns_strided_partial_cycle_xor(table, off, span,
@@ -316,12 +313,43 @@ TEST(PatternsOracleTest, ClosedFormReadChecksumAndOverflowSafety) {
     }
   }
 
-  // 10^9 passes overflow safety check.
-  const auto large_exp = compute_patterns_expected_read_checksum(
-      src_seed, op_seed, PatternKind::SequentialForward, 0, 1000000000ULL,
-      spans);
-  EXPECT_TRUE(large_exp.available);
-  EXPECT_EQ(large_exp.workers[0].pass_count, 1000000000ULL);
+  // Exact __uint128_t closed-form verification for large/odd/over-32-bit pass counts.
+  for (uint64_t large_passes : {999999999ULL, 1000000000ULL, 0x100000001ULL}) {
+    SCOPED_TRACE(large_passes);
+    const auto large_exp = compute_patterns_expected_read_checksum(
+        src_seed, op_seed, PatternKind::SequentialForward, 0, large_passes, spans);
+    ASSERT_TRUE(large_exp.available);
+    const unsigned __int128 n = large_passes;
+    const unsigned __int128 tri = (n * (n + 1)) / 2;
+    for (size_t w = 0; w < spans.size(); ++w) {
+      const uint64_t px = compute_patterns_pass_xor_sequential_forward(
+          table, spans[w].offset_bytes, spans[w].span_bytes);
+      uint64_t sa0 = 0;
+      uint64_t sb0 = 0;
+      initial_patterns_worker_checksum_state(op_seed, w, sa0, sb0);
+      const uint64_t sa = static_cast<uint64_t>(
+          static_cast<unsigned __int128>(sa0) +
+          n * static_cast<unsigned __int128>(px) +
+          tri * static_cast<unsigned __int128>(kPatternsChecksumA));
+      const uint64_t sb = static_cast<uint64_t>(
+          static_cast<unsigned __int128>(sb0) +
+          tri * static_cast<unsigned __int128>(px ^ kPatternsChecksumB) +
+          n * static_cast<unsigned __int128>(kPatternsChecksumC));
+      EXPECT_EQ(large_exp.workers[w].state_a, sa);
+      EXPECT_EQ(large_exp.workers[w].state_b, sb);
+      EXPECT_EQ(large_exp.workers[w].pass_count, large_passes);
+    }
+  }
+
+  // Null/zero guards must fail safely without crashing.
+  initialize_patterns_src_buffer(nullptr, 64, src_seed, {});
+  initialize_patterns_dst_sentinel(nullptr, 64, 1ULL, {});
+  const auto null_write = validate_patterns_write_buffer(
+      PatternKind::SequentialForward, nullptr, 64, 1ULL, false, 0ULL, 0, 1, {});
+  EXPECT_FALSE(null_write.touched_ok);
+  const auto null_copy = validate_patterns_copy_buffer(
+      PatternKind::SequentialForward, nullptr, nullptr, 64, false, 0ULL, 0, 1, {});
+  EXPECT_FALSE(null_copy.touched_ok);
 }
 
 TEST(PatternsOracleTest, RandomSplitMix64CoprimeFisherYatesAndSha256) {

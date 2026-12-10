@@ -35,6 +35,7 @@
 #include "pattern_benchmark/patterns_output.h"
 #include "pattern_benchmark/patterns_runner.h"
 #include "pattern_benchmark/patterns_work_plan.h"
+#include "test_temp_paths.h"
 
 namespace {
 
@@ -93,18 +94,7 @@ class PatternsConfigTest : public ::testing::Test {
   }
 };
 
-struct ConfigTempDirGuard {
-  std::filesystem::path dir;
-  explicit ConfigTempDirGuard(const std::string& prefix) {
-    dir = std::filesystem::temp_directory_path() /
-          (prefix + "_" + std::to_string(::getpid()) + "_gtest");
-    std::filesystem::create_directories(dir);
-  }
-  ~ConfigTempDirGuard() {
-    std::error_code ec;
-    std::filesystem::remove_all(dir, ec);
-  }
-};
+class PatternsConfigIntegrationTest : public PatternsConfigTest {};
 
 void* pat_fail_mmap(void*, size_t, int, int, int, off_t) {
   errno = ENOMEM;
@@ -183,7 +173,7 @@ TEST_F(PatternsConfigTest, HelpExitsZeroBeforeOsQueriesAndDoesNotCreateDash) {
   }
 }
 
-TEST_F(PatternsConfigTest, RejectsSyntaxUnknownCrossModeAndLegacyFlags) {
+TEST_F(PatternsConfigTest, RejectsSyntaxUnknownAndCrossModeFlags) {
   const std::vector<std::vector<const char*>> bad_cases = {
       {"memory_benchmark", "-P", "-b=16"},
       {"memory_benchmark", "-P", "-b", "16", "-b", "16"},
@@ -200,10 +190,6 @@ TEST_F(PatternsConfigTest, RejectsSyntaxUnknownCrossModeAndLegacyFlags) {
       {"memory_benchmark", "-P", "--compare-locality"},
       {"memory_benchmark", "-P", "-D", "low"},
       {"memory_benchmark", "-P", "--weight-size-mb", "1"},
-      {"memory_benchmark", "-P", "-W"},
-      {"memory_benchmark", "-P", "--benchmark"},
-      {"memory_benchmark", "-P", "--only-bandwidth"},
-      {"memory_benchmark", "-P", "--only-latency"},
   };
   for (const auto& vec : bad_cases) {
     ArgvBuilder args({});
@@ -250,7 +236,7 @@ TEST_F(PatternsConfigTest, RejectsInvalidNumericBounds) {
 TEST_F(PatternsConfigTest, CountIsBoundedByMeasurementLimit) {
   // Every loop owns at least one measurement, so --count shares the
   // 100000-measurement limit as its inclusive upper bound.
-  ASSERT_EQ(kPatternMaxMeasurements, 100000u);
+  static_assert(kPatternMaxMeasurements == 100000u);
 
   {
     ArgvBuilder args({"memory_benchmark", "-P", "-r", "100000"});
@@ -366,16 +352,25 @@ TEST_F(PatternsConfigTest, ResolvesSeedWorkersAndSweepFlagsDeterministically) {
   EXPECT_TRUE(cfg.swept_buffer_size);
   EXPECT_TRUE(cfg.swept_threads);
   EXPECT_TRUE(cfg.user_specified_workers);
+
+  // Help options short-circuit build_patterns_config cleanly.
+  {
+    PatternsCliOptions help_opts;
+    help_opts.help_requested = true;
+    PatternsConfig help_cfg;
+    EXPECT_EQ(build_patterns_config(help_opts, help_cfg), EXIT_SUCCESS);
+    EXPECT_EQ(help_cfg.available_workers, 1u);
+  }
 }
 
-TEST_F(PatternsConfigTest, DirectAndCollectPreparationInterruptionHandling) {
-  ConfigTempDirGuard tmp("pat_prep_int");
+TEST_F(PatternsConfigIntegrationTest, DirectAndCollectPreparationInterruptionHandling) {
+  TestTempPaths::ScopedTempDir tmp("pat_prep_int");
   PatternsCommandTestHooks cmd_hooks;
   cmd_hooks.stop_requested = []() { return true; };
   set_patterns_command_test_hooks(&cmd_hooks);
 
   // 1. Direct file output (`-o <file>`) must emit status="interrupted", exit 0.
-  const std::string file_path = (tmp.dir / "prep_int.json").string();
+  const std::string file_path = (tmp.path() / "prep_int.json").string();
   {
     ArgvBuilder args({"memory_benchmark", "-P", "-b", "1", "-t", "1", "-i", "1",
                       "-r", "1", "-o", file_path.c_str()});
@@ -431,8 +426,8 @@ TEST_F(PatternsConfigTest, DirectAndCollectPreparationInterruptionHandling) {
   }
 }
 
-TEST_F(PatternsConfigTest, ExecuteRunSetupFailuresAndCommandPaths) {
-  ConfigTempDirGuard tmp("pat_cmd_paths");
+TEST_F(PatternsConfigIntegrationTest, ExecuteRunSetupFailuresAndCommandPaths) {
+  TestTempPaths::ScopedTempDir tmp("pat_cmd_paths");
 
   // 1. Help and invalid CLI via run_patterns_mode.
   {
@@ -473,7 +468,7 @@ TEST_F(PatternsConfigTest, ExecuteRunSetupFailuresAndCommandPaths) {
     MemorySystemCalls mmap_fail;
     mmap_fail.map = pat_fail_mmap;
     set_memory_system_calls_for_testing(mmap_fail);
-    const std::string mmap_path = (tmp.dir / "mmap_fail.json").string();
+    const std::string mmap_path = (tmp.path() / "mmap_fail.json").string();
     ArgvBuilder args({"memory_benchmark", "-P", "-b", "1", "-t", "1", "-i", "1",
                       "-r", "1", "-o", mmap_path.c_str()});
     StreamCapture cap;
@@ -488,7 +483,7 @@ TEST_F(PatternsConfigTest, ExecuteRunSetupFailuresAndCommandPaths) {
     MemorySystemCalls prot_fail;
     prot_fail.protect = pat_fail_mprotect;
     set_memory_system_calls_for_testing(prot_fail);
-    const std::string prot_path = (tmp.dir / "prot_fail.json").string();
+    const std::string prot_path = (tmp.path() / "prot_fail.json").string();
     ArgvBuilder prot_args({"memory_benchmark", "-P", "-b", "1", "-t", "1", "-i",
                            "1", "-r", "1", "-o", prot_path.c_str()});
     StreamCapture prot_cap;
@@ -556,6 +551,16 @@ TEST_F(PatternsConfigTest, ExecuteRunSetupFailuresAndCommandPaths) {
               PatternsWorkPlanReason::BUFFER_BYTES_OVERFLOW);
     EXPECT_FALSE(collected["resolved_plan"]["valid"].get<bool>());
     EXPECT_FALSE(collected["run_accepted"].get<bool>());
+  }
+
+  // 6. Unwritable -o target (existing directory -> EISDIR) fails cleanly with stderr error.
+  {
+    const std::string bad_out = tmp.path().string();
+    ArgvBuilder args({"memory_benchmark", "-P", "-b", "1", "-t", "1", "-i",
+                      "1", "-r", "1", "-o", bad_out.c_str()});
+    StreamCapture cap;
+    EXPECT_EQ(run_patterns_mode(args.argc(), args.argv()), EXIT_FAILURE);
+    EXPECT_FALSE(cap.err.str().empty());
   }
 }
 

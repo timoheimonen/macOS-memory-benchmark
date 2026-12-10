@@ -18,6 +18,7 @@
 
 #include <cerrno>
 #include <cstring>
+#include <limits>
 #include <string>
 
 #include "core/memory/memory_manager.h"
@@ -111,6 +112,7 @@ TEST_F(MemoryManagerTest, ReadOnlyProtectionUsesExactMappingRangeAndReportsFailu
   EXPECT_FALSE(protect_buffer_read_only(buffer.get(), 4096));
   EXPECT_EQ(state.protect_calls, 2u);
   EXPECT_FALSE(protect_buffer_read_only(nullptr, 4096));
+  EXPECT_FALSE(protect_buffer_read_only(MAP_FAILED, 4096));
   EXPECT_FALSE(protect_buffer_read_only(buffer.get(), 0));
   EXPECT_EQ(state.protect_calls, 2u);
 }
@@ -154,7 +156,17 @@ TEST_F(MemoryManagerTest, AllocateBufferWithEvidenceHandlesInvalidAndFailurePath
   EXPECT_EQ(zero.mapped_bytes, 0u);
   EXPECT_FALSE(zero.madvise_applied);
   EXPECT_EQ(state.map_calls, 0u);
-  EXPECT_FALSE(zero_err.empty());
+  EXPECT_EQ(zero_err, Messages::error_prefix() + Messages::error_buffer_size_zero("zero") + "\n");
+
+  testing::internal::CaptureStderr();
+  AllocatedBufferEvidence overflow =
+      allocate_buffer_with_evidence(std::numeric_limits<size_t>::max(), false, "overflow");
+  const std::string overflow_err = testing::internal::GetCapturedStderr();
+  EXPECT_EQ(overflow.ptr.get(), nullptr);
+  EXPECT_EQ(overflow.mapped_bytes, 0u);
+  EXPECT_FALSE(overflow.madvise_applied);
+  EXPECT_EQ(state.map_calls, 0u);
+  EXPECT_FALSE(overflow_err.empty());
 
   state.fail_map_on_call = 1;
   testing::internal::CaptureStderr();
@@ -172,10 +184,13 @@ TEST_F(MemoryManagerTest, AllocateBufferWithEvidenceHandlesInvalidAndFailurePath
   testing::internal::CaptureStderr();
   AllocatedBufferEvidence advise_fail =
       allocate_buffer_with_evidence(64, false, "advise-fail");
-  testing::internal::GetCapturedStderr();
+  const std::string advise_err = testing::internal::GetCapturedStderr();
   ASSERT_NE(advise_fail.ptr.get(), nullptr);
   EXPECT_FALSE(advise_fail.madvise_applied);
   EXPECT_EQ(advise_fail.madvise_errno, EINVAL);
+  EXPECT_EQ(advise_err,
+            Messages::error_prefix() + Messages::error_madvise_failed("advise-fail") + ": " +
+                std::strerror(EINVAL) + "\n");
 }
 
 TEST_F(MemoryManagerTest, ProtectBufferReadOnlyWithEvidenceRecordsStatusAndErrno) {

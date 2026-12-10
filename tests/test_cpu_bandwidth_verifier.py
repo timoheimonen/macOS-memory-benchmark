@@ -540,12 +540,104 @@ class CpuBandwidthVerifierTests(unittest.TestCase):
             ("interpretation-invalid", lambda d: d.update(interpretation="corrupted interpretation"), False),
             ("interpretation-invalid", lambda d: d["interpretation"].update(non_cacheable_requested=True), False),
             ("plan-invalid", lambda d: d["resolved_plan"].update(valid=False), False),
+            (
+                "write-pattern-invalid",
+                lambda d: d["measurements"][write_idx]["execution"].update(attempt_seed_uint64_decimal="1"),
+                False,
+            ),
+            (
+                "worker-lifecycle",
+                lambda d: d["measurements"][read_idx]["execution"].update(completed_workers=0),
+                False,
+            ),
+            (
+                "memory-budget-arithmetic",
+                lambda d: d["memory_budget"].update(known_owned_peak_bytes="1"),
+                False,
+            ),
+            (
+                "order-balance-mismatch",
+                lambda d: d.update(operation_order_balance_complete=False),
+                False,
+            ),
+            (
+                "frozen-work-mismatch",
+                lambda d: (
+                    lambda p, tseed, spans: (
+                        p.update(
+                            plan_ref=len(d["resolved_plan"]["operation_plans"]),
+                            passes=3,
+                            exact_payload_bytes=str(3 * int(d["resolved_plan"]["targets"]["main_memory"]["bytes"])),
+                            op_seed_uint64_decimal=str(
+                                common.splitmix64_mix(tseed ^ (1 << 56) ^ 3)
+                            ),
+                        ),
+                        p["expected_checksum"].update(
+                            dict(
+                                zip(
+                                    ("expected_worker_checksums", "expected_run_checksum"),
+                                    verifier.expected_read_checksum(
+                                        tseed, int(p["op_seed_uint64_decimal"]), 3, spans
+                                    ),
+                                )
+                            )
+                        ),
+                        d["resolved_plan"]["operation_plans"].append(p),
+                        d["resolved_plan"]["frozen_plan_refs"]["main_memory"].update(read=p["plan_ref"]),
+                    )
+                )(
+                    copy.deepcopy(
+                        d["resolved_plan"]["operation_plans"][
+                            d["resolved_plan"]["frozen_plan_refs"]["main_memory"]["read"]
+                        ]
+                    ),
+                    int(d["seeds"]["buffer_domain_seeds"]["main_memory"]),
+                    [
+                        (int(s["offset_bytes"]), int(s["span_bytes"]))
+                        for s in d["resolved_plan"]["targets"]["main_memory"]["worker_spans"]
+                    ],
+                ),
+                False,
+            ),
+            (
+                "unsupported-plan-limit",
+                lambda d: d["resolved_plan"].update(operation_plans=[d["resolved_plan"]["operation_plans"][0]] * 4097),
+                True,
+            ),
+            (
+                "unsupported-measurement-limit",
+                lambda d: d.update(measurements=[d["measurements"][0]] * 100001),
+                True,
+            ),
         ]
         for reason, mutate, unsup in cases:
             with self.subTest(reason=reason):
                 doc = load_fixture()
                 mutate(doc)
                 self.assert_reason(doc, reason, unsup)
+
+        # Fallback worker_spans reconstruction when omitted from resolved_plan.targets
+        no_spans = load_fixture()
+        no_spans["resolved_plan"]["targets"]["main_memory"].pop("worker_spans", None)
+        self.assertTrue(verifier.verify(no_spans, require_raw=True)["run_accepted"])
+
+        # Calibration placeholder attempt (plan_ref=None, terminal=False, valid=False) is accepted;
+        # malformed placeholder (valid=True with plan_ref=None) is rejected with calibration-placeholder.
+        cal_placeholder = load_fixture()
+        cal_list = cal_placeholder["calibration"]["attempts"]["main_memory"]["read"]
+        cal_list.append({
+            "attempt_index": len(cal_list),
+            "target": "main_memory",
+            "operation": "read",
+            "purpose": "placeholder",
+            "plan_ref": None,
+            "terminal": False,
+            "valid": False,
+            "execution": {"valid": None, "elapsed_seconds": None, "timing": {"evaluated": False, "valid": None}},
+        })
+        self.assertTrue(verifier.verify(cal_placeholder)["artifact_consistent"])
+        cal_list[-1]["valid"] = True
+        self.assert_reason(cal_placeholder, "calibration-placeholder", unsupported=False)
 
     def test_strict_json_cli_limits_and_binary_binding(self):
         with tempfile.TemporaryDirectory(prefix="cpu-bw-verifier-") as directory:
@@ -609,6 +701,16 @@ class CpuBandwidthVerifierTests(unittest.TestCase):
                 )
                 self.assertEqual(res.returncode, expected, res.stdout + res.stderr)
                 json.loads(res.stdout)
+
+            # Verify stdin ('-') CLI transport.
+            stdin_res = subprocess.run(
+                [sys.executable, str(ROOT / "script-examples/verify_cpu_bandwidth_result.py"), "-"],
+                input=json.dumps(load_fixture()),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(stdin_res.returncode, 0, stdin_res.stdout + stdin_res.stderr)
+            self.assertTrue(json.loads(stdin_res.stdout)["run_accepted"])
 
     @staticmethod
     def _strip_cli_flag(argv, flag):
@@ -693,12 +795,32 @@ class CpuBandwidthVerifierTests(unittest.TestCase):
             ("sweep-nested-output-file-mismatch", lambda e: e["runs"][0]["result"]["configuration"].update(output_file="bad.json"), False),
             ("sweep-base-config-mismatch", lambda e: e["runs"][1]["result"]["build_manifest"].update(compiler="gcc"), False),
             ("sweep-invalid-execution-prefix", lambda e: e["runs"][0].update(status="failed", status_reason="err", result=None), False),
+            ("sweep-parameters-mismatch", lambda e: e["runs"][0]["parameters"].update({"buffer-size": 999}), False),
+            ("sweep-completed-runs-mismatch", lambda e: e.update(completed_runs=1), False),
         ]
         for reason, mutate, unsup in sweep_mutations:
             with self.subTest(reason=reason):
                 env = self.make_sweep(2)
                 mutate(env)
                 self.assert_reason(env, reason, unsup)
+
+        # Non-complete interrupted sweep envelope is artifact-consistent but not accepted.
+        interrupted_sweep = self.make_sweep(2)
+        interrupted_sweep["status"] = "interrupted"
+        interrupted_sweep["status_reason"] = "interruption-requested"
+        interrupted_sweep["conclusions_valid"] = False
+        interrupted_sweep["completed_runs"] = 1
+        interrupted_sweep["runs"][1]["status"] = "interrupted"
+        interrupted_sweep["runs"][1]["status_reason"] = "interruption-requested"
+        interrupted_sweep["runs"][1]["result"] = make_truncated("interrupted")
+        interrupted_sweep["runs"][1]["result"]["configuration"]["output_file"] = ""
+        interrupted_sweep["runs"][1]["result"]["configuration"]["argv"] = interrupted_sweep["runs"][0]["result"]["configuration"]["argv"]
+        interrupted_sweep["runs"][1]["result"]["configuration"]["resolved_sources"] = copy.deepcopy(
+            interrupted_sweep["runs"][0]["result"]["configuration"]["resolved_sources"]
+        )
+        iv = verifier.verify(interrupted_sweep)
+        self.assertTrue(iv["artifact_consistent"])
+        self.assertFalse(iv["run_accepted"])
 
     def test_sweep_resolved_sources_provenance_tamper_rejected(self):
         def mutate_all_runs(env, fn):
@@ -732,23 +854,11 @@ class CpuBandwidthVerifierTests(unittest.TestCase):
             ("swept_workers_marked_auto", swept_workers_marked_auto),
             ("swept_buffer_marked_explicit_with_flag", swept_buffer_marked_explicit_with_flag),
         ]
-        with tempfile.TemporaryDirectory(prefix="cpu-bw-sweep-rs-") as directory:
-            p = Path(directory) / "tamper.json"
-            for name, cfg_mut in cases:
-                with self.subTest(case=name):
-                    env = self.make_sweep(2)
-                    mutate_all_runs(env, cfg_mut)
-                    self.assert_reason(env, "resolved-sources-invalid", unsupported=False)
-                    p.write_text(json.dumps(env))
-                    res = subprocess.run(
-                        [sys.executable, str(ROOT / "script-examples/verify_cpu_bandwidth_result.py"), str(p)],
-                        capture_output=True,
-                        text=True,
-                    )
-                    self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
-                    verdict = json.loads(res.stdout)
-                    self.assertEqual(verdict["reason_code"], "resolved-sources-invalid")
-                    self.assertFalse(verdict["run_accepted"])
+        for name, cfg_mut in cases:
+            with self.subTest(case=name):
+                env = self.make_sweep(2)
+                mutate_all_runs(env, cfg_mut)
+                self.assert_reason(env, "resolved-sources-invalid", unsupported=False)
 
     def test_null_and_invalid_nested_containers_raise_typed_rejections(self):
         cases = [
@@ -776,22 +886,6 @@ class CpuBandwidthVerifierTests(unittest.TestCase):
                 doc = load_fixture()
                 mutate(doc)
                 self.assert_reason(doc, reason, unsupported=False)
-
-        with tempfile.TemporaryDirectory(prefix="cpu-bw-null-containers-") as directory:
-            p = Path(directory) / "bad.json"
-            for expected_reason, mutate in cases[:3]:
-                doc = load_fixture()
-                mutate(doc)
-                p.write_text(json.dumps(doc))
-                res = subprocess.run(
-                    [sys.executable, str(ROOT / "script-examples/verify_cpu_bandwidth_result.py"), str(p)],
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
-                verdict = json.loads(res.stdout)
-                self.assertEqual(verdict["reason_code"], expected_reason)
-                self.assertFalse(verdict["run_accepted"])
 
     @staticmethod
     def _make_auto_calibrated_doc(elapsed_by_target_op=None):

@@ -29,9 +29,6 @@
 #include "core/config/constants.h"
 #include "core/config/version.h"
 #include "core_to_core/core_to_core_latency_json.h"
-#include "gpu_bandwidth/gpu_backend.h"
-#include "gpu_bandwidth/gpu_json.h"
-#include "gpu_bandwidth/gpu_runner.h"
 #include "output/console/messages/messages_api.h"
 #include "output/json/json_output/json_output_api.h"
 #include "tlb_analysis/tlb_json.h"
@@ -970,74 +967,5 @@ TEST(JsonSchemaTest, CoreToCoreBuilderSerializesOneWayValuesStatisticsAndQuality
                             "no_affinity_hint-duration-below-target-window",
                             "no_affinity_hint-high-cv",
                         }));
-  }
-}
-
-TEST(JsonSchemaTest, GpuBandwidthSchemaV2AuditTrailAndIncompleteStates) {
-  struct StatusCase {
-    const char* name;
-    GpuRunStatus status;
-    const char* reason_code;
-    bool results_complete;
-    bool result_run_accepted;
-    bool checkpoint_failed;
-    bool interruption_requested;
-    bool expected_json_run_accepted;
-  };
-
-  GpuBandwidthConfig config;
-  config.buffer_size_mb = 64;
-  config.buffer_size_bytes = 64ULL * Constants::BYTES_PER_MB;
-  config.iterations = 1;
-  config.loop_count = 1;
-  config.seed = 42;
-  config.user_specified_iterations = true;
-  config.user_specified_seed = true;
-  config.output_file = "gpu.json";
-
-  for (const StatusCase& status_case : {
-           StatusCase{"complete", GpuRunStatus::Complete, "complete", true, true, false, false, true},
-           StatusCase{"interrupted", GpuRunStatus::Interrupted, "interruption-requested", false, false, false, true,
-                      false},
-           StatusCase{"failed", GpuRunStatus::Failed, "validation-command-failed", false, false, false, false, false},
-           StatusCase{"checkpoint-failed-overrides-complete", GpuRunStatus::Complete, "checkpoint-write-failed", true,
-                      true, true, false, false},
-       }) {
-    SCOPED_TRACE(status_case.name);
-    GpuRunResult result;
-    result.timestamp = "2026-01-01T00:00:00Z";
-    result.status = status_case.status;
-    result.reason_code = status_case.reason_code;
-    result.results_complete = status_case.results_complete;
-    result.run_accepted = status_case.result_run_accepted;
-    result.checkpoint_failed = status_case.checkpoint_failed;
-    result.interruption_requested = status_case.interruption_requested;
-    result.snapshot_request = "terminal";
-    result.snapshot_interval_loops = 1;
-    result.prior_file_writer_attempts = 1;
-    result.prior_successful_file_writes = status_case.checkpoint_failed ? 0U : 1U;
-    result.build_manifest = build_runtime_provenance_manifest_json(std::string(64, 'a'));
-
-    const nlohmann::ordered_json payload = build_gpu_bandwidth_json(config, result);
-    EXPECT_EQ(payload["schema_version"], Constants::GPU_JSON_SCHEMA_VERSION);
-    EXPECT_EQ(payload["mode"], Constants::GPU_JSON_MODE_NAME);
-    EXPECT_EQ(payload["methodology_version"], Constants::GPU_METHODOLOGY_VERSION);
-    EXPECT_EQ(payload["component_identities"]["version"], Constants::GPU_COMPONENT_IDENTITY_VERSION);
-    EXPECT_EQ(payload["component_identities"]["kernel_revision"], canonical_gpu_kernel_revision());
-    EXPECT_EQ(payload["component_identities"]["msl_language_version"], Constants::GPU_MSL_LANGUAGE_VERSION);
-    EXPECT_EQ(payload["component_identities"]["timed_accumulator_algorithm"],
-              Constants::GPU_TIMED_ACCUMULATOR_ALGORITHM);
-    EXPECT_EQ(payload["component_identities"]["final_checksum_algorithm"], Constants::GPU_FINAL_CHECKSUM_ALGORITHM);
-    EXPECT_EQ(payload["component_identities"]["run_policy_version"], Constants::GPU_RUN_POLICY_VERSION);
-    EXPECT_EQ(payload["software"]["version"], SOFTVERSION);
-    EXPECT_EQ(payload["software"]["timestamp"], "2026-01-01T00:00:00Z");
-    EXPECT_EQ(payload["build_manifest"]["manifest_version"], 1);
-    EXPECT_EQ(payload["build_manifest"]["binary_sha256"], std::string(64, 'a'));
-    EXPECT_EQ(payload["results_complete"], status_case.results_complete);
-    EXPECT_EQ(payload["run_accepted"], status_case.expected_json_run_accepted);
-    EXPECT_EQ(payload["checkpoint_lifecycle"]["checkpoint_failed"], status_case.checkpoint_failed);
-    EXPECT_EQ(payload["checkpoint_lifecycle"]["current_request"], "terminal");
-    EXPECT_EQ(payload["checkpoint_lifecycle"]["snapshot_interval_loops"], 1U);
-    EXPECT_EQ(payload["checkpoint_lifecycle"]["checkpoint_policy"], "bounded-loop-snapshots");
   }
 }
