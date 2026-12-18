@@ -295,259 +295,18 @@ The aggregate contribution is all-or-nothing per scenario/loop record: an invali
 makes the record non-measured, leaves its sample range count at zero, and contributes neither headline nor sample
 values.
 
-When a non-empty `--output` target is set, direct execution writes the in-memory audit payload even after a measurement
-failure or graceful interruption, provided a payload was built. An empty direct value disables JSON. Consumers should
-require `results_complete` and `run_accepted` rather than treating output presence or process success alone as proof of a
-complete comparison. Parse/preflight or output-target initialization failures occur before the result state exists and
-leave a requested stdout target empty.
-
-For ordinary direct file targets, `snapshot_interval_loops = K = max(1, ceil(loop_count / 8))`: atomic `"progress"`
-snapshots are written after every `K`th completed loop when `loop_index + 1 < loop_count` (at most eight progress
-writes), followed by one `"terminal"` snapshot (`checkpoint_lifecycle`, `run_policy_version: "bounded-loop-snapshots-v1"`).
-A file checkpoint failure is terminal and never retried (`checkpoint_failed = true`, `reason_code = "checkpoint-write-failed"`,
-`run_accepted = false`, `EXIT_FAILURE`). Exact target `--output -` skips intermediate snapshot serialization
-(`stdout_intermediate_checkpoints_are_lazy: true`) and emits the same schema-3 object once to stdout while routing the
-runtime banner, progress, report, and diagnostics to stderr. Every other non-empty value is a file target, including
-`./-` and flag-shaped names such as `-G`.
+Direct file targets use the shared bounded loop snapshot policy (`K = max(1, ceil(loop_count / 8))`, at most eight `"progress"` writes plus one `"terminal"` snapshot; `run_policy_version: "bounded-loop-snapshots-v1"`), while exact `--output -` emits one final schema-3 document to stdout and routes human output to stderr. Consumers must require `results_complete` and `run_accepted` rather than treating output presence or process exit code alone as proof of a complete comparison. See [API.md#checkpoints-and-final-snapshots](API.md#checkpoints-and-final-snapshots), [API.md#invocation-and-stream-contract](API.md#invocation-and-stream-contract), and [API.md#pre-result-failures-help-and-exit-codes](API.md#pre-result-failures-help-and-exit-codes) for full transport, atomic checkpoint, `checkpoint-write-failed`, and interruption exit rules.
 
 ---
 
 ## 8. JSON Schema 3
 
 The mode identifier is top-level `mode: "analyze_core2core"` with `schema_version: 3` and
-`methodology_version: "core2core-v4-arm64-calibrated-balanced-128b-audited"`. The following is an abbreviated structural
-excerpt showing all 22 top-level keys in exact serialized order; remaining scenario entries, loop records, sample-array
-members, and detailed environment/statistical fields are abbreviated.
-
-```json
-{
-  "schema_version": 3,
-  "mode": "analyze_core2core",
-  "methodology_version": "core2core-v4-arm64-calibrated-balanced-128b-audited",
-  "component_identities": {
-    "version": "core2core-components-v1",
-    "asm_protocol_version": "core2core-arm64-ldar-stlr-128b-v1",
-    "schedule_policy": "cyclic-latin-square-across-count-loops",
-    "run_policy_version": "bounded-loop-snapshots-v1"
-  },
-  "software": {
-    "version": "<software-version>",
-    "timestamp": "YYYY-MM-DDTHH:MM:SSZ"
-  },
-  "build_manifest": {
-    "manifest_version": 1,
-    "status": "available",
-    "reason_code": "valid",
-    "binary_sha256": "<64-hex-sha256>"
-  },
-  "configuration": {
-    "loop_count": 3,
-    "latency_samples": 2,
-    "minimum_warmup_round_trips": 20000,
-    "minimum_headline_round_trips": 1000000,
-    "minimum_sample_window_round_trips": 2000,
-    "maximum_round_trips_per_phase": 100000000,
-    "calibration_warmup_round_trips": 1000000,
-    "calibration_round_trips": 100000,
-    "warmup_target_seconds": 0.025,
-    "headline_target_seconds": 0.25,
-    "headline_duration_window_seconds": {
-      "minimum": 0.1,
-      "maximum": 0.3
-    },
-    "sample_window_target_seconds": 0.001,
-    "scenario_schedule": "cyclic-latin-square-across-count-loops",
-    "headline_aggregate": "median-p50",
-    "repeatability_cv_warning_pct": 7.5,
-    "output_file": "core2core.json",
-    "argv": ["./memory_benchmark", "-C", "--count", "3", "--latency-samples", "2", "-o", "core2core.json"],
-    "resolved_sources": {
-      "count": "explicit",
-      "latency_samples": "explicit"
-    }
-  },
-  "timing": {
-    "mach_timebase": {
-      "numer": 125,
-      "denom": 3
-    }
-  },
-  "scenarios": [
-    {
-      "name": "no_affinity_hint",
-      "status": "measured",
-      "status_reason": null,
-      "planned_loops": 3,
-      "completed_loops": 3,
-      "work_plan": {
-        "calibrated": true,
-        "calibration_warmup_round_trips": 1000000,
-        "calibration_round_trips": 100000,
-        "calibration_elapsed_seconds": 0.01,
-        "calibration_round_trip_ns": 100.0,
-        "warmup_round_trips": 250000,
-        "headline_round_trips": 2500000,
-        "sample_window_round_trips": 10000
-      },
-      "calibration_cpu_raw": {
-        "start_ticks": "100000",
-        "stop_ticks": "102400",
-        "delta_ticks": "2400",
-        "timebase_numer": 125,
-        "timebase_denom": 3
-      },
-      "round_trip_ns": {
-        "values": [99.0, 100.0, 101.0],
-        "statistics": {
-          "sample_count": 3,
-          "average": 100.0,
-          "min": 99.0,
-          "max": 101.0,
-          "median": 100.0,
-          "p90": 100.8,
-          "p95": 100.9,
-          "p99": 100.98,
-          "stddev": 1.0,
-          "coefficient_of_variation_pct": 1.0,
-          "median_absolute_deviation": 1.0
-        }
-      },
-      "headline_round_trip_ns": 100.0,
-      "headline_statistic": "median-p50",
-      "one_way_estimate_ns": {
-        "values": [49.5, 50.0, 50.5],
-        "statistics": {
-          "sample_count": 3,
-          "average": 50.0,
-          "min": 49.5,
-          "max": 50.5,
-          "median": 50.0,
-          "p90": 50.4,
-          "p95": 50.45,
-          "p99": 50.49,
-          "stddev": 0.5,
-          "coefficient_of_variation_pct": 1.0,
-          "median_absolute_deviation": 0.5
-        }
-      },
-      "samples_ns": {
-        "values": [100.2, 99.8],
-        "statistics": {"sample_count": 2, "median": 100.0}
-      },
-      "thread_hints": {
-        "qos_requested": true,
-        "affinity_requested": false,
-        "initiator_affinity_tag": 0,
-        "responder_affinity_tag": 0,
-        "all_measured_initiator_qos_applied": true,
-        "all_measured_responder_qos_applied": true,
-        "all_measured_initiator_affinity_applied": false,
-        "all_measured_responder_affinity_applied": false
-      },
-      "loop_records": [
-        {
-          "loop_index": 0,
-          "order_position": 0,
-          "status": "measured",
-          "status_reason": null,
-          "headline_elapsed_seconds": 0.2475,
-          "headline_cpu_raw": {
-            "start_ticks": "200000",
-            "stop_ticks": "6140000",
-            "delta_ticks": "5940000",
-            "timebase_numer": 125,
-            "timebase_denom": 3
-          },
-          "round_trip_ns": 99.0,
-          "one_way_estimate_ns": 49.5,
-          "duration_quality": "within-target-window",
-          "sample_window_range": {"start_index": 0, "count": 2},
-          "sample_window_delta_ticks": ["24048", "23952"],
-          "thread_hints": {
-            "initiator": {
-              "qos_applied": true,
-              "qos_code": 0,
-              "affinity_requested": false,
-              "affinity_applied": false,
-              "affinity_code": 0,
-              "affinity_tag": 0
-            },
-            "responder": {
-              "qos_applied": true,
-              "qos_code": 0,
-              "affinity_requested": false,
-              "affinity_applied": false,
-              "affinity_code": 0,
-              "affinity_tag": 0
-            }
-          }
-        }
-      ]
-    }
-  ],
-  "status": "complete",
-  "reason_code": "complete",
-  "results_complete": true,
-  "run_accepted": true,
-  "counters": {
-    "planned_scenarios": 3,
-    "completed_scenarios": 3,
-    "planned_loops": 3,
-    "attempted_loops": 3,
-    "completed_loops": 3,
-    "planned_measurements": 9,
-    "attempted_measurements": 9,
-    "terminal_measurements": 9,
-    "measured_measurements": 9,
-    "planned_round_trips": "34500000",
-    "completed_round_trips": "34500000"
-  },
-  "interruption_requested": false,
-  "scenario_order_balance_complete": true,
-  "diagnostic": null,
-  "interpretation": {
-    "hard_pinning_supported": false,
-    "affinity_tags_are_hints": true,
-    "affinity_hint_comparison_interpretable": false,
-    "shared_state_isolation_bytes": 128,
-    "sample_windows_run_as_separate_pass_after_headline": true,
-    "comparability_requires": [
-      "same-methodology-version",
-      "same-asm-protocol-version",
-      "same-work-plan",
-      "same-software-version",
-      "sufficiently-similar-hardware",
-      "sufficiently-similar-thermal-and-power-state"
-    ]
-  },
-  "checkpoint_lifecycle": {
-    "checkpoint_failed": false,
-    "observation_point": "before-current-snapshot-preparation",
-    "prior_file_writer_attempts": 2,
-    "prior_successful_file_writes": 2,
-    "current_request": "terminal",
-    "current_persistence_success": null,
-    "snapshot_interval_loops": 1,
-    "checkpoint_policy": "bounded-loop-snapshots",
-    "file_checkpoint_failure_is_terminal_and_not_retried": true,
-    "stdout_intermediate_checkpoints_are_lazy": true
-  },
-  "environment": {
-    "processor_name": "<processor-name>",
-    "macos_version": "<os-version>",
-    "logical_core_count": 10,
-    "start": {"thermal_state": "nominal"},
-    "end": {"thermal_state": "nominal"}
-  },
-  "quality_warnings": [],
-  "execution_time_sec": 4.2
-}
-```
-
-The numbers are structural examples, not recorded performance results. Only the first of three scenario entries and its
-first loop record are shown, and `build_manifest`, `environment`, and `samples_ns.statistics` are abbreviated;
-`samples_ns.statistics` contains the full 11-key common statistics set whenever `values` is non-empty (and `null` when
-`latency_samples == 0` or no measured loops exist).
+`methodology_version: "core2core-v4-arm64-calibrated-balanced-128b-audited"` (`src/core_to_core/core_to_core_latency_json.cpp`,
+22 top-level keys in canonical `nlohmann::ordered_json` order). For the full key list, structural JSON illustration,
+`quality_warnings[]` tokens, and `jq` acceptance queries, see [API.md#core-to-core-schema-3](API.md#core-to-core-schema-3)
+and [API.md#consumer-acceptance-procedure](API.md#consumer-acceptance-procedure); a complete captured hardware fixture
+resides at `tests/fixtures/core2core-schema-v3-complete-current.json`.
 
 ### 8.1 Work plan
 
@@ -562,7 +321,8 @@ equal work counts.
 duration quality, pooled sample boundaries (`sample_window_range`), per-window Mach `sample_window_delta_ticks[]`, and
 observed worker hints. A measured record's range identifies all sample-window means it contributed; a non-measured record
 contributes none and has range count zero and an empty `sample_window_delta_ticks` array. Nullable values distinguish
-unavailable results from real measured latency.
+unavailable results from real measured latency. `samples_ns.statistics` contains the full 11-key common statistics set
+whenever `values` is non-empty (and `null` when `--latency-samples 0` or no measured loops exist).
 
 ### 8.3 Completion metadata
 
@@ -574,68 +334,36 @@ controlled.
 
 ---
 
-## 9. CLI and Sweep Behavior
+## 9. Mode-Specific Parameters and Sweep Behavior
 
-```text
-memory_benchmark -C [options]
-memory_benchmark --analyze-core2core [options]
+Standalone `-C` / `--analyze-core2core` accepts an exact **7-option whitelist** (`kCoreToCoreOptionSpecs`:
+`-C`/`--analyze-core2core`, `-r`/`--count`, `-n`/`--latency-samples`, `-o`/`--output`, `-S`/`--sweep` over `count` and
+`latency-samples`, `-X`/`--sweep-max-runs` default `256`, and `-h`/`--help`). See
+[PARAMETER_MATRIX.md#core-to-core-analysis-mode](PARAMETER_MATRIX.md#core-to-core-analysis-mode) for the full flag
+bounds, syntax/arity rules, and conflict diagnostics, and
+[API.md#sweep-envelope-contract-schema-1](API.md#sweep-envelope-contract-schema-1) for schema-1 sweep transport and
+checkpointing.
 
-Options:
-  -r, --count <n>             Measured loop count (core-to-core default: 3)
-  -n, --latency-samples <n>   Separate sample windows per scenario/loop (`0` disables; default: 1000)
-  -o, --output <target>       Exact - for final stdout JSON; empty disables direct JSON
-  -S, --sweep <key=a,b>       Sweep count or latency-samples
-  -X, --sweep-max-runs <n>    Generated-run guard (default: 256)
-  -h, --help                  Print help
-```
+Core-to-core mode defaults to three measured loops (`--count 3`, matching the three-loop default across all
+count-supporting modes). At the default 1,000 sample windows per scenario and loop (`--latency-samples 1000`), the 1 ms
+target represents about 9 seconds of sampling across three scenarios and three loops; continuous headlines add about
+2.25 seconds, and final warmups, per-scenario calibration, thread startup, and scheduler effects add further time. Bare
+`-C` therefore intentionally runs longer for immediate loop median and CV/MAD repeatability evidence; pass
+`--latency-samples 0` to disable sample windows when only the continuous headline is needed.
 
-Standard benchmark options are rejected in this standalone mode with a concise single-line stderr diagnostic naming the
-offending option (`Unsupported option '<token>': ...`) without dumping the full usage text. Built on the shared
-descriptor-driven CLI parser (`src/core/config/cli_parser.h` / `.cpp`), long value-taking options accept both
-space-separated (`--count 5`, `--output -`) and inline (`--count=5`, `--output=-`, `--sweep=count=1,2`) forms, while
-inline values on boolean/mode flags (`--analyze-core2core=1`, `--help=1`), single-dash inline forms (`-r=5`), and
-duplicate single-occurrence flags (including `-C` and `-h`) are rejected. `-h`/`--help` runs full syntactic, whitelist,
-duplicate, missing-value, and value-parse checks before printing human-facing help to stdout and exiting `0` (including
-with `--output -`). Sweep mode requires `--output`, supports only `count` and `latency-samples`, and forms their
-Cartesian product. Each sweep parameter key may appear only once (duplicates fail with
-`sweep parameter specified more than once: <key>`), and combining a direct flag (`--count` or `--latency-samples`) with
-`--sweep` for the same key is rejected as a conflict (`Cannot specify both --<opt> and --sweep <key>`).
-
-Core-to-core mode defaults to three measured loops (matching the three-loop default across all count-supporting modes).
-At the default 1,000 sample windows per scenario and loop, the 1 ms target represents about 9 seconds of sampling
-across three scenarios and three loops. Continuous headlines add about 2.25 seconds, and final warmups, per-scenario
-calibration, thread startup, and scheduler effects add further time. Bare `-C` therefore intentionally runs longer
-for immediate loop median and CV/MAD repeatability evidence; pass `--latency-samples 0` to disable sample windows when
-only the continuous headline is needed.
+In sweep mode (`configuration.base_mode: "analyze_core2core"`), `classify_core_to_core_completion()`
+(`src/core/sweep/sweep_runner.cpp`) increments `completed_runs` only when the nested result satisfies
+`mode == "analyze_core2core"`, `schema_version == 3`, `status == "complete"`, `results_complete == true`, and
+`run_accepted == true`; partial, interrupted, unsupported, and failed entries remain auditable in `runs[]` without
+counting toward `completed_runs`.
 
 Examples:
 
 ```bash
 memory_benchmark -C --count 5 --output core2core.json
-memory_benchmark --analyze-core2core --count 3 --latency-samples 2000 --output core2core_deep.json
-memory_benchmark -C --count 1 --latency-samples 1 --output - >core2core.json 2>core2core.log
+memory_benchmark -C --count 3 --latency-samples 0 --output - >core2core.json 2>core2core.log
 memory_benchmark -C --count 3 --sweep latency-samples=500,1000,2000 --output core2core_sweep.json
-memory_benchmark -C --sweep latency-samples=500,1000 --output - >core2core_sweep.json 2>core2core_sweep.log
 ```
-
-Core-to-core sweep mode requires a non-empty `--output <target>`; an empty value is missing/invalid. Exact `-` emits one
-final envelope on stdout and routes the human transcript to stderr. Every other non-empty value is a file target,
-including `./-` and flag-shaped names such as `-G`.
-
-A real-file core-to-core sweep is written through the atomic temporary-file-and-rename path after every attempted run,
-without an additional outer final write or checkpoint retry. An empty run plan or a stop observed before a run also
-checkpoints a terminal envelope without adding a `runs[]` entry or incrementing `attempted_runs`. A stdout sweep
-performs the same logical checkpoint transitions without invoking the lazy checkpoint builder, then emits one terminal
-envelope. The envelope records `configuration.sweep_schema_version: 1`, `status`, `status_reason`, `planned_runs`,
-`attempted_runs`,
-`completed_runs`, and `conclusions_valid`. Every run entry has its own `status` and `status_reason`. Only entries whose
-nested `mode == "analyze_core2core"`, `schema_version == 3`, `status == "complete"`, `results_complete == true`, and
-`run_accepted == true` increment `completed_runs` (`classify_core_to_core_completion` in
-`src/core/sweep/sweep_runner.cpp`); partial, interrupted, unsupported, and failed entries remain auditable but do not. An
-interruption or later failure therefore does not erase previously checkpointed runs. The authoritative schema-1 sweep
-acceptance predicate is exactly `status == "complete" && conclusions_valid == true`. Producers maintain
-`completed_runs == planned_runs` for an envelope satisfying that predicate; consumers may check the equality separately as
-a defensive consistency check, but it is not an additional completeness condition.
 
 ---
 
@@ -682,8 +410,9 @@ the standalone Tier 1–4 acceptance suite (`tests/test_core_to_core_e2e_accepta
 handoff and verify calibrated schema-3 JSON output, bounded checkpoints, sweep completion metadata, stdout routing, and
 graceful `SIGINT`/`SIGTERM` interruption.
 
-Independent artifact verification is provided by `script-examples/verify_core_to_core_result.py` (with `--binary`,
-`--require-raw-timing`, and `--max-work`, default `1,000,000`), tested against the golden schema-3 fixture
+Independent artifact verification is provided by `script-examples/verify_core_to_core_result.py` (see
+[API.md#independent-core-to-core-artifact-verifier](API.md#independent-core-to-core-artifact-verifier) for CLI options,
+bounds, verified invariants, and exit codes), tested against the golden schema-3 fixture
 `tests/fixtures/core2core-schema-v3-complete-current.json` and semantic/tamper mutations in
 `tests/test_core_to_core_verifier.py` (`make test-core2core-verifier`, wired into `make test-all`). These paths cover
 both pure contract logic and hardware/runtime-sensitive behavior.
@@ -747,33 +476,9 @@ For manual validation, prefer several loops and inspect:
 
 ## Appendix B — Source Map
 
-| File | Role |
-|---|---|
-| `src/core_to_core/core_to_core_latency.h` | Public configuration, status, work-plan, loop-record, and result types |
-| `src/core_to_core/core_to_core_latency_internal.h` | Planner/scheduler/runner testable interface (`CoreToCoreRunnerTestHooks`) |
-| `src/core_to_core/core_to_core_latency_runner.cpp` | Calibration, worker execution, schedule, bounded checkpoints, statistics, and console report |
-| `src/core_to_core/core_to_core_latency_cli.cpp` | Descriptor-driven standalone parsing (`cli_parser.h`), `--latency-samples 0` support, sweep/conflict validation, exception containment, command output-session ownership, and signal-mask setup |
-| `src/core_to_core/core_to_core_latency_json.h` / `.cpp` | Schema 3 serialization (22 top-level keys, `build_manifest`, `environment`, Mach `cpu_raw`, `checkpoint_lifecycle`, and affinity interpretability) |
-| `src/core_to_core/core_to_core_sweep_runner.h` / `.cpp` | Cartesian sweep execution, logical checkpoints, and final-envelope retention |
-| `src/core/audit/build_manifest.h` / `.cpp` | Runtime provenance manifest builder (`build_runtime_provenance_manifest_json`) |
-| `src/core/audit/checkpoint_policy.h` | Bounded loop checkpoint cadence (`K=max(1,ceil(N/8))`) and `checkpoint_lifecycle` builder |
-| `src/core/audit/host_environment.h` / `.mm` | Start/end `NSProcessInfo` thermal/power/memory snapshot and runtime executable SHA-256 |
-| `src/core/config/cli_parser.cpp` | Shared descriptor-driven CLI option parser and error formatter |
-| `src/core/config/constants.h` | Shared-state isolation and core-to-core methodology/schema-3 constants |
-| `src/core/config/sweep_utils.cpp` | Shared sweep-value parsing and Cartesian run-count validation |
-| `src/core/sweep/sweep_runner.cpp` | Shared sweep engine and Schema-3 `classify_core_to_core_completion()` |
-| `src/asm/core_to_core_latency.s` | ARM64 initiator/responder hot loops |
-| `src/output/console/messages/core_to_core_messages.cpp` | User-facing core-to-core messages |
-| `src/output/json/json_output/file_writer.cpp` | Shared atomic temporary-file-and-rename writer |
-| `src/output/json/json_output/json_output_session.cpp` | File/stdout target ownership, lazy checkpoint dispatch, and human-stream routing |
-| `script-examples/verify_core_to_core_result.py` | Independent Python schema-3 direct and schema-1 sweep artifact verifier |
-| `script-examples/cpu_verify_common.py` | Shared strict JSON, Mach timing, statistics, manifest, environment, and sweep checks |
-| `tests/test_cli_parser.cpp` | Shared CLI option parser and `--option=value` coverage |
-| `tests/test_core_to_core_cli.cpp` | CLI (`--latency-samples 0`) and sweep/conflict validation coverage |
-| `tests/test_messages.cpp` (`CoreToCoreMessagesTest`) | Console message contract coverage |
-| `tests/test_core_to_core_runner.cpp` | Calibration, schedule, `CoreToCoreRunnerTestHooks`, bounded checkpoints, and hardware integration coverage |
-| `tests/test_json_schema.cpp` | Core-to-core schema-3 and audit-trail coverage |
-| `tests/test_sweep_runner.cpp` | `classify_core_to_core_completion()` schema-3 coverage |
-| `tests/test_executable_cli.cpp` | Executable-level CLI and live `-C` direct/sweep integration coverage |
-| `tests/test_core_to_core_verifier.py` | Independent verifier unit, fixture, lifecycle, sweep, and tamper-mutation suite |
-| `tests/test_core_to_core_e2e_acceptance.py` | Standalone Tier 1–4 live-binary core-to-core E2E acceptance suite |
+For the complete file-by-file module inventory, see
+[PROJECT_STRUCTURE.md#22-srccore_to_core--standalone-core-to-core-latency-mode](PROJECT_STRUCTURE.md#22-srccore_to_core--standalone-core-to-core-latency-mode)
+(`src/core_to_core/`), [PROJECT_STRUCTURE.md#21-srcasm--arm64-assembly-kernels](PROJECT_STRUCTURE.md#21-srcasm--arm64-assembly-kernels)
+(`src/asm/core_to_core_latency.s`), [PROJECT_STRUCTURE.md#6-script-examples--run-and-plotting-helpers](PROJECT_STRUCTURE.md#6-script-examples--run-and-plotting-helpers)
+(`script-examples/verify_core_to_core_result.py`), and [PROJECT_STRUCTURE.md#3-tests--test-suite](PROJECT_STRUCTURE.md#3-tests--test-suite)
+(`tests/test_core_to_core_*`).
