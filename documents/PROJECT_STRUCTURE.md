@@ -353,7 +353,6 @@ Standalone `-T`/`--analyze-tlb` schema-5 implementation (`mode: "analyze_tlb"`, 
 
 | File | Purpose |
 |---|---|
-| `utils.h` / `.cpp` | Shared thread-joining helper (`join_threads`) and the legacy/shared TTY-aware `stderr` spinner helper (`ProgressSpinner`, with no current callers in `src/` or `tests/`; benchmark modes use `ProgressReporter` in `src/output/console/progress_reporter.{h,cpp}`) |
 | `json_utils.h` / `.cpp` | JSON helper functions shared across `cpu_bandwidth`, `cpu_latency`, `patterns`, `llm_memory`, `gpu_bandwidth`, TLB, and core-to-core output serializers |
 | `cyclic_order.h` / `.cpp` | Shared deterministic cyclic ordering used by CPU and GPU planners |
 | `seed_utils.h` / `.cpp` | Shared SplitMix64 derivation and generate-once seed helper with deterministic provider seam |
