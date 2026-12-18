@@ -8,6 +8,41 @@ artifact verifiers. The generated Doxygen pages document C++ internals; they are
 Runtime behavior and executable integration tests are authoritative if this document and the implementation differ.
 The documented process runtime baseline is macOS 26 or later on Apple Silicon (ARM64).
 
+---
+
+## Table of Contents
+
+1. [Transport support in this revision](#transport-support-in-this-revision)
+2. [Invocation and stream contract](#invocation-and-stream-contract)
+   - [Output target classification and path policy](#output-target-classification-and-path-policy)
+   - [Pre-result failures, help, and exit codes](#pre-result-failures-help-and-exit-codes)
+3. [Checkpoints and final snapshots](#checkpoints-and-final-snapshots)
+   - [Bounded snapshot cadence and interruption semantics](#bounded-snapshot-cadence-and-interruption-semantics)
+   - [Checkpoint lifecycle object](#checkpoint-lifecycle-object)
+4. [Result schemas and completion](#result-schemas-and-completion)
+   - [Shared encoding, build manifest, and raw timing conventions](#shared-encoding-build-manifest-and-raw-timing-conventions)
+   - [GPU historical dialect differences](#gpu-historical-dialect-differences)
+   - [Sweep envelope contract (schema 1)](#sweep-envelope-contract-schema-1)
+   - [CPU bandwidth schema 1](#cpu-bandwidth-schema-1)
+   - [CPU latency schema 1](#cpu-latency-schema-1)
+   - [Patterns schema 1](#patterns-schema-1)
+   - [TLB analysis schema 5](#tlb-analysis-schema-5)
+   - [Core-to-core schema 3](#core-to-core-schema-3)
+   - [GPU bandwidth schema 2](#gpu-bandwidth-schema-2)
+   - [LLM memory profile schema 2](#llm-memory-profile-schema-2)
+5. [LLM schema-1 to schema-2 field map](#llm-schema-1-to-schema-2-field-map)
+6. [Independent LLM artifact verifier](#independent-llm-artifact-verifier)
+7. [Independent CPU artifact verifiers](#independent-cpu-artifact-verifiers)
+8. [Independent TLB artifact verifier](#independent-tlb-artifact-verifier)
+9. [Independent core-to-core artifact verifier](#independent-core-to-core-artifact-verifier)
+10. [Independent GPU artifact verifier](#independent-gpu-artifact-verifier)
+11. [Consumer acceptance procedure](#consumer-acceptance-procedure)
+    - [Shell capture and jq inspection examples](#shell-capture-and-jq-inspection-examples)
+12. [Compatibility policy](#compatibility-policy)
+13. [Benchmark process policy](#benchmark-process-policy)
+
+---
+
 ## Transport support in this revision
 
 All result-producing direct benchmark modes and supported parameter sweeps provide the stdout JSON
@@ -348,7 +383,7 @@ complete.
 ### GPU historical dialect differences
 
 Standalone GPU bandwidth (`-G` / `--gpu-bandwidth`, schema 2) predates the later schema-1/3/5 unification and retains
-four intentional runtime dialect differences. Consumers handling multiple modes must account for these exact runtime
+five intentional runtime dialect differences. Consumers handling multiple modes must account for these exact runtime
 behaviors:
 
 | Aspect | `-G` (`gpu_bandwidth`, schema 2) | Other 6 modes (`-B`, `-L`, `-P`, `-T`, `-C`, `-M`) |
@@ -1169,10 +1204,24 @@ not a complete acceptable artifact):
   "phase": "decode",
   "kv_layout": "paged",
   "methodology_version": "llm-memory-v2-cpu-decode-paged",
-  "status": "complete",
-  "results_complete": true,
-  "run_accepted": true,
-  "scenario_order_balance_complete": false,
+  "software": {
+    "version": "<software-version>",
+    "timestamp": "YYYY-MM-DDTHH:MM:SSZ"
+  },
+  "build_manifest": {
+    "manifest_version": 1,
+    "status": "unavailable",
+    "reason_code": "build-provenance-not-provided",
+    "binary_sha256": null,
+    "git_commit": null,
+    "git_dirty": null,
+    "compiler": null,
+    "compile_flags": null,
+    "link_flags": null,
+    "target_arch": null,
+    "sdk": null,
+    "min_os": null
+  },
   "resolved_plan": {
     "component_identities": {
       "run_policy_version": "llm-run-policy-bounded-loop-snapshots-v1"
@@ -1232,21 +1281,11 @@ not a complete acceptable artifact):
       }
     }
   },
-  "checkpoint_lifecycle": { "...": "bounded-loop-snapshots" },
-  "build_manifest": {
-    "manifest_version": 1,
-    "status": "unavailable",
-    "reason_code": "build-provenance-not-provided",
-    "binary_sha256": null,
-    "git_commit": null,
-    "git_dirty": null,
-    "compiler": null,
-    "compile_flags": null,
-    "link_flags": null,
-    "target_arch": null,
-    "sdk": null,
-    "min_os": null
-  }
+  "status": "complete",
+  "results_complete": true,
+  "run_accepted": true,
+  "scenario_order_balance_complete": false,
+  "checkpoint_lifecycle": { "...": "bounded-loop-snapshots" }
 }
 ```
 

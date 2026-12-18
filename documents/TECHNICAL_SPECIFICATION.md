@@ -989,40 +989,24 @@ Recommended validation commands:
 
 For narrow changes, prefer targeted `gtest` filters via `./test_runner --gtest_filter=...`.
 
-The aggregate `make test-all` gate requires Python 3; after all GTest cases pass, it runs the focused script-example
-entry test (`test-script-examples`), independent LLM verifier tests (`test-llm-verifier`), independent CPU
-bandwidth/latency/patterns verifier tests (`test-cpu-verifiers`, including `test-patterns-verifier`), independent
-TLB verifier tests (`test-tlb-verifier`), independent core-to-core verifier tests (`test-core2core-verifier`), and
-independent GPU verifier tests (`test-gpu-verifier`).
-`jq` is not required by this gate.
+The aggregate `make test-all` gate requires Python 3 (not `jq`); after all GTest cases pass, it runs
+`test-script-examples` and the six verifier test suites (`test-llm-verifier`, `test-cpu-verifiers` including
+`test-patterns-verifier`, `test-tlb-verifier`, `test-core2core-verifier`, and `test-gpu-verifier`).
 
-`python3 script-examples/verify_cpu_bandwidth_result.py result.json`,
-`python3 script-examples/verify_cpu_latency_result.py result.json`,
-`python3 script-examples/verify_patterns_result.py result.json`,
-`python3 script-examples/verify_tlb_result.py result.json`,
-`python3 script-examples/verify_core_to_core_result.py result.json`, and
-`python3 script-examples/verify_gpu_bandwidth_result.py result.json` independently verify schema-1 `cpu_bandwidth`,
-`cpu_latency`, and `patterns`, schema-5 `analyze_tlb`, schema-3 `analyze_core2core`, or schema-2 `gpu_bandwidth` direct
-artifacts and (for CPU/TLB/core-to-core) schema-1 sweep envelopes (shared library `script-examples/cpu_verify_common.py`), with
-`--binary PATH` and `--require-raw-timing` (plus `--max-chain-nodes N` on latency, `--max-random-indices N` on patterns,
-`--max-work N` default `20,000,000` on TLB, `--max-work N` default `1,000,000` on core-to-core, and `--require-gpu-timing`
-plus `--max-work N` default `1,000,000` on GPU). For `-G` (`gpu_bandwidth`), `verify_gpu_bandwidth_result.py` reconstructs
-the 35-field `plan_identity`, `SplitMix64` operation seeds, O(1) mod-$2^{32}$ `timed_accumulator` (`gpu-dual-mod32-v2`)
-and `final_checksum` (`gpu-dual-mod32-v1`), Metal GPU timestamps/rates, cyclic Latin-square order, aggregates, bounded
-`checkpoint_lifecycle`, and `run_accepted` (rejecting sweeps with exit `2`).
-`python3 script-examples/verify_llm_result.py result.json` independently verifies either a single schema-2 LLM artifact
-across the eight supported profiles or a schema-1 LLM sweep envelope (`configuration.mode == "sweep"`,
-`configuration.base_mode == "llm_memory"`, `configuration.sweep_schema_version == 1`) without invoking producer
-helpers. For single artifacts it reconstructs geometry, plan/checksum identities, timing, named validation, accepted
-populations, and exact statistics. For sweeps it additionally verifies Cartesian parameter progression (independent
-of JSON key order in `sweep_parameters`), base-configuration and build-manifest invariance across nested runs, empty
-nested `output_file`, per-run status/result consistency, envelope completion counters, and every non-null nested
-payload under one shared bounded work budget (hashing `--binary` once across the sweep), adding
-`artifact_kind`, `planned_runs`, `completed_runs`, `verified_runs`, and `run_verdicts` to the verdict.
-Verdicts separate `artifact_consistent` from `run_accepted`: exit 0 means consistent and accepted, exit 1 means
-inconsistent or consistently unaccepted, and exit 2 means unsupported or bounded evidence is unavailable.
-`--require-raw-timing` requires original CPU timing; `--binary PATH` checks the manifest hash without running that
-file. Verification does not prove original process success, physical traffic, or runtime authenticity.
+Seven independent Python 3 standard-library verifiers under `script-examples/` audit emitted JSON artifacts offline
+without invoking producer helpers: six share `script-examples/cpu_verify_common.py` and accept `[result.json|-]`
+(`verify_cpu_bandwidth_result.py`, `verify_cpu_latency_result.py`, and `verify_patterns_result.py` in
+[API.md](API.md#independent-cpu-artifact-verifiers); `verify_tlb_result.py` in
+[API.md](API.md#independent-tlb-artifact-verifier); `verify_core_to_core_result.py` in
+[API.md](API.md#independent-core-to-core-artifact-verifier); and direct-only `verify_gpu_bandwidth_result.py` in
+[API.md](API.md#independent-gpu-artifact-verifier)), while `verify_llm_result.py <result.json>` (backed by
+`llm_verify_profiles.py` and `llm_verify_oracles.py`) covers single schema-2 LLM artifacts and schema-1 LLM sweep
+envelopes ([API.md](API.md#independent-llm-artifact-verifier)). Each verifier reconstructs plan and checksum identities
+via O(1) closed-form/modular oracles or bounded work budgets, timing and aggregate statistics, `checkpoint_lifecycle`
+invariants, and sweep envelope invariants (where supported), separating `artifact_consistent` from `run_accepted`
+(exit `0` consistent and accepted, `1` inconsistent or consistently unaccepted, `2` unsupported or bounded evidence
+unavailable). Offline verification checks manifest consistency (and optional binary hashes without execution) but does
+not prove original process success, physical traffic, or runtime authenticity.
 
 ## 23. Source Map (Architectural Subsystems)
 

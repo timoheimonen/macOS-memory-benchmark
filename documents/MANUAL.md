@@ -206,147 +206,37 @@ boundaries, parallelism, cache behavior, resource modes, and validation overhead
 
 ### Synthetic LLM memory payload
 
-LLM-memory schema 2 uses generic backend/phase/layout/work-unit vocabulary. Theoretical attention context
-uses query-head count `h_q`; actual prefix-read geometry uses tile `Q`. They are different inputs. Theoretical
-causal/attention/FMA overflow becomes null with `arithmetic-overflow` in `resolved_plan.model_context.prefill`;
-actual byte/lookup/size overflow still rejects the workload. No FMA computation is performed. This revision activates all eight
-backend/phase/layout profiles: CPU and Metal each support decode and prefill with contiguous or paged KV. Prefill uses
-`work_unit_kind: "prefill_operation"`; decode uses `"decode_step"`. Metal never falls back to CPU.
+LLM-memory mode profiles all eight combinations of backend (`cpu` or capability-gated `metal`, with no CPU fallback),
+phase (`decode` or `prefill`), and KV layout (`contiguous` or `paged`) using fixed-work synthetic memory traffic rather
+than Transformer compute. No FMA or model execution is performed:
 
-All four active Metal profiles are governed by runtime capability checks.
+- **Decode vs. prefill**: A decode work unit (`decode_step`) appends the current token's K/V records and scans the full
+  fixed visible context (`--context-tokens`). A prefill work unit (`prefill_operation`) populates the entire prompt
+  (`--prompt-tokens`) and then reads causal prefixes across query tiles (`--attention-query-tile-tokens`). Theoretical
+  attention/FMA counts in `resolved_plan.model_context.prefill` are model context only, not executed work or TTFT.
+- **Scenario classes**: Every profile times three memory-only scenarios per loop: `weights_only` (one active-weight pass
+  per work unit), `kv_only` (the phase-specific K/V writes and reads), and `mixed` (both together in one timed interval).
+- **Contiguous vs. paged KV**: `--kv-layout` defaults to `contiguous`, where logical and physical K/V lengths are equal.
+  `paged` requires an explicit power-of-two `--kv-block-tokens` (rejected under `contiguous`), allocates complete physical
+  blocks with canary-protected suffix padding on each sequence's final block, and resolves blocks through one frozen
+  per-command `uint32` block table generated with SplitMix64/Fisher–Yates shuffling.
+- **Logical vs. physical traffic**: Reported GB/s divides exact logical W/K/V payload bytes by backend-authoritative
+  time (synchronized worker time on CPU, `GPUEndTime - GPUStartTime` on Metal). In paged mode, explicit table lookups
+  run inside the timed kernel and count as separate metadata bytes toward the 64 GiB task guardrail, never in the GB/s
+  numerator. Decode crossover and payload-dominance classification compare logical weight vs. KV-read bytes only and do
+  not identify a hardware bottleneck. Full-size cacheable CPU mappings or unified-memory Metal segments prevent small
+  proxy buffers from masquerading as large models, but they do not prove physical DRAM traffic.
+- **Checksums and post-validation**: Timed checksums provide bounded workload-liveness and bounds consistency evidence
+  (not cryptographic integrity), paired with excluded post-validation of decode append records, prefill
+  representative/boundary samples, and applicable paged suffix-padding canaries. Initialization, warmup, calibration,
+  oracle derivation, and post-validation are all excluded from elapsed time; a checksum or post-validation mismatch
+  marks the attempt invalid with null rates and excludes it from aggregates.
 
-`--kv-layout` defaults to `contiguous`. Paged layout requires `--kv-block-tokens <G>` (or `--sweep kv-block-tokens=...`,
-not both). `G` must be positive, a power of two, and no greater than `UINT32_MAX`; it may be larger than the active
-phase's sequence length. Contiguous layout rejects both `--kv-block-tokens` and `--sweep kv-block-tokens=...`, so a
-block size is never silently ignored or defaulted.
-
-Each selected profile measures three memory-only scenarios for one explicitly supplied phase geometry. `weights_only`
-reads all active weights once per work unit. `kv_only` performs the phase-specific K/V writes and reads. `mixed`
-performs both kinds of work in one timed scenario. CPU uses worker-local layer order inside one synchronized worker
-interval; Metal uses its scenario-specialized grid-stride kernel inside one GPU timestamp interval. In decode, the K/V
-schedule appends the current token's K and V records and reads the complete fixed visible history. In prefill, both
-backends and layouts use the full-prompt population and tiled-prefix schedule defined separately below.
-
-For decode, let `W` be active-weight bytes per decode step, `L` the layer count, `h_kv` the KV-head count, `d_h` the
-head dimension, `s_kv` the KV element width, `B` the batch size, and `A` the fixed visible context including the
-current token. Define `R = h_kv * d_h * s_kv`, the size of one K or V token record in one layer, and:
-
-```text
-K = L * 2 * h_kv * d_h * s_kv
-KV read / decode work unit   = B * A * K
-KV append / decode work unit = B * K
-```
-
-The effective model payloads per work unit are `W`, `B*A*K + B*K`, and `W + B*A*K + B*K` for weights-only, KV-only,
-and mixed. Reported GB/s divides those exact logical W/K/V bytes by backend-authoritative time: synchronized worker time
-for CPU or `GPUStartTime`/`GPUEndTime` for Metal. The traffic crossover
-`W / (B*K)` and the
-versioned current-context classification compare weight bytes with KV-read bytes only; exact equality is
-`near_crossover`. They do not locate a measured hardware bottleneck.
-
-Contiguous K/V uses `[layer][batch][token][kv_head][head_dimension]` order and has equal logical and physical lengths.
-Paged K/V uses complete physical blocks and one shared uint32 block table. For block size `G`:
-
-```text
-N = ceil(A / G)
-physical blocks per layer = B * N
-block bytes = G * R
-last block tokens = A - (N - 1) * G
-last block valid bytes = last block tokens * R
-K logical bytes = L * B * A * R
-K physical bytes = L * B * N * block bytes
-K layout padding bytes = K physical bytes - K logical bytes
-block table entries = B * N
-block table bytes = 4 * block table entries
-```
-
-V has the same byte counts. Each batch sequence's final physical block is allocated in full. Its unused suffix is
-initialized, pre-touched, protected by a canary, and excluded from timed work and effective model payload. The table is
-a bijection over physical IDs `0 .. B*N-1`. A versioned SplitMix64/Fisher-Yates rejection shuffle derives it once from
-the command seed. Entries are four-byte uint32 values, `UINT32_MAX` is reserved as an invalid sentinel, and `B*N` may
-not exceed `UINT32_MAX`. The table's domain, resolved seed, algorithm, entry count, and little-endian SHA-256 are frozen
-for the whole command. Warmup, calibration, and every scenario/loop use the same table.
-
-Paged `weights_only` does not touch the table. For paged decode, `kv_only` and `mixed` perform one paired append lookup,
-`N` K-scan lookups, and `N` V-scan lookups for every layer/batch pair:
-
-```text
-lookups / decode work unit = L * B * (2 * N + 1)
-metadata bytes / decode work unit = 4 * lookups
-accounted bytes = effective model payload bytes + metadata bytes
-```
-
-Each lookup is an explicit uint32 load inside the timed CPU assembly or Metal MSL kernel, followed by physical-address
-calculation. Metadata bytes count toward the 64 GiB task guardrail but not the GB/s numerator. The paged checksum binds
-logical table index, loaded physical ID, append/K/V visit kind, and work-unit ordinal; physical initialization also
-depends on pool, physical ID,
-and physical offset. Post-task validation checks current-token writes and padding canaries without adding to elapsed
-time.
-
-CPU contiguous-decode checks every byte of both K/V append records for all layers and batches
-against the final task-local ordinal `T-1`, after timer stop and all worker joins. A mismatch yields
-`decode-post-validation-failed`: the invalid attempt is retained with null rates and excluded from
-aggregates. The timed workload and checksum algorithm are unchanged. KV-write evidence applies only
-to KV-bearing scenarios; schema 2 retains independent write, structure and applicable padding verdicts with the
-existing sampling limits. No new memory scan or stronger fault-coverage claim follows from naming these checks. CPU paged decode weights-only checks its append slots and padding; CPU paged prefill weights-only checks padding,
-not valid prompt contents.
-See the [CPU final-state evidence contract](API.md#result-schemas-and-completion) for field and null semantics.
-
-
-Treat a matching LLM checksum as a bounded consistency check. All four CPU weight paths have demonstrated
-within-span parity collisions, and the shared Metal helper has two affine lanes that depend on the same content sum.
-The Metal helper test is not a full-backend acceptance test. Separate final-state checks can reject a task whose
-checksum still matches; such a task keeps null rates and stays outside aggregates. Prefill checks selected final-state
-locations, not every prompt byte. CPU paged decode weights-only checks append slots and padding, while paged prefill weights-only checks padding only. Metal
-weights-only does not perform those KV checks. Source hashes and generated event lists describe a build, not a GPU
-runtime trace. Consult the [profile fault matrix](LLM_MEMORY_PROFILE_WHITEPAPER.md#checksum-fault-model-and-evidence-limits)
-for detected mutations, conditional coverage, and blind spots; use the [API contract](API.md#result-schemas-and-completion)
-for status/null/acceptance rules.
-
-For prefill, prompt length `P` and query-tile length `Q` are explicit. Define `C = ceil(P/Q)`, tile ends
-`e_j = min((j+1)*Q, P)`, and `S(P,Q) = sum(e_j)`. One full-prompt work unit has:
-
-```text
-KV write / prefill operation = B * P * K
-KV read / prefill operation  = B * S(P,Q) * K
-```
-
-Prefill payload is `W`, `B*(P+S(P,Q))*K`, or `W+B*(P+S(P,Q))*K` for weights-only, KV-only, or mixed. Each owner writes
-its prompt tokens in ascending order, K then V for each token, before that owner's reads; no global worker barrier is
-implied. Each increasing tile then reads the complete owned K prefix followed by the complete owned V prefix. `Q=P`
-scans one full prefix; `Q=1` gives `S=triangular(P)`. Reported causal-pair and logical attention/FMA counts are theoretical
-model context, not executed compute or measured memory traffic. The intended checksum accumulation includes each
-tile-read visit; equality alone does not establish every executed visit. For a KV-bearing CPU task, excluded
-post-validation checks each owner's deterministic first/middle/last canonical-word samples, including bytes clipped to
-owner boundaries, against the final operation ordinal `T-1`. For a KV-bearing Metal prefill task, it checks
-representative/boundary byte locations per layer/batch sequence in both K and V against that ordinal; paged Metal
-additionally validates applicable terminal padding canaries. Neither path rereads every prompt record.
-
-For paged prefill, define `N = ceil(P/G)`, `m_j = ceil(e_j/G)`, and `M = sum(m_j)`. Each layer/batch pair performs `N`
-paired K/V block lookups while populating the prompt, followed by `M` K-prefix and `M` V-prefix lookups across the
-tiles:
-
-```text
-lookups / prefill work unit = L * B * (N + 2 * M)
-metadata bytes / prefill work unit = 4 * lookups
-accounted bytes = effective model payload bytes + metadata bytes
-```
-
-Partial tile prefixes visit only the exact valid bytes through `e_j`, including a partial terminal block. The timed
-checksum binds logical table index, loaded physical ID, visit kind, and operation ordinal non-separably. Paged prefill
-therefore preserves the same logical payload as contiguous prefill while reporting table-read metadata separately.
-Post-validation checks final-ordinal prompt samples and the physical pools' terminal padding canaries. On Metal, the
-row-major `L*B*N` owner ordinals use a deterministic cyclic threadgroup assignment for every work unit and semantic
-visit. The grid reports the exact per-threadgroup accounted-byte vector, minimum, maximum, and imbalance without
-claiming weighted balance; changing the threadgroup count does not duplicate lookups.
-
-CPU uses full-size ordinary cacheable mappings; Metal uses exact-tail private/tracked segments on unified memory.
-Initialization/pre-touch, same-shape warmup, calibration, JSON, expected-checksum construction, and post-validation are
-outside elapsed time; permutation preparation and worker creation are additional CPU exclusions. Full-size resources
-prevent a small proxy buffer from masquerading as a larger model, but they do not prove physical DRAM service. A
-synthetic decode step or full-prompt prefill operation is not an inference token. Prefill does not predict TTFT. The
-profile excludes Transformer math, model/framework dispatch, ANE work, GPU execution outside the defined Metal
-kernels, growing context, runtime page allocation, prefix sharing, sliding-window KV, and compute-memory overlap.
+For exact byte/lookup formulas, formula golden vectors, block-table permutation details, and the full per-profile
+checksum fault matrix, see [LLM_MEMORY_PROFILE_WHITEPAPER.md](LLM_MEMORY_PROFILE_WHITEPAPER.md#exact-geometry-and-logical-traffic),
+[Formula golden vectors and decode crossover](LLM_MEMORY_PROFILE_WHITEPAPER.md#formula-golden-vectors-and-decode-crossover),
+and [Checksum fault model and evidence limits](LLM_MEMORY_PROFILE_WHITEPAPER.md#checksum-fault-model-and-evidence-limits).
+For schema-2 status, null, and final-state acceptance rules, see [API.md](API.md#llm-memory-profile-schema-2).
 
 ### Memory hierarchy behavior
 
@@ -982,38 +872,35 @@ other modes, or other methodology identities. The separately governed `plot_anal
 independent historical support for TLB schemas 1–4. CPU plotters do not accept GPU payloads (and `plot_analyzetlb.py`
 explicitly rejects `mode == "gpu_bandwidth"` across all schema versions).
 
-### Independent CPU, TLB, Core-to-Core, and GPU artifact verifiers (`verify_cpu_*_result.py`, `verify_patterns_result.py`, `verify_tlb_result.py`, `verify_core_to_core_result.py`, `verify_gpu_bandwidth_result.py`)
+### Independent artifact verifiers
 
-Verify saved `-B` (`cpu_bandwidth`), `-L` (`cpu_latency`), `-P` (`patterns`), `-T` (`analyze_tlb` schema 5), `-C`
-(`analyze_core2core` schema 3), or `-G` (`gpu_bandwidth` schema 2) direct artifacts (or schema-1 sweep envelopes for
-CPU/TLB/core-to-core) independently without executing the benchmark:
+Verify saved direct artifacts (or schema-1 sweep envelopes for CPU, TLB, core-to-core, and LLM modes) offline without
+executing the benchmark. The six `cpu_verify_common.py`-backed verifiers accept `[result.json|-]` (or piped stdin);
+`verify_llm_result.py` takes a `<result.json>` path:
 
 ```bash
-python3 script-examples/verify_cpu_bandwidth_result.py cpu_bw.json --binary ./memory_benchmark --require-raw-timing
-python3 script-examples/verify_cpu_latency_result.py cpu_lat.json --binary ./memory_benchmark --require-raw-timing
-python3 script-examples/verify_patterns_result.py patterns.json --binary ./memory_benchmark --require-raw-timing
-python3 script-examples/verify_tlb_result.py tlb_analysis.json --binary ./memory_benchmark --require-raw-timing
-python3 script-examples/verify_core_to_core_result.py core2core.json --binary ./memory_benchmark --require-raw-timing
-python3 script-examples/verify_gpu_bandwidth_result.py gpu_bandwidth.json --binary ./memory_benchmark --require-gpu-timing
-make test-patterns-verifier
-make test-cpu-verifiers
-make test-tlb-verifier
-make test-core2core-verifier
-make test-gpu-verifier
+python3 script-examples/verify_cpu_bandwidth_result.py [result.json|-] [--binary ./memory_benchmark] [--require-raw-timing]
+python3 script-examples/verify_cpu_latency_result.py [result.json|-] [--binary ./memory_benchmark] [--require-raw-timing] [--max-chain-nodes N]
+python3 script-examples/verify_patterns_result.py [result.json|-] [--binary ./memory_benchmark] [--require-raw-timing] [--max-random-indices N]
+python3 script-examples/verify_tlb_result.py [result.json|-] [--binary ./memory_benchmark] [--require-raw-timing] [--max-work N]
+python3 script-examples/verify_core_to_core_result.py [result.json|-] [--binary ./memory_benchmark] [--require-raw-timing] [--max-work N]
+python3 script-examples/verify_gpu_bandwidth_result.py [result.json|-] [--binary ./memory_benchmark] [--require-gpu-timing] [--max-work N]
+python3 script-examples/verify_llm_result.py <result.json> [--binary ./memory_benchmark] [--require-raw-timing]
 ```
 
-`--binary PATH` hashes the binary against `build_manifest.binary_sha256` without running it; `--require-raw-timing`
-rejects missing `cpu_raw` (plus `pilot_cpu_raw` for TLB, and `calibration_cpu_raw` / `headline_cpu_raw` for core-to-core)
-Mach ticks; `--require-gpu-timing` (on `verify_gpu_bandwidth_result.py`) rejects missing `"gpu-timestamps"` across
-completed calibrations and measurements; `verify_cpu_latency_result.py` also accepts `--max-chain-nodes N` (default `8,388,608`);
-`verify_patterns_result.py` accepts `--max-random-indices N` (default `1,000,000`); `verify_tlb_result.py` accepts
-`--max-work N` (default `20,000,000`, `0` to skip chain-oracle reconstruction); and `verify_core_to_core_result.py` and
-`verify_gpu_bandwidth_result.py` accept `--max-work N` (default `1,000,000`). Exit `0` means consistent and accepted (`run_accepted: true`), exit `1`
-means inconsistent or consistently unaccepted, and exit `2` means unsupported schema/methodology or bounded
-resource/evidence limit. See [API.md](API.md#independent-cpu-artifact-verifiers),
-[API.md](API.md#independent-tlb-artifact-verifier), [API.md](API.md#independent-core-to-core-artifact-verifier), and
-[API.md](API.md#independent-gpu-artifact-verifier) for
-full details.
+All seven verifiers emit a single JSON verdict separating `artifact_consistent` from `run_accepted`, hash `--binary`
+against `build_manifest.binary_sha256` without running it, and share exit codes: `0` for consistent and accepted
+(`run_accepted: true`), `1` for inconsistent or consistently unaccepted, and `2` for unsupported schema/methodology or a
+bounded resource/evidence limit (`--require-raw-timing`, `--require-gpu-timing`, or `--max-*` work caps). Run the
+verifier test suites via `make test-cpu-verifiers`, `make test-patterns-verifier`, `make test-tlb-verifier`,
+`make test-core2core-verifier`, `make test-gpu-verifier`, and `make test-llm-verifier`.
+
+For full option defaults, work/input limits, and verdict contracts, see
+[API.md — Independent CPU artifact verifiers](API.md#independent-cpu-artifact-verifiers),
+[Independent TLB artifact verifier](API.md#independent-tlb-artifact-verifier),
+[Independent core-to-core artifact verifier](API.md#independent-core-to-core-artifact-verifier),
+[Independent GPU artifact verifier](API.md#independent-gpu-artifact-verifier), and
+[Independent LLM artifact verifier](API.md#independent-llm-artifact-verifier).
 
 ### `script-examples/latency_test_script.sh`
 
@@ -1263,18 +1150,10 @@ executable once before tasks. These fields bind available artifacts and do not c
 execution attestation. See the [LLM process contract](API.md) for availability and numeric rules.
 Python 3 is required to generate build provenance.
 
-A saved schema-2 artifact or schema-1 LLM sweep envelope can be checked without running the benchmark:
-
-```bash
-python3 script-examples/verify_llm_result.py llm-result.json --binary ./memory_benchmark --require-raw-timing
-```
-
-The optional binary is hashed, never executed. The verdict distinguishes artifact consistency, run acceptance,
-independent checksum reconstruction, raw timing availability and binary binding (and, for schema-1 LLM sweeps, emits
-`artifact_kind: "llm_sweep"` with per-run `run_verdicts` under the shared artifact budget). A consistent failed or
-unaccepted run/sweep exits 1;
-an unsupported schema or exceeded verifier work budget exits 2. Only a consistent accepted artifact exits 0.
-See the [bounded verifier contract](API.md#independent-llm-artifact-verifier) for limits and float tolerances.
+To check a saved schema-2 artifact or schema-1 LLM sweep envelope offline without executing the benchmark, run
+`verify_llm_result.py` as shown in [Independent artifact verifiers](#independent-artifact-verifiers) (see the
+[bounded verifier contract](API.md#independent-llm-artifact-verifier) for limits, sweep `run_verdicts`, and float
+tolerances).
 
 ### LLM result is incomplete, invalid, or not comparable
 
