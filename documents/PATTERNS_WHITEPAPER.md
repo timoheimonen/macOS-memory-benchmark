@@ -12,7 +12,7 @@ The current contract is identified by:
 
 | Property | Value | Source Citation |
 |---|---|---|
-| Software version | `SOFTVERSION` (`0.66.0` in current fixtures); release provenance only | `src/core/config/version.h`, `src/pattern_benchmark/patterns_json.cpp` |
+| Software version | `SOFTVERSION`; release provenance only, not a schema or methodology selector | `src/core/config/version.h`, `src/pattern_benchmark/patterns_json.cpp` |
 | Mode | `patterns` (`kPatternsModeName`) | `src/pattern_benchmark/patterns_work_plan.h`, `src/core/config/constants.h` |
 | JSON schema | `1` (`kPatternsSchemaVersion`) | `src/pattern_benchmark/patterns_work_plan.h` |
 | Methodology | `patterns-v1-arm64-phase-calibrated-seeded-balanced` | `src/pattern_benchmark/patterns_work_plan.h` |
@@ -53,42 +53,14 @@ A cross-run comparison requires matched `methodology_version`, complete `compone
 
 ## 1. CLI, transport boundary, and exit codes
 
-The standalone primary mode is `-P` / `--patterns`, mutually exclusive with the six sibling modes in the seven-mode CLI (`-B`, `-L`, `-T`, `-C`, `-G`, `-M`). Its exact 11-option whitelist (`kPatternsOptionSpecs` in `src/pattern_benchmark/patterns.cpp`) is:
+The standalone primary mode is `-P` / `--patterns` (11-option whitelist `kPatternsOptionSpecs`, mutually exclusive with sibling modes). The full option table, syntax/range bounds, and sweep preflight rules are specified canonically in [PARAMETER_MATRIX.md — Patterns Mode](PARAMETER_MATRIX.md#patterns-mode), [Sweep Compatibility](PARAMETER_MATRIX.md#sweep-compatibility), and [Validation Rules and Constraints](PARAMETER_MATRIX.md#validation-rules-and-constraints).
 
-```text
--P, --patterns                Run standalone audited memory access pattern benchmark
--b, --buffer-size <MB>        Buffer size in MB (1-9007199254740991, default: 512)
--t, --threads <n>             Requested worker thread count (default: logical cores)
--i, --iterations <n>          Fixed pass count per operation (1-1000000000; default: auto-calibrate)
--r, --count <n>               Number of benchmark loops (1-100000; default: 3)
-    --seed <uint64>           Explicit 64-bit base seed (0 allowed)
--u, --non-cacheable           Best-effort madvise(MADV_RANDOM) allocation hint
--o, --output <target>         Write schema-1 JSON to file, or '-' for stdout JSON
--S, --sweep <key=v1,v2,...>   Parameter sweep (keys: buffer-size, threads)
--X, --sweep-max-runs <n>      Maximum generated sweep runs (default: 256)
--h, --help                    Display this help message and exit
-```
+Parameters that enter the physical and mathematical model:
+- **Buffer and concurrency**: `-b`/`--buffer-size` (`1..2^53 - 1` MiB, default `512`; `0` is rejected; buffers `< 2 MiB + 32 B` mark `strided_2mb` as `skipped`); `-t`/`--threads` (`1..UINT32_MAX`, default logical cores; `requested_workers` is preserved while `effective_workers` is clamped per pattern).
+- **Work, loops, and determinism**: `-i`/`--iterations` (`1..10^9` passes per operation; omitted enables excluded calibration), `-r`/`--count` (`1..100000`, default `3`), `--seed` (`0..UINT64_MAX`, deriving domain-separated `src`, `random`, and `pre_op_sentinel` seeds), and `-u`/`--non-cacheable` (`madvise(MADV_RANDOM)`).
+- **Sweeps**: `-S`/`--sweep` supports `buffer-size` and `threads` (capped by `-X`/`--sweep-max-runs`, default `256`), preflight-validating every generated run's work plan and `memory_budget` (`preflight_patterns_sweep`) before run `0`.
 
-### Parser, range, and conflict rules
-
-1. **Syntax & uniqueness**: Built on `src/core/config/cli_parser.{h,cpp}`. Long value-taking options accept both `--option value` and `--option=value` (including `--output=-`, `--output=`, and `--sweep=buffer-size=64,128`). Inline values on `None` flags (`--patterns=1`, `--help=1`, `--non-cacheable=1`) and single-dash inline syntax (`-b=16`) are rejected. Every option except `-S` / `--sweep` may appear at most once; `-S` / `--sweep` is repeatable across distinct keys (`buffer-size`, `threads`), and duplicate keys are rejected. `--seed` is long-only (`short_name = nullptr`). Any option outside the 11-option whitelist (including `--cache-size`, `--latency-*`, `--compare-locality`, `--tlb-density`, `--gpu-bandwidth`, `--llm-memory`, or removed legacy flags) is rejected with `Unsupported option '<token>': ...` naming the allowed options.
-2. **Numeric bounds**: All integer inputs must be strict unsigned decimal tokens (`[0-9]+`, no signs, whitespace, or prefixes):
-   - `-b, --buffer-size`: `1 .. 9007199254740991` (`1 .. 2^53 - 1`), default `512` MiB. **`0` is explicitly rejected.**
-   - `-t, --threads`: `1 .. 4294967295` (`1 .. UINT32_MAX`), default `available_workers` (detected logical CPU cores). Explicit values above detected cores are preserved in `configuration.requested_workers` and clamped per pattern in `resolved_plan.patterns.<kind>.effective_workers` (never globally truncated during CLI validation).
-   - `-i, --iterations`: `1 .. 1000000000` (`1 .. 10^9`, `kPatternMaxPasses`), default omitted (automatic calibration).
-   - `-r, --count`: `1 .. 100000` (`kPatternMaxMeasurements`; every loop owns at least one measurement), default `3`.
-   - `--seed`: `0 .. 18446744073709551615` (`0 .. UINT64_MAX`), default omitted (generates one nonzero 64-bit seed once per command via `SeedUtils::generate_seed()`).
-   - `-X, --sweep-max-runs`: `1 .. 9007199254740991` (`1 .. 2^53 - 1`), default `256`.
-3. **Primary-mode conflict detection**: `select_primary_benchmark_mode` (`src/core/config/mode_selector.cpp`) pre-scans all seven primary mode flags while skipping one opaque value token for every known space-separated value-taking option (so `-o -G` or `--output -G` does not trigger a false conflict). Combining `-P` / `--patterns` with any sibling primary mode returns `PrimaryBenchmarkMode::Conflict` and exits `1`.
-4. **Isolated help**: `-h` / `--help` runs after syntactic, whitelist, duplicate, and value/range checks and exits `0` before OS queries, sweep preflight, buffer allocation, or file creation (`--output - --help` remains human-facing stdout).
-5. **Sweep rules**: `-S` / `--sweep` supports keys `buffer-size` (`1 .. 2^53 - 1`) and `threads` (`1 .. UINT32_MAX`). It rejects duplicate sweep keys, requires non-empty `--output <target>`, forbids combining `--sweep buffer-size=...` with `-b` / `--buffer-size` or `--sweep threads=...` with `-t` / `--threads`, bounds the Cartesian product to `<= sweep_max_runs`, and preflight-validates **every** generated run's work plan and `memory_budget` (`preflight_patterns_sweep`) before run `0` begins.
-
-### Transport boundary and process exit codes
-
-- **Empty/omitted `--output`**: Disables JSON serialization (`JsonOutputKind::Disabled`, console-only for direct commands; rejected for `--sweep`).
-- **Exact `--output -`**: Selects `JsonOutputKind::Stdout`. `stdout` receives exclusively one final two-space-indented UTF-8 JSON document followed by one newline; all post-parse human output goes to `stderr`. Intermediate checkpoints are lazy no-ops (`stdout_intermediate_checkpoints_are_lazy: true`), and `configuration.output_file` preserves `"-"` verbatim.
-- **Any other non-empty `--output <target>`**: Selects `JsonOutputKind::File`, resolved relative to CWD (`JsonFilePathPolicy::ResolveAgainstCurrentDirectory`, including `./-` and flag-shaped names). Direct runs write atomic `<target>.tmp` replacements every `K = max(1, ceil(loop_count / 8))` completed loops plus command terminal; sweep runs checkpoint the combined schema-1 envelope after each attempted run.
-- **Exit status (`0` / `1`) vs `run_accepted`**: `EXIT_SUCCESS` (`0`) is returned for `-h`/`--help`, a complete run, or a graceful `SIGINT`/`SIGTERM` interruption (both preparation interruption and task-boundary interruption) whose terminal checkpoint succeeded. `EXIT_FAILURE` (`1`) is returned on CLI/config/preflight error, invalid work plan, resource preparation failure, timer/kernel/validation/checksum failure, uncaught exception, or checkpoint write failure. Consumers must never treat exit code `0` alone as a valid measurement: authoritative acceptance requires `schema_version == 1`, `mode == "patterns"`, `methodology_version == "patterns-v1-arm64-phase-calibrated-seeded-balanced"`, `status == "complete"`, `results_complete == true`, and `run_accepted == true` (plus `conclusions_valid == true` and `completed_runs == planned_runs` for sweeps).
+Output transport (`-o`/`--output`), stream separation, and process exit codes follow [API.md — Invocation and stream contract](API.md#invocation-and-stream-contract) and [Pre-result failures, help, and exit codes](API.md#pre-result-failures-help-and-exit-codes). Consumers must never rely on exit code `0` alone; see [API.md — Consumer acceptance procedure](API.md#consumer-acceptance-procedure) (`schema_version == 1`, `mode == "patterns"`, `methodology_version == "patterns-v1-arm64-phase-calibrated-seeded-balanced"`, `status == "complete"`, `results_complete == true`, `run_accepted == true`, plus `conclusions_valid == true` and `completed_runs == planned_runs` for sweeps).
 
 ## 2. 7-pattern geometry, partitioning, and guardrails
 
@@ -467,41 +439,30 @@ Inapplicable checks serialize `applicable: false`, `evaluated: null`, `valid: nu
 
 ## 9. Run statuses, interruption semantics, and bounded loop checkpoints
 
-- **Run statuses**: `not_started`, `complete`, `partial`, `interrupted`, `unsupported`, `failed`.
-- **Measurement statuses**: `not_run`, `measured`, `interrupted`, `invalid`, `failed`.
-- **Task-boundary completion-wins `SIGINT`/`SIGTERM`**: Signal state is checked before each task and after each task when remaining work exists (never inside the ARM64 kernel). A started task completes normally and stays `measured` if valid; remaining unstarted measurements become `interrupted` (`interruption-before-task`). A genuine failure (`row.status != measured`) overrides simultaneous interruption (`status = "failed"`).
-- **Bounded loop snapshots (`bounded-loop-snapshots-v1`)**: For `JsonOutputKind::File`, `snapshot_interval_loops = K = max(1, ceil(loop_count / 8))`. Intermediate `progress` snapshots write atomically via `<target>.tmp` when `(loop_index + 1) % K == 0 && (loop_index + 1 < loop_count)`, followed by one `terminal` snapshot at completion/interruption/failure (abrupt termination can lose at most `3K` active-pattern-scaled attempts, i.e., up to `K * active_patterns.size() * 3` completed tasks). `checkpoint_lifecycle` publishes the 10-key contract (`observation_point: "before-current-snapshot-preparation"`, `current_persistence_success: null`). Any checkpoint write failure sets `checkpoint_failed = true`, `status = "failed"`, `reason_code = "checkpoint-write-failed"`, `run_accepted = false`, and exits `1` without retry.
-- **Acceptance predicate**: `run_accepted = (status == "complete") && results_complete && !checkpoint_failed`.
+Run/measurement status vocabularies, `SIGINT`/`SIGTERM` task-boundary completion-wins rules, bounded loop snapshots (`K = max(1, ceil(loop_count / 8))`), and the 10-key `checkpoint_lifecycle` contract are defined canonically in [API.md — Checkpoints and final snapshots](API.md#checkpoints-and-final-snapshots) ([Bounded snapshot cadence and interruption semantics](API.md#bounded-snapshot-cadence-and-interruption-semantics), [Checkpoint lifecycle object](API.md#checkpoint-lifecycle-object)).
+
+Mode-specific scientific boundary notes:
+- `SIGINT`/`SIGTERM` is checked before each task and after each task when remaining work exists (never inside an ARM64 kernel); a started task completes and validates normally, remaining unstarted measurements become `interrupted` (`interruption-before-task`), and a genuine failure (`row.status != measured`) overrides simultaneous interruption (`status = "failed"`).
+- At abrupt termination on a file target, at most `K * active_patterns.size() * 3` completed tasks may lack persistence.
+- Authoritative acceptance requires `run_accepted = (status == "complete") && results_complete && !checkpoint_failed`.
 
 ## 10. Patterns JSON schema 1, build manifest, and sweep envelope
 
-Top-level keys (26, in exact `nlohmann::ordered_json` order in `src/pattern_benchmark/patterns_json.cpp`):
+The complete 26-key `nlohmann::ordered_json` schema (`schema_version: 1`, `mode: "patterns"`), unavailable work-plan normalization (`!work_plan.valid`), shared integer/decimal-string encoding rules, `build_manifest` v1 contract, and schema-1 sweep envelope (`base_mode: "patterns"`, `classify_pattern_completion()`) are specified canonically in [API.md — Patterns schema 1](API.md#patterns-schema-1), [Shared encoding, build manifest, and raw timing conventions](API.md#shared-encoding-build-manifest-and-raw-timing-conventions), and [Sweep envelope contract (schema 1)](API.md#sweep-envelope-contract-schema-1).
 
-```text
-schema_version, mode, methodology_version, software, build_manifest,
-configuration, resolved_plan, memory_budget, calibration, measurements,
-aggregates, status, reason_code, results_complete, run_accepted,
-interpretation, diagnostic, interruption_requested,
-operation_order_balance_complete, pattern_order_balance_complete,
-seeds, counters, checkpoint_lifecycle, loop_records, environment,
-quality_warnings
-```
-
-- **Unavailable work-plan normalization (`!work_plan.valid`)**: When `build_patterns_work_plan` fails preflight (e.g., `memory-budget-exceeded`), `resolved_plan_json` normalizes all 7 `resolved_plan.patterns.<kind>` entries to `enabled: false`, `status: "unavailable"`, `reason_code: work_plan.reason_code`, `plan_identity: "patterns-work-plan-v1|invalid"`, and `operation_plans: []` so unavailable entries never masquerade as `active` or `buffer-too-small-for-stride-transition`.
-- **Integer encoding & `build_manifest` v1**: Bounded counts (`loop_count`, `passes`, `plan_ref`, `measurement_id`, `effective_workers`, `timebase_numer`, `timebase_denom`) are JSON integers `<= 2^53 - 1`; 64-bit byte counts, seeds, checksum states, Mach ticks, `planned_passes`, `completed_passes`, and payload totals are canonical unsigned decimal strings. `build_manifest` v1 records `git_commit`, `git_dirty`, `compiler`, `compile_flags`, `link_flags`, `target_arch`, `sdk`, `min_os`, and `binary_sha256` (`status`: `"available"`, `"partial"`, or `"unavailable"`).
-- **Schema-1 Sweep Envelope**: `--sweep` (`buffer-size`, `threads`) emits `configuration.mode == "sweep"`, `configuration.base_mode == "patterns"`, `configuration.sweep_schema_version == 1`, `configuration.sweep_parameters`, `planned_runs`, `attempted_runs`, `completed_runs`, `status`, `status_reason`, `conclusions_valid`, `execution_time_sec`, `timestamp`, `version`, and `runs[]` (each embedding a full schema-1 artifact with `configuration.output_file == ""` or `null` if aborted in preflight/preparation). `classify_pattern_completion()` in `src/core/sweep/sweep_runner.cpp` requires `schema_version == 1`, `mode == "patterns"`, `status == "complete"`, `results_complete == true`, `run_accepted == true`, non-empty `measurements[]`, and all measurements `status == "measured"`. The first incomplete nested run stops further sweep runs.
+Key scientific contract points:
+- All seven canonical patterns always appear under `resolved_plan.patterns.<kind>` and `aggregates.patterns.<kind>.<op>`, with `strided_2mb` marked `status: "skipped"` (`buffer-too-small-for-stride-transition`) when `buffer_bytes < 2 MiB + 32 B`.
+- On an invalid work plan (`!work_plan.valid`, e.g., `memory-budget-exceeded`), all 7 `resolved_plan.patterns.<kind>` entries normalize to `status: "unavailable"` (`plan_identity: "patterns-work-plan-v1|invalid"`, `operation_plans: []`) so unavailable entries never masquerade as `active` or `buffer-too-small-for-stride-transition`.
 
 ## 11. Independent Python artifact verifier and mutation testing
 
-`script-examples/verify_patterns_result.py` (sharing `script-examples/cpu_verify_common.py`, executed by `make test-patterns-verifier`, `make test-cpu-verifiers`, and `make test-all`) independently verifies direct schema-1 artifacts and schema-1 sweep envelopes using Python 3 standard-library arithmetic only:
+`script-examples/verify_patterns_result.py` (sharing `script-examples/cpu_verify_common.py`, gated by `make test-patterns-verifier`, `make test-cpu-verifiers`, and `make test-all`) independently verifies direct schema-1 artifacts and schema-1 sweep envelopes using Python 3 standard-library arithmetic only:
 
 ```bash
-python3 script-examples/verify_patterns_result.py <result.json|-> [--binary <path>] [--require-raw-timing] [--max-random-indices N]
+python3 script-examples/verify_patterns_result.py [result.json|-] [--binary <path>] [--require-raw-timing] [--max-random-indices N]
 ```
 
-- **Strict input & budget bounds**: Rejects inputs `> 64 MiB`, JSON depth `> 64`, `> 1,000,000` JSON nodes, duplicate keys, non-finite numbers (`NaN`/`Infinity`), `> 100,000` measurements, `> 4,096` operation plans, `selected_accesses_per_pass > --max-random-indices` (default `1,000,000`), or shared `oracle_work_used > 1,000,000`. Never executes `--binary` (hashes in 64 KiB chunks).
-- **Verified invariants**: Mode/schema/methodology/6-key `component_identities`, 7-pattern geometry (`strided_2mb` skip vs active eligibility, 64B partitioning, strided worker reduction, random clamping/distribution), `SplitMix64` domain/op seeds, O(1) `patterns-buffer-pattern-v1` & `patterns-read-checksum-v1` (sequential, strided full/2D-partial, random), `splitmix64-coprime-fisher-yates-v1` & `random_indices_sha256`, unique odd `write_pattern`/`attempt_seed`/`pre_op_sentinel`, `memory_budget` arithmetic, ordered 6-entry `validation.checks[]`, Mach `cpu_raw` reconciliation (`--require-raw-timing`), `bandwidth_gb_s`, 2-axis Latin-square `loop_records` & balance flags, statistics/CV warnings, counters, `checkpoint_lifecycle`, `run_accepted`, `build_manifest`/`--binary` SHA-256 binding, and sweep Cartesian/invariant-config/prefix-stop rules.
-- **Exit codes & JSON verdict**: Emits one sorted JSON verdict (`artifact_consistent`, `run_accepted`, `reason_code`, `checks.{checksum,timing,build}`, `oracle_work_used`, plus `artifact_kind: "patterns_sweep"` summary keys for sweeps). Exit `0` = consistent and accepted; exit `1` = inconsistent, unaccepted, invalid JSON, or `--max-random-indices < 1`; exit `2` = unsupported (`artifact_consistent: null` for schema/mode/methodology mismatch, missing raw timing with `--require-raw-timing`, or budget/size cap exceeded) or `argparse` error.
+- **Verified scientific invariants**: 6-key `component_identities`, 7-pattern geometry (`strided_2mb` skip vs active eligibility, 64B partitioning, strided worker reduction, random clamping/distribution up to `--max-random-indices`, default `1,000,000`), `SplitMix64` domain/op seeds, O(1) `patterns-buffer-pattern-v1` and `patterns-read-checksum-v1` (sequential, strided full/2D-partial, random), `splitmix64-coprime-fisher-yates-v1` and `random_indices_sha256`, unique odd `write_pattern`/`attempt_seed`/`pre_op_sentinel`, `memory_budget` arithmetic, ordered 6-entry `validation.checks[]`, Mach `cpu_raw` reconciliation, `bandwidth_gb_s`, 2-axis Latin-square `loop_records` and balance flags, statistics/`relative_to_forward_pct`/CV warnings, `checkpoint_lifecycle`, `run_accepted`, `build_manifest`/`--binary` SHA-256 binding, and sweep invariants. Shared input/DOM/oracle-work limits, JSON verdict format, and exit codes (`0`/`1`/`2`) are defined in [API.md — Independent CPU artifact verifiers](API.md#independent-cpu-artifact-verifiers).
 - **Mutation suite**: `tests/test_patterns_verifier.py` enforces **86 mutation/rejection assertions** across single-run tampering (`55` cases), `strided_2mb` skip-forgery (`2`), sweep envelope/nested mutations (`9` + `1` work-limit), null/invalid nested containers (`6`), execution-prefix/raw-timing checks (`2`), strict-JSON/CLI-cap/binary-binding rejections (`8`), and `resolved_sources`/`madvise`/duration-warning rejections (`3`), alongside O(1)-vs-brute-force differential checks and pinned fixture verification.
 
 ## 12. Console contract, quality warnings, comparison protocol, and change control

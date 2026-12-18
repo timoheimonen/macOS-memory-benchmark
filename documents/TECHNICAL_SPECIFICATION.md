@@ -16,20 +16,18 @@ Primary goals:
 - Define output contracts (console and JSON).
 - Capture current constraints, known drift, and measurement caveats.
 
-Out of scope:
+Out of scope (canonical owners):
 
-- Detailed `--cpu-bandwidth` methodology and schema field catalog (see
-  [CPU_BANDWIDTH_WHITEPAPER.md](CPU_BANDWIDTH_WHITEPAPER.md)).
-- Detailed `--cpu-latency` pointer-chase methodology and schema field catalog (see
-  [LATENCY_WHITEPAPER.md](LATENCY_WHITEPAPER.md)).
-- Detailed `--patterns` 7-pattern methodology, GF(2)/random oracles, and schema field catalog (see
-  [PATTERNS_WHITEPAPER.md](PATTERNS_WHITEPAPER.md)).
-- `--analyze-tlb` methodology details (see [TLB_ANALYSIS_WHITEPAPER.md](TLB_ANALYSIS_WHITEPAPER.md)).
-- `--analyze-core2core` methodology details (see [CORE_TO_CORE_WHITEPAPER.md](CORE_TO_CORE_WHITEPAPER.md)).
-- Detailed `--gpu-bandwidth` methodology and schema field catalog (see
-  [GPU_BANDWIDTH_WHITEPAPER.md](GPU_BANDWIDTH_WHITEPAPER.md)).
-- Detailed `--llm-memory` schema-2 vocabulary, active decode/prefill methodologies, and field catalog (see
-  [LLM_MEMORY_PROFILE_WHITEPAPER.md](LLM_MEMORY_PROFILE_WHITEPAPER.md)).
+- Process-level JSON schemas, stream/checkpoint contracts, acceptance predicates, and independent verifiers:
+  [API.md](API.md).
+- Complete CLI flag tables, exact bounds, per-mode option whitelists, and sweep compatibility:
+  [PARAMETER_MATRIX.md](PARAMETER_MATRIX.md).
+- Exhaustive repository file inventory: [PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md).
+- Per-mode measurement methodology, mathematical payload/oracle formulas, and schema field catalogs:
+  [CPU_BANDWIDTH_WHITEPAPER.md](CPU_BANDWIDTH_WHITEPAPER.md), [LATENCY_WHITEPAPER.md](LATENCY_WHITEPAPER.md),
+  [PATTERNS_WHITEPAPER.md](PATTERNS_WHITEPAPER.md), [TLB_ANALYSIS_WHITEPAPER.md](TLB_ANALYSIS_WHITEPAPER.md),
+  [CORE_TO_CORE_WHITEPAPER.md](CORE_TO_CORE_WHITEPAPER.md), [GPU_BANDWIDTH_WHITEPAPER.md](GPU_BANDWIDTH_WHITEPAPER.md),
+  and [LLM_MEMORY_PROFILE_WHITEPAPER.md](LLM_MEMORY_PROFILE_WHITEPAPER.md).
 - Historical behavior from older releases.
 
 ## 2. Platform and Build Constraints
@@ -240,48 +238,33 @@ All seven primary modes (`-B`/`--cpu-bandwidth`, `-L`/`--cpu-latency`, `-P`/`--p
 
 ### 5.1 User-facing control fields
 
-- Main options: buffer size MB, iterations, loop count, raw output target, threads. The configuration fields are
-  named `output_file`, and command adapters classify exact `-` before interpreting every other non-empty value as a
-  path. An empty raw value disables JSON for direct commands and is missing/invalid for sweeps.
-- `--cpu-bandwidth` is routed in `main.cpp` and uses `CpuBandwidthConfig`: buffer size MB (`0` to omit), optional custom
-  cache KB (`0` to omit), requested workers, optional fixed passes (`1..1,000,000,000`), loop count (default `3`),
-  non-cacheable hint, seed, raw output target, sweep controls (`buffer-size`, `cache-size`, `threads`), and exact `argv`.
-- `--cpu-latency` is pre-routed in `main.cpp` and uses `CpuLatencyConfig`: buffer size MB (`0` to omit), optional custom
-  cache KB (`0` to omit), optional fixed complete chain cycles (`1..1,000,000,000`), loop count (default `3`), sample
-  window count (`0` to disable, default `1000`), 8-byte-aligned stride (default `256`), chain mode (`auto` default),
-  TLB locality KB (default `1024`), explicit `--compare-locality` flag, non-cacheable hint, seed, raw output target,
-  sweep controls (`buffer-size`, `cache-size`, `latency-tlb-locality-kb`, `latency-stride-bytes`, `latency-chain-mode`),
-  and exact `argv`.
-- `--patterns` is pre-routed in `main.cpp` and uses `PatternsConfig`: positive buffer size MB (`1..2^53 - 1`, default `512`),
-  requested workers (`1..UINT32_MAX`, default logical cores, preserving `requested_workers` and clamping `effective_workers`
-  per pattern), optional fixed passes (`1..1,000,000,000`), loop count (default `3`, max `100000`), non-cacheable hint,
-  seed, raw output target, sweep controls (`buffer-size`, `threads`, `--sweep-max-runs` default `256`, max `2^53 - 1`),
-  and exact `argv`.
-- `--analyze-tlb` is routed in `main.cpp` and uses `TlbAnalysisConfig` (`src/tlb_analysis/tlb_analysis.h`): exact
-  9-option whitelist (`-T/--analyze-tlb`, `-D/--tlb-density`, `-s/--latency-stride-bytes`, `-m/--latency-chain-mode`,
-  `--seed`, `-o/--output`, `-S/--sweep`, `-X/--sweep-max-runs` default `16`, `-h/--help`), resolved OS/QoS metadata, and
-  `argv`.
-- `--analyze-core2core` is routed in `main.cpp` and uses the separate `CoreToCoreLatencyConfig` parser/runner path.
-- `--gpu-bandwidth` is pre-routed in `main.cpp` and uses separate `GpuBandwidthConfig`: per-buffer MB/bytes, optional
-  explicit passes, loop count, raw output target, base seed/source, help state, and exact argv.
-- `--llm-memory` is pre-routed in `main.cpp` and uses separate `LlmMemoryConfig`: resolved backend/phase/layout enums,
-  required common and phase-specific model geometry, KV width/batch defaults, nullable requested/detected worker counts,
-  optional exact scenario work units, loop count, raw output target, sweep controls (`run_sweep`, `sweep_max_runs`,
-  `sweep_specs`, and internal `collect_json_for_sweep` for nested sweep collection), base seed/source, help state, and
-  exact argv. The immutable
-  `LlmMemoryWorkPlan` separately records common phase-applicable geometry, exact model payload/accounted work, memory
-  admission, layout metadata, domain seeds, methodology, exact component identities, and exactly one tagged
-  backend-execution-plan variant. The CPU alternative owns requested/available/effective workers plus its descriptor
-  templates and storage accounting. The active Metal alternative owns phase-specific contiguous or paged segments,
-  Tier-2 argument-buffer and parameter ABIs, scenario pipeline/grid, resource, admission, GPU timing, lookup, and
-  checksum/validation evidence.
-- Cache behavior in `-B`/`-L`: auto L1/L2 detection or user-provided `--cache-size` (`0` to omit).
-- Latency sampling in `-L`: `latency_samples` (default `1000`, `0` to disable).
-- Latency-chain construction mode in `-L`/`-T`: `latency_chain_mode` (type `LatencyChainMode`, CLI flag `--latency-chain-mode`).
-- TLB-locality control for latency chain construction:
-  - `latency_tlb_locality_kb` / `latency_tlb_locality_bytes` (default `1024` KB)
-  - `0` selects `global-random` when mode is `auto`.
-- Best-effort cache-discouraging mode (`-B`, `-L`, `-P`): `non_cacheable` / `use_non_cacheable`.
+- **Common output target (`output_file`)**: command adapters classify exact `-` as final stdout JSON before interpreting
+  any other non-empty value as a file path. An empty value disables JSON for direct commands and is invalid for sweeps.
+- **`CpuBandwidthConfig` (`-B`)**: buffer size MB (`0` omits main memory), optional custom cache KB (`0` omits cache
+  targets), requested workers, optional fixed passes, loop count, non-cacheable hint, seed, raw output target, sweep
+  controls, and exact `argv`.
+- **`CpuLatencyConfig` (`-L`)**: buffer size MB (`0` omits main memory), optional custom cache KB (`0` omits cache
+  targets), optional fixed complete chain cycles, loop count, sample window count (`0` disables), 8-byte-aligned stride,
+  `LatencyChainMode`, TLB locality KB (`0` selects `global-random` when mode is `auto`), explicit `--compare-locality`,
+  non-cacheable hint, seed, raw output target, sweep controls, and exact `argv`.
+- **`PatternsConfig` (`-P`)**: positive buffer size MB, requested workers (`effective_workers` clamped per pattern),
+  optional fixed passes, loop count, non-cacheable hint, seed, raw output target, sweep controls, and exact `argv`.
+- **`TlbAnalysisConfig` (`-T`)**: TLB density profile, latency stride, `LatencyChainMode`, seed, raw output target,
+  sweep controls, resolved OS/QoS metadata, and exact `argv`.
+- **`CoreToCoreLatencyConfig` (`-C`)**: loop count, sample window count (`0` disables), raw output target, sweep
+  controls, and exact `argv`.
+- **`GpuBandwidthConfig` (`-G`)**: per-buffer MB/bytes, optional explicit passes, loop count, raw output target, base
+  seed/source, help state, and exact `argv` (standalone only; no sweep fields).
+- **`LlmMemoryConfig` & `LlmMemoryWorkPlan` (`-M`)**: resolved backend/phase/layout enums, common and phase-specific
+  model geometry, KV width/batch, nullable requested/detected workers, optional exact scenario work units, loop count,
+  raw output target, sweep controls (plus internal `collect_json_for_sweep`), base seed/source, help state, and exact
+  `argv`. The immutable `LlmMemoryWorkPlan` separately records phase-applicable geometry, exact model payload/accounted
+  work, memory admission, layout metadata, domain seeds, methodology, component identities, and exactly one tagged
+  `LlmBackendExecutionPlan` variant (`LlmCpuExecutionPlan` or `LlmMetalExecutionPlan`).
+
+For complete option defaults, numeric bounds, and per-mode whitelists, see
+[PARAMETER_MATRIX.md](PARAMETER_MATRIX.md#all-flags) and
+[PARAMETER_MATRIX.md](PARAMETER_MATRIX.md#per-mode-option-whitelists).
 
 ### 5.2 Derived fields
 
@@ -292,199 +275,72 @@ All seven primary modes (`-B`/`--cpu-bandwidth`, `-L`/`--cpu-latency`, `-P`/`--p
 
 ## 6. CLI Parsing and Validation
 
-### 6.1 Parsing behavior (`cli_parser.cpp`, `mode_selector.cpp`, and mode-specific parsers)
+### 6.1 Descriptor-driven parsing pipeline (`cli_parser.cpp`, `mode_selector.cpp`, and mode parsers)
 
-- Shared descriptor-driven parsing (`src/core/config/cli_parser.h` / `.cpp`):
-  - All seven primary modes (`--cpu-bandwidth`, `--cpu-latency`, `--patterns`, `--analyze-tlb`, `--analyze-core2core`,
-    `--gpu-bandwidth`, and `--llm-memory`) share `parse_cli_options` over declarative `CliOptionSpec` tables.
-  - Long options that take values accept both space-separated (`--buffer-size 512`, `--output -`) and inline
-    `--option=value` forms (`--buffer-size=512`, `--output=-`, `--output=`, `--sweep=buffer-size=128,256`). Passing an
-    inline value to a boolean or mode flag (such as `--cpu-bandwidth=1`, `--cpu-latency=1`, `--compare-locality=1`, or
-    `--help=1`) is rejected as `UnexpectedValue` (`Option --... does not take a value`). Single-dash short options remain
-    space-separated one-character flags; legacy single-dash long names (`-buffersize`) and single-dash inline forms
-    (`-b=512`) are rejected as unknown options.
-  - All single-occurrence options (including primary mode selectors `-B`, `-L`, `-P`, `-T`, `-C`, `-G`, `-M` and boolean
-    flags `--compare-locality`, `-u`, `-h`) are uniformly rejected when duplicated across all seven modes. Only
-    `-S`/`--sweep` is repeatable (once per distinct parameter key; duplicate keys fail with
-    `Messages::error_duplicate_sweep_parameter`, i.e., `sweep parameter specified more than once: <key>`).
-  - Mode pre-scan (`mode_selector.cpp`) uses `is_known_cli_value_option` and `extract_long_option_name` to skip one
-    opaque following value token for every known space-separated value-taking option across all seven modes (so
-    flag-shaped values such as `--cpu-bandwidth --buffer-size -G` or `--cpu-latency --sweep -T` route to the active mode
-    and report a value error rather than a false primary-mode conflict) and to route `--mode=value` to that mode for a
-    clean unexpected-value diagnostic.
-  - Every mode parser resets its config struct on entry, guards `argc == 0` and null `argv` entries via
-    `cli_program_name`, emits concise single-line `Error: ...` diagnostics on `stderr` through centralized `Messages::`
-    helpers without dumping full usage text on parse errors, and contains exceptions at parser/command boundaries.
-    Standalone whitelist modes (`--cpu-bandwidth`, `--cpu-latency`, `--patterns`, `--analyze-tlb`, `--analyze-core2core`,
-    `--gpu-bandwidth`, `--llm-memory`) name the offending option explicitly (`Unsupported option '<token>': ...`).
-- Single-pass TLB parse (`src/tlb_analysis/tlb_analysis.cpp`):
-  - Options are scanned once via `parse_cli_options` against `kTlbOptionSpecs` (9-option whitelist).
-  - Strict integer parsing uses `StrictIntegerParseStatus` and strict signed/unsigned decimal helpers in
-    `src/core/config/cli_parser.{h,cpp}` with centralized `Messages::reason_*` helpers; `--sweep-max-runs` enforces
-    `1..2^53 - 1` (`Constants::LLM_JSON_MAX_SAFE_INTEGER`, default `16`).
-  - OS `sysctl` queries, cache detection, and seed generation are deferred until after syntactic parsing
-    and `-h`/`--help` handling (`print_tlb_analysis_help`). Standalone TLB parsing honors `TlbTestHooks`, while `-P`
-    uses `PatternsParserTestHooks` / `PatternsCommandTestHooks`.
-- Uniform `-h`/`--help` and no-mode behavior:
-  - All seven modes (including `--analyze-tlb --help`) accept `-h`/`--help`. Across every mode, `--help` still runs full
-    syntactic, whitelist, duplicate, missing-value, and value-parse checks first, and once valid prints human-facing
-    help to stdout and exits `0` before required-option checks, semantic validation, OS queries, timer creation, seed
-    generation, or output-session setup (`--output - --help` and `--help --output -` remain human-facing help to stdout
-    across all seven modes).
-  - Running with no arguments (`argc <= 1`) prints help to stdout and exits `0`. Running with modifier options but no
-    primary mode flag fails in validation before output-session setup with `EXIT_FAILURE`, empty stdout, and a
-    centralized stderr error (`error_seed_requires_supported_mode` or `error_missing_primary_mode`).
-- TLB output-target classification occurs only after successful parsing, `--help`, and primary-mode checks. CPU
-  bandwidth, CPU latency, patterns, core-to-core, GPU, and LLM each classify their target after their dedicated parser and help
-  handling. For every result-producing direct command and supported sweep, exact `-` is reserved for final stdout JSON.
-  An empty value disables JSON for a direct command and is missing/invalid for a sweep. Every other non-empty value is
-  a file target, including `./-` and flag-shaped names such as `-G`.
-- `--cpu-bandwidth` (`src/cpu_bandwidth/cpu_bandwidth.cpp`) uses an exact 12-option whitelist (`-B/--cpu-bandwidth`,
-  `-b/--buffer-size`, `-k/--cache-size`, `-t/--threads`, `-i/--iterations`, `-r/--count`, `--seed`, `-u/--non-cacheable`,
-  `-o/--output`, `-S/--sweep`, `-X/--sweep-max-runs`, `-h/--help`). Strict unsigned parsing rejects negative/malformed
-  tokens (`-i`: `1..1,000,000,000`; `-b`: `0..2^53 - 1`; `-k`: `0` or `16..1048576`; `-t`: `1..UINT32_MAX`; `-r`:
-  `1..100000`, the measurement limit; `-X`: `1..2^53 - 1`), rejects `--buffer-size 0 --cache-size 0`, supports sweeps
-  over `buffer-size`, `cache-size`, and `threads`, and rejects conflicting direct+sweep flags.
-- `--cpu-latency` (`src/cpu_latency/cpu_latency.cpp`) uses an exact 16-option whitelist (`-L/--cpu-latency`,
-  `-b/--buffer-size`, `-k/--cache-size`, `-i/--iterations`, `-r/--count`, `-n/--latency-samples`,
-  `-s/--latency-stride-bytes`, `-m/--latency-chain-mode`, `-l/--latency-tlb-locality-kb`, `--compare-locality`, `--seed`,
-  `-u/--non-cacheable`, `-o/--output`, `-S/--sweep`, `-X/--sweep-max-runs`, `-h/--help`). Enforces `-i`:
-  `1..1,000,000,000`, `-r`: `1..100000` (the measurement limit), `-n`: `0..INT_MAX`, `-s`: `8..UINT32_MAX` (8-byte
-  aligned), `-l`: `0..2^53 - 1` (page-aligned
-  when non-zero in locality modes), `--buffer-size 0 --cache-size 0` rejection, `--compare-locality` eligibility
-  (`--buffer-size > 0` and `--latency-stride-bytes <= 8192`), and sweeps over `buffer-size`, `cache-size`,
-  `latency-tlb-locality-kb`, `latency-stride-bytes`, and `latency-chain-mode`.
-- `--patterns` (`src/pattern_benchmark/patterns.cpp`) uses an exact 11-option whitelist (`-P/--patterns`,
-  `-b/--buffer-size`, `-t/--threads`, `-i/--iterations`, `-r/--count`, `--seed`, `-u/--non-cacheable`, `-o/--output`,
-  `-S/--sweep`, `-X/--sweep-max-runs`, `-h/--help`). Enforces `-b`: `1..2^53 - 1` (`0` rejected), `-t`: `1..UINT32_MAX`,
-  `-i`: `1..1,000,000,000`, `-r`: `1..100000` (the measurement limit), `-X`: `1..2^53 - 1` (defaults `-b 512`, `-r 3`,
-  `-X 256`), `--seed` long-only
-  `0..UINT64_MAX`, sweeps over `buffer-size` and `threads` with conflicting direct+sweep rejection and full
-  `preflight_patterns_sweep` validation before run `0`.
-- `--latency-chain-mode` accepts string values and resolves to `LatencyChainMode` enum.
-- `--analyze-tlb` (`src/tlb_analysis/tlb_analysis.cpp`) uses an exact 9-option whitelist (`-T/--analyze-tlb`, `-o/--output`,
-  `-s/--latency-stride-bytes`, `-m/--latency-chain-mode`, `-D/--tlb-density`, `--seed`, `-S/--sweep`,
-  `-X/--sweep-max-runs` default `16` and ceiling `2^53 - 1`, and `-h/--help`). TLB sweep supports
-  `latency-stride-bytes`, `latency-chain-mode`, and `tlb-density`, rejects combining a direct option with `--sweep` for
-  the same parameter, and rejects `global-random` chain mode. One generated or user-provided seed drives the pure sweep
-  planner, seeded cyclic Latin round scheduler, derived task seeds, layout-specific page-native chain permutations, and
-  deterministic convergence/changepoint bootstraps via `src/core/audit/deterministic_rng.h` (`SplitMix64` + descending
-  rejection Fisher–Yates). Each task measures a `mprotect(PROT_READ)`-protected, end-pointer-verified, SHA-256-hashed
-  one-node-per-page spread chain and an equal-cache-line packed control in the same round via `tlb_executor.cpp`. Full
-  methodology and schema-5 JSON contract: [TLB_ANALYSIS_WHITEPAPER.md](TLB_ANALYSIS_WHITEPAPER.md).
-- `--analyze-core2core` uses dedicated mode parsing built on `cli_parser.h` and only
-  allows optional `--output`, `--count` (`1..INT_MAX`, default `3`), `--latency-samples` (`0..INT_MAX`, default `1000`,
-  `0` disables sample windows), `--sweep`, `--sweep-max-runs` (`1..INT_MAX`, default `256`), and `-h`/`--help`.
-  Core-to-core sweep supports `count` and `latency-samples`, rejects duplicate sweep keys via
-  `Messages::error_duplicate_sweep_parameter`, rejects combining a direct option (`--count` or `--latency-samples`) with
-  `--sweep` for the same key via `Messages::error_sweep_option_conflict`, wraps parser execution in exception containment
-  at the command boundary, and atomically checkpoints a real-file combined output after every attempted run; an empty run
-  plan or a stop observed before a run checkpoints a terminal zero-attempt envelope. Stdout keeps the same state
-  transitions but emits only the terminal envelope. Only a nested `mode: "analyze_core2core"`, integer non-boolean
-  `schema_version: 3`, `status: "complete"`, `results_complete: true`, and `run_accepted: true` result increments
-  `completed_runs`.
-  Direct and sweep execution use the shared scope-bound signal guard before creating workers and restore the calling
-  thread's exact previous mask on every return path. Each scheduler-hint scenario runs an excluded pilot after a
-  1,000,000-round-trip warmup intended to reduce pilot startup transients, reuses its duration-calibrated plan across
-  measured loops, and participates in a cyclic Latin-square scenario schedule. The result is effective acquire/release
-  token-protocol round-trip time, not an isolated physical cache-line migration or coherence-fabric latency. Full
-  methodology and JSON schema 3 contract: [CORE_TO_CORE_WHITEPAPER.md](CORE_TO_CORE_WHITEPAPER.md).
-- `--gpu-bandwidth` uses a dedicated parser built on `cli_parser.h`. It accepts only
-  `-G`/`--gpu-bandwidth`, `-b`/`--buffer-size`, `-i`/`--iterations`, `-r`/`--count`, `--seed`, `-o`/`--output`, and
-  `-h`/`--help`. Duplicates, unknown/incompatible options (named explicitly), unexpected inline values, missing values,
-  partial numeric tokens, non-positive iterations/count, a count above `33333` (`Constants::GPU_MAX_LOOP_COUNT`, three
-  measurements per loop under the 100,000-measurement guardrail), and signed seeds fail before Metal work. Defaults are
-  512 MB per buffer, three loops, generated seed, and automatic passes. `--buffer-size` uses LP64-safe `[0, ULONG_MAX]`
-  range parsing before enforcing the 64 MB minimum, checked MB→bytes overflow, and explicit work guardrails before
-  backend creation. Copy's 2× payload makes its pass limit the strict CLI ceiling shared by all three operations. GPU
-  schema 2 rejects sweep options.
-- `--llm-memory` uses a dedicated parser built on `cli_parser.h`. It accepts only
-  `-M`/`--llm-memory`, optional `--llm-memory-backend <cpu|metal>`, the five
-  required weight/layer/head inputs, phase and its context or prompt/tile geometry, optional KV width, batch,
-  `--kv-layout`, `--kv-block-tokens`, threads, iterations, count, seed, output, `-S`/`--sweep`, `-X`/`--sweep-max-runs`,
-  and help.
-  Duplicate/unknown/incompatible options (named explicitly), unexpected inline values, missing values, non-complete
-  decimal tokens, zero size/count values, invalid KV widths, invalid query/KV sharing, checked geometry overflow,
-  impossible one-step payloads, and explicit scenario work above the strictest limit fail before output-session
-  creation. Output consumes exactly one opaque raw token (space-separated or inline `--output=...`).
-  Help still completes the whitelist pass but returns before required/default/preparation work. All JSON integer
-  configuration fields (`weight_size_mb`, `layer_count`, `query_head_count`, `kv_head_count`, `head_dimension`,
-  `visible_context_tokens`, `prompt_tokens`, `attention_query_tile_tokens`, `kv_block_tokens`, `batch_size`,
-  `requested_workers`, `available_workers`, `iterations`, `loop_count`, and `sweep_max_runs` when sweeping) must fit
-  within IEEE-754 exact safe integers (`<= 2^53 - 1`), and `loop_count <= (2^53 - 1) / 3`. LLM supports repeatable
-  Cartesian sweeps over `context-tokens` (decode), `prompt-tokens` and `attention-query-tile-tokens` (prefill), and
-  `kv-block-tokens` (paged KV), rejecting duplicate sweep keys and direct-flag/sweep conflicts (a swept required
-  parameter satisfies that requirement while forbidding its matching direct flag), requiring non-empty `--output`,
-  enforcing `1 <= run_count <= sweep_max_runs` (default `256`), and preflight-validating every generated run
-  configuration before execution. LLM rejects all cache, latency, TLB, pattern, GPU, and non-cacheable modifiers.
-  Defaults are two-byte KV elements, batch one, three loops, automatic per-scenario calibration, one generated nonzero
-  seed, CPU, decode, and contiguous KV. Decode requires positive `--context-tokens` (or swept `context-tokens`) and
-  rejects prefill geometry. Prefill requires positive `--prompt-tokens P` and `--attention-query-tile-tokens Q` (direct
-  or swept), requires `Q <= P`, and rejects decode context. `--kv-layout` accepts `contiguous|paged`. Paged requires
-  exactly one `--kv-block-tokens <G>` (or swept `kv-block-tokens`); contiguous rejects that option. `G` must be a
-  positive power of two no greater than `UINT32_MAX`, and it may exceed the phase length. The cross-option rules are
-  order-independent. All eight backend/phase/layout combinations are public. CPU and Metal each support decode and
-  prefill with contiguous or paged KV. Metal skips CPU worker detection, rejects explicit threads, and never receives
-  fallback execution.
-  Explicit work must fit both the common task guardrails and Metal's 65,536-work-unit dispatch cap for all three
-  scenarios when Metal is selected. Metal paged KV-bearing scenarios (`kv_only`, `mixed`) additionally enforce the
-  268,435,456 semantic-lookup-per-task cap (`LLM_METAL_MAX_PAGED_SEMANTIC_LOOKUPS_PER_TASK`). Metal prefill additionally
-  rejects an overflowing lane-local serial range-helper count or a count above 1,048,576 before checksum-oracle
-  enumeration or GPU dispatch: contiguous scenarios count all applicable ranges, while paged `weights_only` counts its
-  weight-layer ranges and paged KV-bearing owner kernels report zero serial range visits.
+All seven primary modes share the declarative `CliOptionSpec` scanner (`parse_cli_options`) and strict decimal helpers
+(`StrictIntegerParseStatus`) in `src/core/config/cli_parser.h` / `.cpp`:
 
-### 6.2 Validation behavior (`mode_selector.cpp` and standalone validators)
+- **Mode pre-scan (`mode_selector.cpp`)**: `select_primary_benchmark_mode` scans all seven primary mode flags before
+  mode-specific parsing, using `is_known_cli_value_option` and `extract_long_option_name` to skip one opaque following
+  value token for every known space-separated value-taking option across all modes (so flag-shaped values such as
+  `--cpu-bandwidth --buffer-size -G` or `--cpu-latency --sweep -T` produce clean value errors rather than false mode
+  conflicts) and to route `--mode=value` to the active mode for an `UnexpectedValue` diagnostic.
+- **Syntax, arity, and inline values**: long value options accept both `--option value` and `--option=value`; inline
+  values on boolean/mode flags fail as `UnexpectedValue`; single-dash short options are one-character space-separated
+  flags; all single-occurrence options (including primary mode selectors and booleans) reject duplicates; only
+  `-S`/`--sweep` is repeatable (once per distinct key; duplicate keys fail with
+  `Messages::error_duplicate_sweep_parameter`).
+- **Error hygiene and testability**: every mode parser resets its config struct on entry, guards `argc == 0` and null
+  `argv` entries via `cli_program_name`, emits concise single-line `Error: ...` diagnostics on `stderr` through
+  centralized `Messages::` helpers without dumping full usage text, names offending options explicitly
+  (`Unsupported option '<token>': ...`), and contains exceptions at parser/command boundaries. Standalone TLB parsing
+  honors `TlbTestHooks`, while `-P` uses `PatternsParserTestHooks` / `PatternsCommandTestHooks`.
+- **Uniform `-h`/`--help` and no-mode handling**: across all seven modes, `--help` still completes syntactic, whitelist,
+  duplicate, missing-value, and value-parse checks first, then prints human-facing help to stdout and exits `0` before
+  required-option checks, semantic validation, OS queries, timer creation, seed generation, or `JsonOutputSession` setup
+  (`--output - --help` remains human-facing help to stdout). No arguments (`argc <= 1`) prints top-level help and exits
+  `0`; modifier-only invocations or removed pre-split flags (`--benchmark`, `-W`, `--only-bandwidth`, `--only-latency`)
+  are rejected by `handle_no_primary_mode_invocation` before output-session setup.
+- **Output-target classification**: performed only after successful parsing and `--help` handling. Exact `-` selects
+  final stdout JSON, empty disables JSON for direct commands (and is invalid for sweeps), and every other non-empty
+  token (including `./-` and `-G`) is a file target.
 
-Validation rejects missing primary modes, incompatible flag combinations, direct-vs-sweep conflicts, and invalid value states:
+For the authoritative flag tables, exact bounds, IEEE-754 safe-integer ceilings (`Constants::LLM_JSON_MAX_SAFE_INTEGER =
+2^53 - 1`), per-mode option whitelists (`-B`: 12, `-L`: 16, `-P`: 11, `-T`: 9, `-C`: 7, `-G`: 7, `-M`: 23), and sweep
+key/preflight rules, see [PARAMETER_MATRIX.md](PARAMETER_MATRIX.md#per-mode-option-whitelists),
+[PARAMETER_MATRIX.md](PARAMETER_MATRIX.md#sweep-compatibility), and
+[PARAMETER_MATRIX.md](PARAMETER_MATRIX.md#validation-rules-and-constraints).
 
-- Missing primary mode (modifier options without `--cpu-bandwidth`, `--cpu-latency`, `--patterns`, `--analyze-tlb`,
-  `--analyze-core2core`, `--gpu-bandwidth`, or `--llm-memory`): handled by `handle_no_primary_mode_invocation` in
-  `mode_selector.cpp`, failing with `--seed` mode requirement or `A primary mode option is required (...)`.
-- Removed pre-split combined-mode and subset flags (`--benchmark`, `-W`, `--only-bandwidth`, `--only-latency`) are rejected
-  as unknown/unsupported options.
-- `--patterns` rejects options outside its exact 11-option whitelist in `src/pattern_benchmark/patterns.cpp`
-  (`Unsupported option '<token>': ...`), preserves `requested_workers`, and clamps
-  `effective_workers` per pattern in `patterns_work_plan.cpp`.
-- Direct option + `--sweep` for the same parameter is rejected uniformly across all 6 sweep-capable modes
-  (`--cpu-bandwidth`, `--cpu-latency`, `--patterns`, `--analyze-tlb`, `--analyze-core2core`, `--llm-memory`) via
-  `Cannot specify both --<opt> and --sweep <key>`.
+### 6.2 Cross-mode semantic validation and memory-budget admission
 
-Zero-disabling semantics (supported in `--cpu-bandwidth` and `--cpu-latency`):
+Mode validators enforce semantic invariants before resource allocation:
 
-- `--buffer-size 0` omits `main_memory`.
-- `--cache-size 0` omits cache targets (`l1`/`l2`/`custom`).
-- Both cannot be zero simultaneously (`--buffer-size 0 --cache-size 0` is rejected).
-
-TLB-locality constraints:
-
-- When the effective chain mode uses locality, `--latency-tlb-locality-kb` must be a non-zero multiple of system page
-  size and span at least two latency-stride steps. Explicit `global-random` ignores the configured locality value.
-
-Latency stride constraints:
-
-- `--latency-stride-bytes` must be greater than zero and pointer-size aligned (`8` bytes on Apple Silicon).
-
-Memory-limit model:
-
-- For `--analyze-tlb`, `tlb_runtime_policy.cpp` computes `calculate_tlb_memory_budget_mb` (`min(30% available, available - 1024 MiB)` or `available / 2` when `<= 1024 MiB`, with `384 MiB` fallback) and `tlb_buffer_fits_memory_budget` selects the largest `1024/512/256 MiB` candidate whose `buffer + 1 MiB + 256 B * (buffer / page_size)` peak fits; `memory_budget` also reports 80% `allowed_memory_bytes` for comparison.
-- For `--cpu-bandwidth`, `--cpu-latency`, and `--patterns`, `cpu_bandwidth_work_plan`, `cpu_latency_work_plan`, and
-  `patterns_work_plan` compute strict `memory_budget` admission
-  (`known_owned_peak_bytes = committed_data_bytes + transient_peak_bytes <= admitted_budget_bytes`,
-  where `admitted_budget_bytes = floor(0.80 * available_memory_bytes)` or `2048 MiB` fallback) and reject oversized
-  requests (`memory-budget-exceeded`) without silent truncation. (`patterns_work_plan` also charges
-  `index_structure_bytes = 2 * selected_random * sizeof(size_t)` for random worker indices and the sorted validation copy.)
-
-GPU validation uses its own standalone validator:
-
-- The requested buffer is never silently reduced. Each data buffer must fit `MTLDevice.maxBufferLength`, and
-  `2 × buffer + 4096 auxiliary bytes` must fit 80% of the project's available-memory estimate. When that estimate is
-  zero, the existing 2048 MiB fallback total budget applies.
-- `recommendedMaxWorkingSetSize` is advisory and serialized with signed byte/relative headroom plus an exceeded flag; it
-  is not the hard allocation limit.
-- Each measured plan is bounded by 16,384 dispatches and 64 GiB exact payload. Read/write count one buffer per pass;
-  copy counts two.
-- Device initialization is unsupported without a default Metal device, unified memory, or Apple7-family capability.
-  Unknown future device names are not rejected when required capabilities succeed.
+- **Direct-vs-sweep mutual exclusion**: specifying a direct flag and `--sweep` for the same parameter is rejected
+  uniformly across all six sweep-capable modes (`Cannot specify both --<opt> and --sweep <key>`). Every sweep preflight
+  validates the entire expanded Cartesian plan before run `0`.
+- **Target omission and locality (`-B`, `-L`, `-T`)**: in `-B` and `-L`, `--buffer-size 0` omits `main_memory` and
+  `--cache-size 0` omits cache targets, but both cannot be zero simultaneously. Stride must be positive and 8-byte
+  aligned; locality-using chain modes require a non-zero page-aligned locality spanning at least two stride steps
+  (`global-random` ignores locality in `-L` and is rejected in `-T`). See
+  [PARAMETER_MATRIX.md](PARAMETER_MATRIX.md#target-omission-locality-and-memory-budget-constraints).
+- **Strict memory-budget admission (no silent truncation)**:
+  - **`-B`, `-L`, `-P`**: `cpu_bandwidth_work_plan`, `cpu_latency_work_plan`, and `patterns_work_plan` enforce
+    `known_owned_peak_bytes = committed_data_bytes + transient_peak_bytes <= admitted_budget_bytes`, where
+    `admitted_budget_bytes = floor(0.80 * available_memory_bytes)` (`2048 MiB` fallback when unavailable), rejecting
+    oversized requests with `memory-budget-exceeded` (`patterns_work_plan` also charges
+    `index_structure_bytes = 2 * selected_random * sizeof(size_t)`).
+  - **`-T`**: `tlb_runtime_policy.cpp` computes `calculate_tlb_memory_budget_mb` (`min(30% available, available - 1024 MiB)`,
+    or `available / 2` when `<= 1024 MiB`, `384 MiB` fallback) and selects the largest `1024/512/256 MiB` candidate whose
+    `buffer + 1 MiB + 256 B * (buffer / page_size)` peak fits.
+  - **`-G`**: each data buffer must fit `MTLDevice.maxBufferLength`, and `2 * buffer + 4096` auxiliary bytes must fit
+    80% of available memory (`2048 MiB` fallback); `recommendedMaxWorkingSetSize` is serialized as advisory headroom,
+    never as a hard cap. Copy's 2× payload sets the shared CLI iteration ceiling (`<= 16,384` dispatches, `<= 64 GiB`
+    payload).
+  - **`-M`**: checks page-rounded W/K/V mappings, paged block table and bijection-validation transient, planner/descriptor
+    and checksum storage, and conservative JSON DOM/serialization peak against the admitted budget, plus Metal dispatch,
+    paged semantic-lookup (`LLM_METAL_MAX_PAGED_SEMANTIC_LOOKUPS_PER_TASK`), owner-ordinal
+    (`LLM_METAL_MAX_OWNER_ORDINALS_PER_THREADGROUP`), vector-iteration
+    (`LLM_METAL_MAX_VECTOR_ITERATIONS_PER_LANE_PER_VISIT`), and prefill serial-range-visit caps.
 
 ## 7. Access Derivation
 
@@ -540,7 +396,7 @@ block table. Each mapping is rounded separately to native page granularity for c
 descriptors cover exact requested physical lengths. Logical bytes, layout padding, page rounding, table bytes, and
 transient preparation storage remain separate accounting classes. The mappings are regular cacheable memory; the
 standalone whitelist rejects `--non-cacheable`. Metal LLM mode instead allocates private/shared tracked `MTLBuffer`
-segments as described in Section 13.7. In LLM sweeps, each nested run creates and releases its own backend and
+segments as described in Section 13.2. In LLM sweeps, each nested run creates and releases its own backend and
 resources within `run_llm_memory_collect` so consecutive points do not accumulate mappings or Metal buffers.
 
 Allocation is atomic from the caller's perspective. The finalized pointer-free layout is revalidated and the exact
@@ -730,418 +586,69 @@ Standalone coordinator: `run_tlb_analysis_mode` -> `run_tlb_analysis_collect` / 
 
 ## 13. Standalone GPU and LLM Execution
 
-GPU mode is implemented in `src/gpu_bandwidth/` behind a pure C++ `GpuBackend` interface. The concrete Objective-C++
-backend is synchronous, uses bounded autorelease pools, retains suite resources until explicit release/destruction, and
-converts nil/NSError/command failures into status-bearing C++ results. No Objective-C type crosses the public boundary.
+### 13.1 Standalone GPU Bandwidth Execution (`src/gpu_bandwidth/*`)
 
-### 13.1 Runtime compilation and capability contract
+Standalone coordinator: `run_gpu_bandwidth_mode` -> `GpuRunner` (`src/gpu_bandwidth/gpu_bandwidth.cpp`, `gpu_runner.cpp`),
+behind a pure C++ `GpuBackend` interface backed by a synchronous Objective-C++ Metal adapter (`metal_gpu_backend.mm`).
+No Objective-C type crosses the public boundary; bounded autorelease pools and status-bearing C++ results contain
+nil/`NSError`/command failures.
 
-`MTLCreateSystemDefaultDevice` must succeed, `hasUnifiedMemory` must be true, and
-`supportsFamily(MTLGPUFamilyApple7)` must succeed. Supported Apple family names plus availability-guarded Metal3/Metal4
-families are diagnostic metadata; a future GPU is accepted by capability rather than a device-name allowlist.
+- **Capability & runtime compilation**: requires `MTLCreateSystemDefaultDevice()`, `hasUnifiedMemory == true`, and
+  `supportsFamily(MTLGPUFamilyApple7)` (capability-driven, not a device-name allowlist). Embedded canonical MSL 2.3
+  integer-only kernels (`gpu-linear-word-mod32-tg-reduce-v2`, empty macros, exact UTF-8 source SHA-256) compile once
+  at runtime via `newLibraryWithSource` outside measured work.
+- **Work plan, grid, & timing**: `gpu_work_plan` derives domain-separated `SplitMix64` operation seeds and a
+  deterministic `uint4` grid-stride geometry (largest `threadExecutionWidth` multiple `<= min(256,
+  maxTotalThreadsPerThreadgroup)`, up to `8192` threadgroups, `<= 16,384` dispatches, `<= 64 GiB` exact payload). Read
+  and write account one buffer per pass; copy accounts two (alternating A→B/B→A). Each timed attempt uses one command
+  buffer and one serial compute encoder, with `gpu_elapsed_seconds = GPUEndTime - GPUStartTime` as the sole GB/s
+  denominator (`dram_residency: "unverified"`).
+- **Calibration, validation, & lifecycle**: automatic mode runs an excluded `>= 8 MiB` pilot, scales toward `150 ms`
+  (`[100, 250] ms`, max `2` corrections), and freezes plans across cyclic Latin-square `read`/`write`/`copy` loops.
+  Every task runs excluded warmup + deterministic precondition + timed command buffer + mandatory validation
+  (`gpu-dual-mod32-v2` timed accumulator against an O(passes) CPU oracle, plus an excluded `gpu-dual-mod32-v1`
+  full-buffer final checksum for write/copy). Interruption uses task-level completion-wins; direct files write atomic
+  `K=max(1,ceil(loop_count/8))` `"progress"` snapshots plus one post-release `"terminal"` snapshot.
+- **Validation cohort provenance**: Apple7 + unified memory defines capability support, not performance validation. The
+  historical `0.61.0` M4 schema-1 campaign (and current `0.61.2` canonical MSL source SHA-256
+  `21def2d75d3545dba31aa4897ea57ec2fd0e4481cd86ce21725338ab0f322ac5`) establish the reference cohort; see
+  [GPU_BANDWIDTH_WHITEPAPER.md](GPU_BANDWIDTH_WHITEPAPER.md) (especially
+  [Capability Support vs Performance Validation](GPU_BANDWIDTH_WHITEPAPER.md#15-capability-support-vs-performance-validation))
+  for complete kernel, oracle, and cohort methodology.
 
-The embedded canonical source is compiled once outside measured work with `newLibraryWithSource` using:
+### 13.2 Standalone LLM Memory Execution (`src/llm_memory/*`)
 
-- `MTLLanguageVersion2_3`
-- Integer-only kernels (`floating_point_math: "not_applicable_integer_only"`)
-- Empty preprocessor macros
-- Kernel revision `gpu-linear-word-mod32-tg-reduce-v2`
-- SHA-256 over the exact canonical UTF-8 source bytes
+Standalone coordinator: `run_llm_memory_mode` -> `run_llm_memory_collect` / `LlmRunner` (`src/llm_memory/llm_memory.cpp`,
+`llm_runner.cpp`), behind an Objective-C-free synchronous `LlmBackend` boundary with a dedicated CPU adapter
+(`llm_cpu_backend.cpp`) and Objective-C++ Metal adapter (`llm_metal_backend.mm`).
 
-Compilation metadata includes the source hash, compiler identifier, build SDK, deployment target, macOS product/build,
-and compiler diagnostics. A non-nil `MTLLibrary` is runtime success even if NSError carries a warning; a nil library is
-failure. The source hash identifies input bytes, not generated GPU machine code, so macOS build remains part of a strict
-comparison cohort.
-
-### 13.2 Work plan and compute geometry
-
-Read, write, and copy derive domain-separated operation seeds with SplitMix64. Each immutable plan records requested and
-effective bytes (identical; no silent reduction), pass and exact-payload accounting, guardrail ceilings, vector/tail
-shape, pipeline limits, dispatch geometry, and a canonical `gpu-work-plan-v1` identity.
-
-The grid contract is deterministic:
-
-1. Process full regions as consecutive 16-byte `uint4` values; a direct backend path safely handles a 0–15 byte tail.
-2. Choose the largest `threadExecutionWidth` multiple not exceeding
-   `min(256, maxTotalThreadsPerThreadgroup)`.
-3. Choose `min(ceil(vector_count / threads_per_threadgroup), 8192)` threadgroups, at least one.
-4. Cover all vectors with a grid-stride loop.
-5. Encode one full-buffer dispatch per pass. A measured attempt records exactly one command buffer and one serial compute
-   encoder; maximum dispatch count is 16,384 and maximum exact payload is 64 GiB.
-
-Read/write bytes per pass equal the buffer size. Copy bytes per pass equal twice the buffer size and alternates A→B/B→A
-by pass parity. Every operation's `gpu-dual-mod32-v2` timed kernel contributes an observable dual modulo-2^32
-accumulator. Each word affects the data/index reduction; after its loop, each GPU thread multiplies its two local lanes
-once by pass-specific odd domain weights. Global thread zero then contributes one nonzero token per lane and dispatch.
-The versioned weight/token keys mix operation seed, 64-bit buffer size, pass, operation, and copy direction, avoiding the
-power-of-two population collapse of per-word pass terms. The independent CPU oracle uses closed-form pattern summaries
-and O(passes) work. Reduction/status traffic is inside GPU time but outside exact payload. Write/copy retain the separate
-`gpu-dual-mod32-v1` final-buffer checksum.
-
-### 13.3 Calibration, warmup, ordering, and aggregation
-
-Automatic mode resolves each operation once before loop 0:
-
-1. Pick a pilot that covers at least 8 MiB when guardrails permit.
-2. Run excluded warmup, deterministic precondition, timed pilot, and mandatory validation.
-3. Scale toward 150 ms, run an excluded duration trial, and make at most two excluded corrections when outside the
-   inclusive 100–250 ms window.
-4. Freeze the last valid plan and reuse it unchanged in all measured loops.
-
-Explicit `--iterations` skips pilot/trial/corrections but not measured-task warmup/preconditioning. All excluded attempts
-remain in JSON. A later out-of-window measurement is retained/classified, not retried or recalibrated. Duration quality
-distinguishes within/below/above window, single-pass overrun, and dispatch/payload-cap-limited short work.
-
-Loop order rotates read→write→copy, write→copy→read, and copy→read→write. Only `measured` plus passed validation values
-enter aggregates. A single value is its own headline; multiple values use median P50 and shared descriptive statistics.
-Fewer than three values is `insufficient-samples`; CV above 5% is `noisy`; otherwise `stable`. No outlier filtering or
-winsorization occurs. Order balance is complete only when the whole run is complete and completed loops are divisible by
-three.
-
-### 13.4 Timing and correctness boundaries
-
-The primary duration is read after completion as:
-
-```text
-gpu_elapsed_seconds = command_buffer.GPUEndTime - command_buffer.GPUStartTime
-value_gb_s = exact_payload_bytes / gpu_elapsed_seconds / 1e9
-```
-
-The timestamp delta must be finite, positive, ordered, and consistent with the stored elapsed value. Host submit,
-wait-end, and wall duration are diagnostic and never the GB/s denominator. The timed command buffer contains only one
-operation's frozen dispatches. Pipeline creation, fill/poison, warmup, precondition, final checksum, and test readback are
-excluded command buffers.
-
-Read correctness is established by comparing the timed dual accumulator against the independent CPU formula, without a
-new GPU validation command. Write/copy require the same timed accumulator plus one excluded full-buffer final-checksum
-dispatch. The direct Metal integration test additionally blits the private output to a shared staging buffer and compares
-bytes against an independent CPU oracle, including multi-pass copy parity and tail sizes. A checksum mismatch is
-`invalid`; a Metal/validation command error is `failed`; an invalid timestamp is `invalid` with validation
-`not-run-timer-invalid`. Phase lifecycle metadata records zero validation status resets for read and one host reset for
-write/copy before the final-checksum dispatch. Only a passed terminal attempt gets numeric bandwidth.
-
-### 13.5 Interruption and checkpoint linearization
-
-The runner uses task-level completion-wins. Stop is checked before a logical task and after its terminal result, not
-between warmup, precondition, timed command, and required validation. Once started, that sequence finishes subject to
-normal error short-circuiting. A valid current result stays measured even if SIGINT/SIGTERM arrived during it; no next
-task starts. A genuine command/timer/validation/checkpoint failure has priority over interruption.
-
-Once the suite resources are allocated, every planned loop has three pre-created measurement slots; a run that ends
-earlier publishes none. Interruption finalization preserves terminal slots and turns
-every remaining `not-run` slot into `interrupted`, `value_gb_s: null`, reason `interruption-before-task`. Such slots do
-not increment attempted/completed counters. `results_complete` is `all_validated && !interruption_requested`, where
-`all_validated` also requires at least one planned measurement, and
-`run_accepted` additionally requires `status == "complete" && !checkpoint_failed` (so a post-release terminal checkpoint
-failure after all measurements validate keeps `results_complete: true` while setting `status: "failed"`,
-`reason_code: "checkpoint-write-failed"`, and `run_accepted: false`). A graceful interrupt returns `EXIT_SUCCESS` but
-serializes `status: "interrupted"`, `results_complete: false`, and `run_accepted: false`.
-
-With output enabled, the runner uses bounded loop checkpoints (`K=max(1,ceil(loop_count/8))`): for real files, it writes
-an atomic `"progress"` snapshot at the end of every non-terminal `K`-th fully completed loop, plus a single post-release
-`"terminal"` snapshot (and one `"terminal"` snapshot on initialized calibration or pre-run backend/capability/compile/
-allocation/work-plan failures; a failure that leaves the suite resources unallocated publishes no schedule). Stop is checked before each task and after its terminal result (gated by
-`has_remaining_work`), plus once immediately after a persisted `"progress"` snapshot. Stdout sessions invoke no
-intermediate payload builder or serializer (`prior_file_writer_attempts: 0`) while preserving task- and loop-boundary
-stop reads, then emit one terminal schema 2 payload at the command boundary. CLI/config errors, including a buffer below
-64 MB, and backend-factory failure before result initialization do not produce JSON. A file checkpoint failure stops the
-run as failed without retry; the file may remain at the preceding successful checkpoint.
-
-### 13.6 Interpretation and validation boundary
-
-The result is effective versioned-kernel payload bandwidth at the Metal command-buffer timing boundary. JSON fixes
-`dram_residency` to `unverified`. Private storage, buffer size, or a positive result cannot prove DRAM traffic; GPU cache,
-dispatch processing, checksum reduction, other GPU load, thermals, Low Power Mode, compiler, and driver remain factors.
-Copy is aggregate read-plus-write and may numerically exceed a one-direction bus figure. CPU/GPU values are not directly
-comparable despite sharing decimal GB/s and copy 2× accounting.
-
-The M4 Instruments audit exposed no usable memory-traffic counter, so it could not isolate or quantify timed accumulator
-reduction/status-atomic traffic. That auxiliary traffic is included in GPU elapsed time but excluded from the logical
-payload numerator; the separate final checksum remains outside primary timing.
-
-Apple7 plus unified memory defines capability support. It does not validate performance. M4 is the historical schema-1
-(`0.61.0`) release reference cohort: the completed `0.61.0` automatic and fixed-work populations establish a stable
-effective-payload baseline for their exact hardware, OS, compiler, kernel, and methodology identity. The frozen
-pre-remediation validation identity uses
-`gpu-linear-word-mod32-tg-reduce-v2`, the frozen 8192-threadgroup cap, canonical MSL SHA-256
-`b9a242d2b959c9c11f6f130a52afd66f111d6761be2193beec1f051baa094296`, and the exact executable identity retained
-with the local validation record. The canonical source SHA-256 introduced in 0.61.2 and retained by the current
-implementation is
-`21def2d75d3545dba31aa4897ea57ec2fd0e4481cd86ce21725338ab0f322ac5` after removing three unread shared-parameter
-fields; runtime Metal integration revalidates compilation and correctness, while the performance population remains
-tied to the frozen pre-remediation identity. Automatic read/write/copy
-median-of-process-medians are 88.606742648049/74.383866793814/78.583784905446 GB/s with cross-process CV
-0.221498348705/0.967311621904/0.310543092510%; fixed-24 values are
-91.074797816490/75.240302989483/78.508461231110 GB/s with CV
-0.506707339121/0.827667144983/0.326577301613%. The accepted grid gate retained 8192 because 4096 write was more than 2%
-below the best candidate. The final Instruments audits did not expose a usable memory-traffic counter or a way to
-isolate timed reduction overhead, so neither the baseline nor private storage proves DRAM throughput and
-`dram_residency` remains `unverified`. Complete rejected populations were retained without cherry-picking. The large
-raw validation record is local-only and intentionally excluded from Git. An admitted M1/Apple7 or newer GPU remains
-capability-supported and performance-unvalidated until runtime compilation, exact correctness, timestamp smoke, and
-the appropriate controlled performance campaign are recorded. Integration tests deliberately have no minimum-GB/s
-assert.
-
-### 13.7 LLM generic plan and active CPU/Metal execution
-
-LLM mode is implemented under `src/llm_memory/` with a pure checked work planner, a pure paged-layout/permutation
-module, an Objective-C-free synchronous `LlmBackend` boundary, a status-bearing backend-independent runner, a dedicated
-CPU adapter, an Objective-C++ Metal capability/resource/task boundary, phase/layout-specific ARM64 kernels, an
-ordered schema builder, and a Foundation-backed environment snapshot. Generic enums cover backend `cpu|metal`, phase
-`decode|prefill`, and KV layout `contiguous|paged`.
-All eight backend/phase/layout combinations are active. The CPU identities are
-`llm-memory-v2-cpu-decode-contiguous`, `llm-memory-v2-cpu-decode-paged`,
-`llm-memory-v2-cpu-prefill-contiguous`, and `llm-memory-v2-cpu-prefill-paged`. The Metal identities are
-`llm-memory-v2-metal-decode-contiguous`, `llm-memory-v2-metal-decode-paged`,
-`llm-memory-v2-metal-prefill-contiguous`, and `llm-memory-v2-metal-prefill-paged`. Capability failure remains explicit;
-no Metal request receives fallback CPU execution.
-
-`LlmMemoryWorkPlan` keeps logical geometry, resources, accounting, seeds, and identities common while
-`LlmBackendExecutionPlan` carries exactly one `LlmCpuExecutionPlan` or `LlmMetalExecutionPlan` tag. The CPU alternative
-owns layout-specific worker reduction, worker-major pointer-free ranges, descriptor counts, and retained planner storage.
-Checked accessors require the declared backend and variant tag to agree.
-
-The Metal planner resolves canonical 256 MiB W/K/V and uint32 block-table segments, four bounded 256-slot
-argument-buffer arrays plus one status/checksum slot, and checked resource lengths and transient memory. A separate pure
-planner derives dispatch grids from runtime pipeline limits, while capability evidence records foundation pipeline
-properties. The 1,025 resource IDs, exact segment lengths, MSL revision, and source hash are versioned execution
-contracts; the plan does not treat `MTLArgumentEncoder.encodedLength` or resource-allocation rounding as a portable ABI
-formula. Every contiguous final segment has its exact remainder, and paged K/V blocks remain whole within a segment.
-
-Result evidence records the canonical embedded MSL revision and exact runtime source SHA-256. Decode workload labels use
-`membenchmark.llm-metal.pipeline.decode-contiguous.*` or `membenchmark.llm-metal.pipeline.decode-paged.*`; contiguous
-prefill uses `membenchmark.llm-metal.pipeline.prefill-contiguous.weights-only`,
-`membenchmark.llm-metal.pipeline.prefill-contiguous.kv-only`, and
-`membenchmark.llm-metal.pipeline.prefill-contiguous.mixed`, while paged prefill uses the corresponding
-`membenchmark.llm-metal.pipeline.prefill-paged.*` labels. The JSON snapshot records each pipeline's runtime thread
-execution width and maximum total threads per threadgroup. Contiguous prefill uses the 136-byte, 8-byte-aligned
-`llm-metal-prefill-contiguous-parameters-v1` ABI, verified at runtime by
-`llm_metal_probe_prefill_parameter_layout` under pipeline label
-`membenchmark.llm-metal.pipeline.prefill-contiguous-layout-probe`. Paged prefill uses the distinct 184-byte,
-8-byte-aligned `llm-metal-prefill-paged-parameters-v1` ABI, verified by
-`llm_metal_probe_prefill_paged_parameter_layout` under
-`membenchmark.llm-metal.pipeline.prefill-paged-layout-probe`. Its three scenario-specialized entrypoints use the
-`llm_metal_prefill_paged_*` family, and excluded validation uses
-`membenchmark.llm-metal.pipeline.validate-prefill-paged-writes-padding`. Paged decode likewise requires its selected
-layout probe and padding-aware validator. Validation and probe pipelines are selected-profile requirements, not
-workload-pipeline result identities.
-
-The paged-prefill component identities are `llm-metal-executor-v1-prefill-paged`,
-`llm-metal-prefill-paged-cyclic-block-owner-grid-stride-v1`, `metal-command-buffer-gpu-start-end-v1`,
-`llm-paged-physical-buffer-pattern-v1`, `llm-metal-prefill-paged-full-prompt-affine32-v1`, and
-`llm-metal-paged-prefill-dual-mod32-lookup-address-mix-v1` for executor, schedule, timer, buffer pattern, write pattern, and
-checksum respectively. The selected profile's canonical embedded source revision and exact runtime SHA-256 complete
-the provenance rather than being duplicated as a prose constant.
-
-The Objective-C++ boundary requires a default Apple7-or-newer unified-memory device, Tier-2 argument buffers, and
-`maxBufferLength` of at least one canonical segment. It runtime-compiles embedded MSL 2.3 common foundation entrypoints,
-the selected profile's three scenario-specialized workload pipelines, and its K/V-write-validation pipeline. W/K/V and
-block-table resources use private tracked storage; argument/status resources and bounded reusable staging use shared
-tracked storage. Initialization and table upload are excluded from timing.
-
-Every active Metal profile gives each warmup, calibration, and measurement task one reset command buffer, one timed
-command buffer with one explicitly serial compute encoder and one workload dispatch, and one excluded post-validation
-command buffer. The scenario pipeline loops over all `T` work units in-kernel and splits segment-boundary/vector tails
-without changing logical traffic. The command buffer's `GPUStartTime` and `GPUEndTime` are authoritative after terminal
-completion; host submit/wait is diagnostic and queue delay stays null across unmatched clock domains. Zero,
-non-increasing, or non-finite GPU timestamps fail the task. The timed status uses the selected profile's versioned
-dual-mod32 W/K/V lanes and a bounded independent CPU oracle. For a KV-bearing task, excluded
-post-validation checks the phase-specific K/V write before the next task: decode checks its current-token record, while
-prefill checks the full-prompt write contract through deterministic representative and boundary byte samples against
-operation ordinal `T - 1`. Paged validation additionally checks terminal padding canaries. Checksum, K/V-write, or
-padding mismatch invalidates the measurement without retry.
-
-Contiguous prefill uses a lane-local vector-stripe schedule with no grid-wide barrier. Every lane executes
-`T * ((weight_active ? L : 0) + (kv_active ? 2 * L * B * (P + C) : 0))` serial range-helper visits. Paged prefill
-`weights_only` executes `T * L`; paged KV-bearing owner kernels report zero serial range visits. The grid evidence
-publishes this checked count as `serial_range_visits_per_lane`; overflow and values above 1,048,576 fail with stable
-planner reasons before the independent CPU oracle or timed command is started. Both Metal prefill methodologies publish
-the cap, and scenario limits divide it by the exact per-operation count before explicit-work validation or automatic
-calibration. Metal paged KV-bearing scenarios (`kv_only`, `mixed`) additionally enforce the 268,435,456 semantic-lookup
-per-task cap (`LLM_METAL_MAX_PAGED_SEMANTIC_LOOKUPS_PER_TASK`), and Metal grid planning enforces the 65,536
-owner-ordinals-per-threadgroup cap (`LLM_METAL_MAX_OWNER_ORDINALS_PER_THREADGROUP`) and 1,048,576
-vector-iterations-per-lane-per-visit cap (`LLM_METAL_MAX_VECTOR_ITERATIONS_PER_LANE_PER_VISIT`).
-
-For paged decode, each logical layer/batch/block owner belongs to exactly one threadgroup under a cyclic grid-stride
-schedule. At each semantic visit one named lane loads the table through `device const volatile uint*`, publishes the
-physical ID in threadgroup memory, and executes `threadgroup_barrier(mem_flags::mem_threadgroup)` before any lane
-constructs a segment/block address. Each block owner performs one K-scan and one V-scan lookup, while the terminal block owner also
-performs one paired append lookup, for exactly `L * B * (2 * N + 1)` uint32 loads per KV-active work unit. The
-dual-mod32 mix binds logical table index, physical ID, append/K-read/V-read visit kind, and work-unit ordinal so an
-equal-multiplicity wrong permutation changes the expected checksum. Whole-block K/V segmentation leaves only terminal
-logical padding; excluded post-validation verifies its
-canaries. Lookup bytes and padding are separately reported and never enter effective-model-payload GB/s.
-
-Resource preparation is candidate-atomic. A checked pre-allocation admission uses requested lengths, runtime argument-
-encoder metadata, host auxiliaries, and transient staging; paged host mappings are rounded with the queried native page
-size, and plan resolution rejects a submitted host granularity that differs from that runtime value. A second admission
-uses each owned resource's reported allocated size when available and otherwise its length. Layout padding and allocation
-rounding remain separate evidence and are not double-counted. Any nil resource, Objective-C exception, failed command,
-or post-allocation budget rejection releases the entire candidate, and explicit release is idempotent.
-
-Paged-table generation and the staged upload/readback loop poll preparation interruption no less often than every
-1,048,576 entries; upload commands are therefore capped at 4 MiB of uint32 entries. Interruption retains the stable
-`preparation-interrupted` reason and publishes no resources. The runtime ABI probe reads the first and last active
-Tier-2 argument-buffer slot in every segmented pool, plus the shared status slot, so the 256 MiB boundary exercises a
-nonzero indirect slot. The pure resource planner accepts explicitly supplied `additional_owned_bytes`; the active
-backend auxiliary estimate includes its checksum and orchestration backing in command-wide admission.
-
-The prefill planner resolves prompt length `P` and query-tile length `Q`. It computes `C = ceil(P/Q)`, prefix visits
-`S = Q*triangular(P/Q) + (P%Q != 0 ? P : 0)`, causal pairs, logical
-attention context counts, one weight pass, full-prompt K/V writes, tiled prefix reads, and checked per-scenario payloads.
-The theoretical causal-pair/attention/FMA context is nullable on arithmetic overflow; actual byte, prefix, lookup, and
-allocation overflow still rejects the workload. Query heads affect theoretical context, while query tile Q affects
-executed prefix reads. No attention or FMA computation is performed.
-For paged geometry it computes prefix block visits and the exact `N + 2*M` semantic lookup count with a logarithmic
-floor-sum. Its bounded semantic oracle freezes owner-local ascending-token writes with K then V for each token,
-followed for every tile by the complete owned K prefix and then the complete owned V prefix. Its affine64 checksum
-oracle covers every operation ordinal and every tile-read visit. Excluded post-validation checks deterministic
-owner first/middle/last canonical-word samples, including bytes clipped to owner boundaries, against `T - 1`; it does
-not reread every prompt record.
-
-The contiguous Metal specialization preserves that exact logical contract without CPU ownership partitions or table
-lookups. Within each operation, the weights path performs one weight pass. In KV-bearing scenarios each lane populates
-its disjoint slices across every K/V prompt record before reading those slices; each tile then scans the complete K
-prefix before the complete V prefix. No grid-wide barrier is required because a lane reads only the bytes it wrote. All
-`T` operations remain inside one workload dispatch. The prefill dual-mod32 oracle is commutative, so a separate audit
-binds the MSL source hash and entrypoints to the write-all → tile-K → tile-V loop nesting frozen by the shared
-semantic trace.
-
-The KV-active paged Metal specialization has `L*B*N` logical block-owner ordinals and maps ordinal `o` to threadgroup
-`o % threadgroup_count`. Each threadgroup advances cyclically by `threadgroup_count`, so each owner executes exactly
-once without duplicating its semantic table lookups. One named lane performs each volatile uint32 table load, publishes
-the physical block ID through threadgroup memory, and barriers before any lane forms an address. Across a layer/batch
-sequence, each operation performs exactly `N` paired-write lookups plus `M` K-scan and `M` V-scan lookups, for
-`L*B*(N+2*M)` total. The final partial block and partial tile visits use only their valid bytes. Grid evidence records
-the exact cyclically assigned per-threadgroup `actual-threadgroup-cost` accounted-byte vector plus its minimum, maximum,
-and imbalance; this is auditable cyclic ownership, not weighted balancing. Excluded validation binds the full-prompt write to final ordinal
-`T - 1` and checks terminal padding canaries. A source-hash-bound audit freezes the write-all → tile-K → tile-V
-loop order and one-lookup-per-semantic-visit contract. Every Metal `weights_only` task instead uses the weight-vector
-grid-stride schedule and publishes the same exact cost unit with zero metadata lookups. Contiguous KV-bearing grids do
-not publish threadgroup-cost evidence.
-
-The pure CPU ownership API partitions contiguous tokens or whole logical blocks by exact scenario-accounted prefix cost.
-Valid results publish a versioned canonical identity binding the prefill geometry, scenario, worker rotation, optional
-weight shards, assignment boundaries, per-worker costs, and min/max/imbalance evidence. Any validation, overflow, or
-allocation failure publishes no partial assignments, worker vectors, totals, or identity.
-
-Contiguous prefill materializes scenario-specific cost-balanced token ownership, a dedicated descriptor ABI (48-byte
-layer and 80-byte sequence records), full-size K/V resources, and the `llm_prefill_memory_asm` executor. Paged prefill
-materializes block-exclusive weighted ownership, full physical K/V pools, a read-only uint32 block table and seeded
-permutation, a distinct descriptor ABI with 48-byte layer and 112-byte block-assignment records, and the
-`llm_prefill_memory_paged_asm` executor. (Decode similarly uses 48-byte layer records with 80-byte contiguous sequence
-records or 96-byte paged block-assignment records.) Both prefill profiles retain exact per-scenario worker-cost
-minimum, maximum, imbalance, scope, and execution identities.
-
-For active weights `W`, layers `L`, KV heads `h_kv`, head dimension `d_h`, element bytes `s_kv`, batch `B`, and visible
-context `A` including the current token, define one K or V token record as `R = h_kv*d_h*s_kv`, one layer's paired
-record as `D = 2*R`, and the full model's paired record as `K = L*D`. One decode step has weight read `W`, KV read
-`B*A*K`, and paired current-token append `B*K`. Weights-only payload is `W`; KV-only is `B*A*K + B*K`; mixed adds
-both. Checked arithmetic covers every product, sum, division, round-up, offset, descriptor count, and task total.
-
-Contiguous K and V use `[layer][batch_sequence][token][kv_head][head_dimension]`. For paged KV with explicit block size
-`G`, the planner derives:
-
-```text
-N = A / G + (A % G != 0)
-P_b = B * N
-block_bytes = G * R
-last_block_tokens = A - (N - 1) * G
-last_block_valid_bytes = last_block_tokens * R
-k_logical_bytes = L * B * A * R
-k_physical_bytes = L * P_b * block_bytes
-k_layout_padding_bytes = k_physical_bytes - k_logical_bytes
-v_logical_bytes = k_logical_bytes
-v_physical_bytes = k_physical_bytes
-v_layout_padding_bytes = k_layout_padding_bytes
-block_table_entries = B * N
-block_table_bytes = block_table_entries * 4
-```
-
-There is no inter-block alignment padding. Each batch row's logical blocks map through one command-lifetime row-major
-`uint32_t block_table[B][N]`. Its entries form a bijection over `0..P_b-1`; `UINT32_MAX` is the invalid sentinel, so
-`P_b <= UINT32_MAX`. The same physical ID selects the per-layer block in both K and V pools. A token at logical block
-`b` and offset `t` uses physical block `block_table[batch][b]` and byte offset
-`(layer*P_b + physical_id)*block_bytes + t*R`.
-
-The table starts as the identity and is shuffled with the versioned stateful SplitMix64 stream and unbiased descending
-Fisher–Yates algorithm. The seed domain is `0x4C4C4D4B56504731`; the resolved permutation seed is derived from the base
-seed, and table identity includes the algorithm version, domain, resolved seed, entry count, and SHA-256 of explicit
-little-endian `uint32_t` entries. Preparation first admits the entire known-owned peak, then materializes the table,
-validates range/bijection/sentinel constraints with a bounded transient bitset, hashes it incrementally, and makes the
-CPU mapping read-only. The same table remains frozen across warmup, calibration, loops, and scenarios.
-
-Paged K/V allocate full blocks. The suffix padding in each batch sequence's last block is initialized and pre-touched,
-is never timed as model traffic, and is checked by post-task canaries. Physical initialization depends on pool,
-physical block ID, and physical offset, so an incorrect table or address changes correctness evidence. Logical bytes,
-physical lengths, layout padding, table bytes, mapping rounding, preparation transient, and admitted peak are distinct.
-
-Per layer and batch sequence, paged decode executes one paired append lookup, `N` K-scan lookups, and `N` V-scan
-lookups, in append → K → V order. Therefore KV-only and mixed use
-`L*B*(2*N+1)` semantic lookups and `4*L*B*(2*N+1)` metadata bytes per work unit; weights-only uses zero. Each semantic
-lookup is an explicit timed 32-bit table load, and the data address is formed only after the loaded ID. The host does
-not pre-resolve IDs into pointer lists. K and V scans load the table separately; their paired append shares one lookup.
-Metadata bytes are included in task-accounted guardrails but excluded from the primary effective-model-payload GB/s
-numerator.
-
-Worker partitioning assigns each logical paged block to exactly one worker and never splits a block. When blocks are
-fewer than workers, ownership rotates deterministically by layer/batch ordinal. The active CPU planner caps the
-admitted team so every effective worker owns KV work; lookup counts do not depend on worker count. Layout-specific
-descriptors carry table-row and K/V layer-pool bases, logical block range, block geometry,
-last-block valid bytes, append offset, and layer/batch identity. Contiguous and paged descriptor ABIs and assembly
-entrypoints are distinct, so the hot loop has no layout branch.
-
-`weights_only` reads each layer's weight shard. `kv_only` and `mixed` execute the layout-specific append/K/V order;
-mixed reads the layer weight shard before that layer's KV work. Workers preserve local increasing layer/logical-block
-order without a global per-layer barrier. Contiguous appends retain the prior affine pattern and checksum contract.
-Paged execution uses a versioned checksum that non-separably mixes logical table index, loaded physical ID, semantic
-visit kind, and work-unit ordinal. An independent bounded scalar oracle does not call the production kernel and does not
-reread the full pool. Equal-multiplicity wrong-table swaps must mismatch. Timed checksum mismatch, phase-specific
-K/V-write mismatch, or padding-canary mismatch makes the measurement invalid without retry.
-
-One command owns one backend. Its lifecycle is auxiliary estimation, initialization, execution-plan resolution,
-resource preparation, zero or more atomic task calls, evidence readout, and one release. The CPU backend owns
-`HighResTimer`, immutable prepared resources, synchronized worker start, best-effort QoS evidence, and exact checksum
-validation. Mapping, initialization/pre-touch, table/permutation/hash work, descriptor construction, worker creation,
-QoS, warmup, calibration, expected-oracle work, joins, canary/checksum validation, aggregation, console, JSON, and
-checkpoints are outside the authoritative timed interval. Only worker kernel work from the all-ready release to
-last-worker completion is timed.
-
-For contiguous prefill, each operation writes owner-local prompt tokens in ascending order, K then V for each token,
-before that owner's reads. Query tiles advance by remaining distance; each tile scans its complete owned K prefix and
-then its complete owned V prefix. The write pattern and checksum include the operation ordinal, and the timed checksum
-covers every tile-read visit. Excluded post-validation checks each owner's deterministic first/middle/last
-canonical-word samples and clipped boundary bytes against final ordinal `T-1`. No cross-worker barrier is required
-because an owner reads only records it owns.
-
-Paged prefill preserves that semantic order through whole logical-block ownership. For prompt length `P`, tile ends
-`e_j`, and block size `G`, it performs `N = ceil(P/G)` paired-write lookups and
-`M = sum(ceil(e_j/G))` lookups for each of the separate K and V tile scans per layer/batch pair. Partial prefixes use
-their exact valid byte count rather than rounding the visit to a full terminal block. On CPU, each semantic lookup
-executes an `ldr w` before address formation. On Metal, one named lane performs the equivalent volatile uint32 load,
-publishes the physical ID, and synchronizes the threadgroup before address formation. Checksum evidence non-separably
-binds logical index, physical ID, visit kind, and operation ordinal. Total KV-active metadata is
-`L*B*(N+2*M)` lookups and four bytes per lookup; weights-only uses zero.
-
-The common runner accepts a task only when status/reason, backend, phase, layout, methodology/component identity,
-work-unit and KV-write kinds, scenario, frozen plan, authoritative finite positive timing, planned/completed work,
-model-payload/metadata/accounted counters, and validation all match. Comparative acceptance additionally requires the
-same `G`, paged geometry, physical/logical/padding/table resource identity, permutation identity/hash, schedule, checksum,
-and timer identities. Available-memory and derived admitted-budget samples remain separately validated runtime evidence,
-not resource/execution/model/frozen-plan identity inputs. CPU worker/QoS/timer/checksum-vector invariants remain
-adapter-owned.
-
-Omitted iterations calibrate the three scenarios independently outside measurement. The exact initial pilot shape is
-warmed once; correction candidates do not receive general warmups, while the first irreducible one-work-unit candidate
-receives one confirmation warmup when that shape has not already been warmed. Explicit iterations are exact. All three
-plans freeze atomically before canonical same-shape frozen warmups, and loop order then cyclically rotates weights-only,
-KV-only, and mixed. No measured task begins until every frozen warmup succeeds. Only measured results with accepted timing, checksum,
-and required cold-check evidence enter aggregates. Stop is checked between atomic backend tasks. File progress snapshots occur after every Kth complete
-loop, where `K=max(1,ceil(count/8))`; resources are released before the command-terminal snapshot. Stdout emits one
-final schema-2 object. Scenario position balance is separate from run acceptance and does not balance directed
-predecessor pairs across loop or repeated-block boundaries. Frozen warmups run once before the measured loops. See
-[LLM_MEMORY_PROFILE_WHITEPAPER.md](LLM_MEMORY_PROFILE_WHITEPAPER.md) for the complete formulas, ABI, schema, and
-interpretation contract.
+- **Active profiles & tagged work plan**: all eight `backend (cpu|metal) × phase (decode|prefill) × kv_layout
+  (contiguous|paged)` profiles are active (`llm-memory-v2-<backend>-<phase>-<layout>`). `LlmMemoryWorkPlan` holds common
+  checked geometry, exact model payload/accounted work, memory admission, seeds, and component identities alongside
+  exactly one tagged `LlmBackendExecutionPlan` variant (`LlmCpuExecutionPlan` or `LlmMetalExecutionPlan`). Metal
+  capability absence is terminal `unsupported` and never falls back to CPU.
+- **CPU backend**: allocates suite-lifetime page-rounded anonymous private `mmap` mappings for active weights and
+  contiguous or full physical paged K/V pools, plus a read-only row-major `uint32_t` block table (`SplitMix64` +
+  unbiased descending Fisher–Yates bijection over `0..P_b - 1`) for paged profiles. Materializes worker-major
+  pointer-free descriptors (cost-balanced token or whole-block ownership for prefill; whole-block ownership for paged
+  decode) and dispatches to the four dedicated ARM64 executors (`llm_decode_memory_asm`, `llm_decode_memory_paged_asm`,
+  `llm_prefill_memory_asm`, `llm_prefill_memory_paged_asm`) with no layout branch in hot loops.
+- **Metal backend**: requires an Apple7-or-newer unified-memory device, Tier-2 argument buffers, and `maxBufferLength`
+  of at least one canonical `256 MiB` segment. Runtime-compiles embedded MSL 2.3 foundation, selected profile scenario
+  pipelines, layout-probe pipelines, and K/V-write/padding validation pipelines. Allocates private tracked `256 MiB`
+  W/K/V and block-table segments plus shared tracked Tier-2 argument/status/staging storage with candidate-atomic
+  two-phase admission. Each task uses one reset command buffer, one timed command buffer (serial compute encoder,
+  in-kernel `T` loop, authoritative `GPUStartTime`/`GPUEndTime`), and one excluded post-validation command buffer.
+  Paged KV profiles execute explicit timed `uint32` table lookups (`ldr w` on CPU; volatile load + threadgroup
+  broadcast/barrier on Metal) before address formation, with metadata bytes reported separately from effective-model-payload
+  GB/s.
+- **Calibration, ordering, & checkpoints**: omitted `--iterations` calibrates `weights_only`, `kv_only`, and `mixed`
+  independently outside measurement, freezes all three plans atomically, runs canonical same-shape frozen warmups, and
+  executes cyclic Latin-square loops with bounded `K=max(1,ceil(count/8))` atomic file checkpoints (`stdout` emits one
+  terminal schema-2 document). Only measurements passing timing, dual-mod32/versioned checksum oracle, and excluded
+  K/V-write and padding-canary validation enter aggregates. See
+  [LLM_MEMORY_PROFILE_WHITEPAPER.md](LLM_MEMORY_PROFILE_WHITEPAPER.md) for complete payload formulas, paged geometry,
+  descriptor/Metal ABIs, and schema-2 field semantics.
 
 ## 14. Assembly Kernel Layer
 
@@ -1297,7 +804,12 @@ Contract highlights:
   tokens/s.
 - Aggregate statistics printed when loop count > 1.
 - Errors and warnings use `Messages::error_prefix()` / `Messages::warning_prefix()` conventions.
-- Live progress uses the shared spinner on `stderr` only when it is a TTY; redirected TLB output contains no carriage-return control sequences.
+- Live progress uses `ProgressReporter` (`src/output/console/progress_reporter.h`, with RAII `ScopedProgressClear` and
+  `ProgressPhase`: `Preparing`, `Calibrating`, `WarmingUp`, `Measuring`). The default constructor binds `std::cerr` and
+  enables single-line TTY rendering only when `isatty(STDERR_FILENO) == 1` and `TERM != "dumb"`, with zero background
+  threads, throttled updates (`kDefaultMinUpdateIntervalSeconds = 0.15`, `kDefaultBarWidth = 16`,
+  `kDefaultEtaMinElapsedSeconds = 0.5`), optional sweep prefixes (`set_prefix`), and calls strictly outside timed
+  measurement windows. Redirected `stderr` emits no progress bars or carriage-return control sequences.
 - For every result-producing direct command or supported sweep using `--output -`, the output session is installed before
   runtime console rendering and worker-thread creation. CPU bandwidth, CPU latency, patterns, TLB, core-to-core, GPU, and
   LLM each install `JsonOutputSession` before banner/QoS/signal preparation and workers. Post-parse human output therefore
@@ -1306,366 +818,61 @@ Contract highlights:
 
 ## 18. JSON Output Contract
 
-Every result-producing direct mode and supported sweep can send its existing payload either to an
-atomic file target or, for exact raw `-`, to one final stdout document. This transport does not wrap or change the
-measurement schema. [API.md](API.md) is the process-integration contract and support matrix.
+### 18.1 Serialization architecture (`JsonOutputSession` and atomic checkpoints)
 
-- CPU Bandwidth schema 1 (`src/cpu_bandwidth/cpu_bandwidth_json.cpp`): 26 top-level keys (`schema_version: 1`,
-  `mode: "cpu_bandwidth"`, `methodology_version: "cpu-bandwidth-v1-arm64-calibrated-seeded-balanced"`, `software`,
-  `build_manifest`, `configuration` with raw `output_file` and `argv`, `resolved_plan`, `memory_budget`, `calibration`,
-  `measurements`, `aggregates`, `status`, `reason_code`, `results_complete`, `run_accepted`, `interpretation`,
-  `diagnostic`, `interruption_requested`, `operation_order_balance_complete`, `target_order_balance_complete`, `seeds`,
-  `counters`, `checkpoint_lifecycle`, `loop_records`, `environment`, `quality_warnings`).
-- CPU Latency schema 1 (`src/cpu_latency/cpu_latency_json.cpp`): 26 top-level keys (`schema_version: 1`,
-  `mode: "cpu_latency"`, `methodology_version: "cpu-latency-v1-arm64-calibrated-seeded-balanced"`, `software`,
-  `build_manifest`, `configuration` with raw `output_file` and `argv`, `resolved_plan`, `memory_budget`, `calibration`,
-  `measurements`, `locality_comparison`, `aggregates`, `status`, `reason_code`, `results_complete`, `run_accepted`,
-  `interpretation`, `diagnostic`, `interruption_requested`, `target_order_balance_complete`, `seeds`, `counters`,
-  `checkpoint_lifecycle`, `loop_records`, `environment`, `quality_warnings`).
-- Patterns schema 1 (`src/pattern_benchmark/patterns_json.cpp`): 26 top-level keys (`schema_version: 1`,
-  `mode: "patterns"`, `methodology_version: "patterns-v1-arm64-phase-calibrated-seeded-balanced"`, `software`,
-  `build_manifest`, `configuration` with raw `output_file` and `argv`, `resolved_plan`, `memory_budget`, `calibration`,
-  `measurements`, `aggregates`, `status`, `reason_code`, `results_complete`, `run_accepted`, `interpretation`,
-  `diagnostic`, `interruption_requested`, `operation_order_balance_complete`, `pattern_order_balance_complete`, `seeds`,
-  `counters`, `checkpoint_lifecycle`, `loop_records`, `environment`, `quality_warnings`).
-- TLB analysis schema 5 (`src/tlb_analysis/tlb_json.cpp`): unified 30-key top-level payload (`schema_version: 5`,
-  `mode: "analyze_tlb"`, `methodology_version: "tlb-analysis-v5-arm64-paired-seeded-audited"`, `component_identities`,
-  `software`, `build_manifest`, `environment`, `configuration`, `memory_budget`, `buffer_lock`, `resolved_plan`,
-  `counters`, `pass_summaries`, `measurement_records`, `sweep`, `l1_tlb_detection`, `l2_tlb_detection`,
-  `private_cache_knee`, `large_locality_paired_comparison`, `status`, `reason_code`, `results_complete`, `run_accepted`,
-  `conclusions_valid`, `interruption_requested`, `diagnostic`, `interpretation`, `checkpoint_lifecycle`,
-  `quality_warnings`, `execution_time_sec`); conclusions require `status == "complete"`, `results_complete == true`,
-  `run_accepted == true`, and `conclusions_valid == true`.
-- Core-to-core schema 3: unified 22-key top-level payload (`schema_version: 3`, `mode: "analyze_core2core"`,
-  `methodology_version: "core2core-v4-arm64-calibrated-balanced-128b-audited"`, `component_identities`, `software`,
-  `build_manifest`, `configuration`, `timing.mach_timebase`, calibrated `scenarios[]` with `calibration_cpu_raw`,
-  `headline_cpu_raw`, and `sample_window_delta_ticks[]`, nullable aggregate values, per-loop order/status/duration/hint/sample-boundary
-  records, 11-key `counters`, `results_complete`, `run_accepted`, `interpretation`, `checkpoint_lifecycle`, `environment`,
-  `quality_warnings`, and `execution_time_sec`).
-- GPU schema 2 (`src/gpu_bandwidth/gpu_json.cpp`): 29 top-level keys (`schema_version: 2`, `mode: "gpu_bandwidth"`,
-  `methodology_version: "gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited"`,
-  `component_identities`, `software`, `build_manifest`, `status`, `reason_code`, `interruption_requested`,
-  `results_complete`, `run_accepted`, `operation_order_balance_complete`, `execution_time_sec`, `dram_residency`,
-  `payload_semantics`, `copy_payload_semantics`, `methodology`, `configuration`, `counters`, `checkpoint_lifecycle`,
-  `environment`, `backend`, `memory_budget`, `work_plans`, `excluded_calibration_attempts`, `measurements`,
-  `loop_records`, `aggregates`, and `quality_warnings`).
-- LLM schema 2: top-level backend/phase/layout/methodology/status, `configuration`, generic `resolved_plan`, tagged
-  `backend_evidence`, memory-budget/calibration evidence, status-bearing generic work-unit measurements, measured-only
-  aggregates, and interpretation, plus additive exact traffic, checksum, loop/checkpoint, environment, and warning
-  evidence.
-- Sweep envelope schema 1: CPU bandwidth, CPU latency, patterns, TLB, core-to-core, and LLM-memory producers
-  record `configuration.mode = "sweep"`, `configuration.sweep_schema_version = 1`, `configuration.base_mode`,
-  `configuration.run_count`, `configuration.sweep_max_runs`, `configuration.sweep_parameters`, top-level `status`,
-  `status_reason`, `planned_runs`, `attempted_runs`, `completed_runs`, and `conclusions_valid`, plus per-entry
-  `runs[].index`, `parameters`, `status`, `status_reason`, and `result`. Every attempted run is retained and
-  `attempted_runs == runs.size()`; a file target checkpoints each attempt and also checkpoints a terminal envelope when
-  the run plan is empty or a stop is observed before a run, without incrementing `attempted_runs`. Stdout preserves that
-  logical cadence but defers serialization until the terminal envelope. `completed_runs` requires nested CPU bandwidth
-  (`SweepNestedMode::CpuBandwidth`) to have `mode: "cpu_bandwidth"`, `schema_version: 1`, `status: "complete"`,
-  `results_complete: true`, `run_accepted: true`, `configuration.output_file: ""`, and every planned measurement
-  `status: "measured"`; nested CPU latency (`SweepNestedMode::CpuLatency`) has the identical predicate with
-  `mode: "cpu_latency"`; nested patterns (`SweepNestedMode::Patterns`) has the identical predicate with
-  `mode: "patterns"`, `schema_version: 1`, `status: "complete"`, `results_complete: true`, `run_accepted: true`,
-  `configuration.output_file: ""`, and non-empty `measurements[]` all `status: "measured"`. TLB (`SweepNestedMode::TlbAnalysis`) requires top-level nested
-  `mode: "analyze_tlb"`, integer non-boolean `schema_version: 5`, `status: "complete"`, `results_complete: true`, and
-  `run_accepted: true`; core-to-core (`SweepNestedMode::CoreToCore`) requires top-level nested `mode: "analyze_core2core"`,
-  integer non-boolean `schema_version: 3`, `status: "complete"`, `results_complete: true`, and `run_accepted: true`;
-  and LLM-memory requires nested
-  `mode: "llm_memory"`, integer `schema_version: 2`, `status: "complete"`, `results_complete: true`, `run_accepted: true`,
-  and a non-empty `measurements` array in which every entry has `status: "measured"`. Partial, interrupted, and failed
-  attempts remain as evidence without incrementing the completed count. TLB's and core-to-core's native `status: "failed"` or `"unsupported"`, CPU
-  bandwidth/latency/patterns' native `status: "unsupported"`, and LLM's native `status: "unsupported"` map to a failed attempt (propagating `reason_code`).
-  For CPU bandwidth, CPU latency, patterns, and LLM sweeps, a pre-initialization `preparation-interrupted` stop records an
-  interrupted attempt with `result: null` and `EXIT_SUCCESS`, while a pre-initialization setup failure records a failed
-  attempt with `result: null` and its stable failure reason. The authoritative schema-1 sweep acceptance predicate is
-  exactly `status == "complete" && conclusions_valid == true`. Producers maintain `completed_runs == planned_runs` for an
-  envelope satisfying that predicate; consumers may check the equality separately as a defensive consistency check,
-  but it is not an additional completeness condition.
+The cold-path `JsonOutputSession` (`src/output/json/json_output/json_output_session.{h,cpp}`) classifies the raw
+`output_file` token before path handling:
 
-Command completeness for CPU bandwidth, CPU latency, and patterns schema 1 requires `schema_version == 1`, the expected `mode`
-(`"cpu_bandwidth"`, `"cpu_latency"`, or `"patterns"`) and `methodology_version`, matching `component_identities`, `status == "complete"`,
-`results_complete == true`, `run_accepted == true`, string `configuration.output_file`, and every scheduled measurement
-`status == "measured"`. Bundled `script-examples/` scripts accept compatible producer releases when those schema-1
-contracts and consumed field shapes match, retaining `software.version` as provenance only without translating legacy
-standard schema-3/2, legacy pattern schema-3, or unversioned historical JSON layouts.
-TLB requires `schema_version == 5 && mode == "analyze_tlb" && status == "complete" && results_complete == true && run_accepted == true && conclusions_valid == true`; core-to-core requires
-`schema_version == 3 && mode == "analyze_core2core" && methodology_version == "core2core-v4-arm64-calibrated-balanced-128b-audited" && status == "complete" && results_complete == true && run_accepted == true`. Metric consumers must
-additionally require the selected aggregate/measurement's `status == "measured"` and non-null `value`; in patterns,
-`strided_2mb` may be `status == "skipped"` (`buffer-too-small-for-stride-transition`) in `resolved_plan.patterns.strided_2mb`
-and `aggregates.patterns.strided_2mb.<op>` (and omitted from `measurements[]`) while the command remains complete. Affinity-scenario interpretation
-also requires `interpretation.affinity_hint_comparison_interpretable == true`. GPU requires `schema_version == 2 &&
-mode == "gpu_bandwidth" && methodology_version == "gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited" &&
-status == "complete" && results_complete == true && run_accepted == true`; position-balanced comparisons additionally
-require `operation_order_balance_complete == true`.
-LLM requires `mode == "llm_memory" && schema_version == 2`, top-level backend/phase/layout equal to the request,
-methodology equal to `llm-memory-v2-<backend>-<phase>-<layout>`, `status == "complete"`, `results_complete == true`,
-`run_accepted == true`, the run-policy identity `bounded-loop-snapshots-v1` (or LLM policy token), and every planned
-measurement to be `measured`. A selected metric additionally requires accepted timing, checksum, and required
-post-validation evidence. Run acceptance is independent of position balance, sample count, CV, duration, and environment;
-comparison policy must assess those separately and match frozen work, seeds, component identities, and output cadence.
+- Exact `-` selects final stdout JSON. The single-owner session retains the original `std::cout` buffer and routes
+  ordinary command output to `std::cerr`, then writes final JSON through a separate stream backed by the retained buffer
+  so benchmark formatting state cannot affect serialization. Stdout serialization emits UTF-8 `nlohmann::ordered_json`
+  with two-space indentation and one trailing newline, checks write/flush state, contains exceptions, and restores the
+  prior stream buffer in its destructor.
+- Empty `""` disables JSON for direct commands and is invalid for sweeps.
+- Every other non-empty token (including `./-` and flag-shaped names such as `-G`) is a file target. CPU bandwidth, CPU
+  latency, patterns, TLB, core-to-core, and LLM resolve relative paths against the current working directory
+  (`JsonFilePathPolicy::ResolveAgainstCurrentDirectory`), while standalone GPU preserves the raw path
+  (`JsonFilePathPolicy::PreserveRaw`). The shared atomic file writer (`file_writer.cpp`) is sentinel-agnostic.
+- Every mode installs `JsonOutputSession` after parse/help handling and before banner, QoS, signal scope, sweep
+  dispatch, mappings, and workers.
 
-### 18.1 CPU Bandwidth (`-B`) Schema 1 Highlights
+Checkpoint and durability discipline:
 
-- `schema_version: 1`, `mode: "cpu_bandwidth"`, `methodology_version: "cpu-bandwidth-v1-arm64-calibrated-seeded-balanced"`.
-- `resolved_plan.component_identities`: `cpu-bandwidth-components-v1`, `cpu-bandwidth-work-plan-v1`,
-  `cpu-bw-buffer-pattern-v1`, `cpu-bw-read-checksum-v1`, `bounded-loop-snapshots-v1`.
-- `resolved_plan.targets.<target>` (`main_memory`, `l1`, `l2`, `custom`): `bytes`, `effective_workers`, `worker_spans[]`.
-- `resolved_plan.operation_plans[]`: `plan_ref`, `target`, `operation`, `passes`, `exact_payload_bytes`, `op_seed_uint64_decimal`, `expected_checksum`.
-- `measurements[]`: `plan_ref`, `bandwidth_gb_s`, `completed_passes`, `completed_exact_payload_bytes`, `execution.timing.cpu_raw`, `execution.write_pattern_uint64_decimal`, `execution.checksum`, `execution.validation.checks[]` (`post-validation-structure`, `read-checksum`, `write-final-full-buffer`, `copy-final-full-buffer`, `src-readonly-protection`).
-- `aggregates.targets.<target>.<op>`: `accepted_measurement_ids`, `value` (median GB/s), `statistics` (11 keys), `quality`.
-- Rejected plan (`resolved_plan.valid == false`): `status: "failed"`, `reason_code == resolved_plan.reason_code`, empty `resolved_plan.targets`, `resolved_plan.resources`, `resolved_plan.frozen_plan_refs`, `calibration.attempts`, `aggregates.targets`, and `measurements`; `loop_records` keeps `loop_count` empty entries.
+- **Direct file targets (`-B`, `-L`, `-P`, `-C`, `-G`, `-M`)**: write atomic `"progress"` checkpoints after every `K`-th
+  fully completed loop (`K = max(1, ceil(planned_loops / 8))`, at most eight progress writes) plus one post-release
+  `"terminal"` snapshot. Direct `-T` files write pass-boundary `"progress"` snapshots after `base`, non-empty
+  `refinement`, and non-empty `validation` plus one `"terminal"` snapshot (`snapshot_interval_loops: 1`).
+- **Sweep file targets (`-B`, `-L`, `-P`, `-T`, `-C`, `-M`)**: checkpoint the schema-1 sweep envelope atomically after
+  each attempted run (without intra-run snapshots), including a terminal zero-attempt envelope if stopped before run `0`.
+- **Stdout targets**: skip intermediate snapshot serialization lazily (`prior_file_writer_attempts: 0`) while preserving
+  task- and loop-boundary stop checks, emitting one terminal payload at the command boundary.
+- **Failure & lifecycle**: a failed checkpoint is terminal and never retried (leaving any prior valid file intact);
+  `checkpoint_lifecycle` records prior actual writer attempts/successes with `current_persistence_success: null`. Atomic
+  rename does not guarantee power-loss durability.
+- **Shared encoding**: ordered JSON (`nlohmann::ordered_json`), `null` plus explicit status/reason for unavailable
+  values (never numeric zero), decimal strings for integers that can exceed IEEE-754 safe-integer precision, and raw
+  `configuration.output_file` + exact `argv` preservation (GPU serializes `null` when empty; all other modes serialize
+  `""`).
 
-### 18.2 CPU Latency (`-L`) Schema 1 Highlights
+### 18.2 Canonical schema index (`API.md`)
 
-- `schema_version: 1`, `mode: "cpu_latency"`, `methodology_version: "cpu-latency-v1-arm64-calibrated-seeded-balanced"`.
-- `resolved_plan.component_identities`: `cpu-latency-components-v1`, `cpu-latency-work-plan-v1`,
-  `splitmix64-fisher-yates-rejection-v1`, `cpu-latency-chain-v1`, `bounded-loop-snapshots-v1`.
-- `resolved_plan.chain_identities.<target>`: `node_count`, `stride_bytes`, `chain_mode`, `tlb_locality_kb`, `chain_seed_uint64_decimal`, `chain_permutation_sha256`.
-- `measurements[]`: `plan_ref`, `latency_ns`, `completed_accesses`, `completed_chain_cycles`, `final_pointer_verification` (`expected_node: 0`, `actual_node`, `valid`), `sample_windows` (`timebase`, `sample_count`, `sample_delta_ticks`, `samples_ns`, `validation.end_node_indices`), `execution.timing.cpu_raw`, `execution.validation.checks[]`.
-- `locality_comparison`: `null` unless `--compare-locality`, else `rounds[]` (`locality_16k`, `locality_global` per round).
-- `aggregates.targets.<target>`: `accepted_measurement_ids`, `value` (median ns), `statistics`, `quality`, `pooled_sample_distribution`; `aggregates.locality_comparison`: `locality_16k_latency_ns`, `global_random_latency_ns`, `locality_latency_delta_ns` (`median(global) - median(16k)`).
-- Rejected plan (`resolved_plan.valid == false`): `status: "failed"`, `reason_code == resolved_plan.reason_code`, empty `resolved_plan.targets`, `resolved_plan.resources`, `resolved_plan.chain_identities`, `resolved_plan.frozen_plan_refs`, `calibration.attempts`, `aggregates.targets`, and `measurements`; `loop_records` keeps `loop_count` empty entries, and the `--compare-locality` blocks stay objects without rounds.
+Process-level stream contracts, `build_manifest` / `cpu_raw` conventions, GPU historical dialect differences, exact
+per-mode top-level key catalogs, completion/acceptance predicates, and sweep envelopes are canonically specified in
+[API.md](API.md):
 
-### 18.2.1 Patterns (`-P`) Schema 1 Highlights
-
-- `schema_version: 1`, `mode: "patterns"`, `methodology_version: "patterns-v1-arm64-phase-calibrated-seeded-balanced"`.
-- `resolved_plan.component_identities`: `patterns-components-v1`, `patterns-work-plan-v1`,
-  `patterns-buffer-pattern-v1`, `patterns-read-checksum-v1`, `splitmix64-coprime-fisher-yates-v1`, `bounded-loop-snapshots-v1`.
-- `resolved_plan.patterns.<kind>` (all 7 patterns): `enabled`, `status` (`active`/`skipped`/`unavailable`), `reason_code`, `access_size_bytes: 32`, `stride_bytes`, `phase_period_passes`, `native_page_size_bytes`, `stride_equals_native_page_size`, `large_page_backing_verified: false`, `large_page_backing_status`, `effective_workers`, `worker_spans[]`, plus `random_workload` (`random_indices_sha256`) on `random`.
-- `resolved_plan.operation_plans[]` & `frozen_plan_refs`: `plan_ref`, `pattern`, `operation`, `passes`, `total_accesses`, `exact_payload_bytes`, `accesses_per_pass`, `min_accesses_per_pass`, `max_accesses_per_pass`, `distinct_address_count`, `logical_working_set_bytes`, `completed_phase_cycles`, `has_untouched_dst_bytes`, `op_seed_uint64_decimal`, `expected_checksum`.
-- `measurements[]`: `plan_ref`, `bandwidth_gb_s`, `completed_passes`, `completed_exact_payload_bytes`, `execution.timing.cpu_raw`, `execution.write_pattern_uint64_decimal`, `execution.pre_op_sentinel_uint64_decimal`, `execution.validation.checks[]` (`post-validation-structure`, `read-checksum`, `write-final-touched-bytes`, `copy-final-touched-bytes`, `untouched-sentinel-isolation`, `src-readonly-protection`), `checksum`.
-- `aggregates.patterns.<kind>.<op>`: `status`, `reason_code`, `accepted_measurement_ids`, `value` (median GB/s), `relative_to_forward_pct`, `statistics`, `quality` (`5.0%` streaming / `10.0%` sparse CV).
-
-### 18.2.2 TLB Analysis (`-T`) Schema 5 Highlights
-
-- `schema_version: 5`, `mode: "analyze_tlb"`, `methodology_version: "tlb-analysis-v5-arm64-paired-seeded-audited"`.
-- `component_identities`: `tlb-analysis-components-v5`, `tlb-analysis-work-plan-v5`,
-  `splitmix64-fisher-yates-rejection-v1`, `tlb-chain-v5`, `bounded-pass-snapshots-v1`.
-- `configuration`: `latency_stride_bytes`, `latency_chain_mode_requested`, `latency_chain_mode`, `tlb_density`,
-  `runtime_profile`, `base_seed_uint64_decimal`, `seed_source`, `seed_derivation`, `buffer_size_mb`, raw `output_file`,
-  exact `argv`, `resolved_sources`, `tlb_guard_bytes`, and `base_work_estimate`.
-- `memory_budget` & `buffer_lock` & `resolved_plan`: `selected_buffer_mb`, `buffer` (`AllocatedBufferEvidence`),
-  `base_sweep_points[]`, `base_work_estimate`, and best-effort `mlock()` metadata.
-- `counters` (22 keys) & `pass_summaries[]`: `planned_points`, `measured_points`, `validation_*`,
-  `completed_base_validation_*`, `completed_large_locality_*`, `total_completed_*`, and `measurement_counter_scope`.
-- `measurement_records[]` & `sweep[]`: per-leg `pilot_cpu_raw`, `cpu_raw`, `pilot_end_pointer_verified`,
-  `end_pointer_verified`, `chain_protected_read_only`, `chain_permutation_sha256`, `chain` diagnostics, and
-  `translation_delta_ns` / `translation_delta_p50_ns`.
-- Top-level `l1_tlb_detection`, `l2_tlb_detection`, `private_cache_knee`, `large_locality_paired_comparison`, `status`,
-  `reason_code`, `results_complete`, `run_accepted`, `conclusions_valid`, `checkpoint_lifecycle`, and `quality_warnings`.
-
-### 18.3 Structure conventions
-
-- Ordered JSON is used for stable key order.
-- Aggregate `value` is a single measured loop or median P50; `values` contains only measured loop headlines.
-- Statistics include average, median, P90/P95/P99, sample stddev, CV, MAD, min, and max.
-- Unavailable measurements use `null` plus status/reason, never numeric zero.
-
-### 18.4 Core-to-core schema 3
-
-- Top-level discriminators: `schema_version: 3`, `mode: "analyze_core2core"`,
-  `methodology_version: "core2core-v4-arm64-calibrated-balanced-128b-audited"`, and `component_identities`
-  (`version: "core2core-components-v1"`, `asm_protocol_version: "core2core-arm64-ldar-stlr-128b-v1"`,
-  `schedule_policy: "cyclic-latin-square-across-count-loops"`, `run_policy_version: "bounded-loop-snapshots-v1"`).
-- `software` (`version`, `timestamp`), `build_manifest` (`binary_sha256`), `environment` (start/end `NSProcessInfo`
-  snapshots), and `timing.mach_timebase` (`numer`, `denom`).
-- `configuration`: 18 keys including `loop_count` (`1..INT_MAX`), `latency_samples` (`0..INT_MAX`, `0` disables sample
-  windows), `maximum_round_trips_per_phase: 100000000`, raw `output_file`, exact `argv`, and `resolved_sources`.
-- Calibration metadata: excluded 100,000-round-trip pilot after a 1,000,000-round-trip calibration warmup; 25 ms
-  final warmup target, 250 ms continuous headline target with a 100-300 ms intended window, and 1 ms sample-window
-  target. Minimum work is 20,000/1,000,000/2,000 round trips respectively. Pilot warmup is intended to reduce startup
-  transients; the calibration targets comparable durations but does not control environmental noise.
-- Top-level `status`, `reason_code`, `results_complete`, `run_accepted`, 11-key `counters`, `interruption_requested`,
-  `scenario_order_balance_complete`, `diagnostic`, `checkpoint_lifecycle`, `quality_warnings`, and `execution_time_sec`
-  describe command completion and persistence.
-- Each scenario contains `status`, `status_reason`, planned/completed loops, a calibrated `work_plan` (`calibrated`),
-  `calibration_cpu_raw`, continuous headline values/statistics (`headline_statistic: "median-p50"`), a nullable median
-  headline, `one_way_estimate_ns` (with `values` and `statistics`), a distinct pooled `samples_ns` distribution, 8-key
-  scenario `thread_hints` (`all_measured_*`), and `loop_records`.
-- Loop records retain cyclic schedule position, status/reason, `headline_elapsed_seconds`, Mach `headline_cpu_raw`,
-  nullable round-trip and one-way estimates, duration quality, the exact pooled-sample range (`sample_window_range`) and
-  `sample_window_delta_ticks[]` contributed by measured loops, and both workers' observed QoS/affinity API outcomes.
-  Invalid loops contribute no pooled samples, have a zero-length range, and emit empty `sample_window_delta_ticks`.
-- `interpretation.affinity_hint_comparison_interpretable` is true only when `run_accepted == true` and both workers'
-  affinity API calls returned success in every measured affinity-tag record. It excludes QoS and calibration-pilot
-  outcomes and does not imply that macOS honored a particular physical placement or hard core pinning.
-- Invalid, failed, interrupted, and `not_run` measurements never become numeric zeroes.
-
-### 18.5 GPU schema 2
-
-- Top-level discriminator is `schema_version: 2`, `mode: "gpu_bandwidth"`, methodology
-  `gpu-bandwidth-v2-private-runtime-single-cmdbuf-calibrated-balanced-audited`; it is not nested under standard configuration.
-- `component_identities` (6 keys): `version` (`"gpu-bandwidth-components-v1"`), `kernel_revision`
-  (`"gpu-linear-word-mod32-tg-reduce-v2"`), `msl_language_version` (`"2.3"`), `timed_accumulator_algorithm`
-  (`"gpu-dual-mod32-v2"`), `final_checksum_algorithm` (`"gpu-dual-mod32-v1"`), and `run_policy_version`
-  (`"bounded-loop-snapshots-v1"`).
-- `software` (`version`, `timestamp`), `build_manifest` (`binary_sha256` captured via `capture_binary_sha256()`), and
-  bounded `checkpoint_lifecycle` (`K=max(1,ceil(loop_count/8))`, `"progress"` / `"terminal"` snapshots, non-retried
-  `checkpoint-write-failed` -> `run_accepted: false`).
-- Run statuses: `not-started`, `complete`, `partial`, `interrupted`, `failed`, `unsupported`. Measurement statuses:
-  `not-run`, `measured`, `interrupted`, `invalid`, `failed`. Only measured has finite positive `value_gb_s`; unavailable
-  state is `null` plus reason.
-- Exact counters distinguish planned/attempted/completed loops and planned/attempted/terminal/completed/validated
-  measurements. `results_complete` requires at least one planned measurement and every planned measurement validated
-  without interruption, while `run_accepted` additionally requires `status == "complete"` and `!checkpoint_failed`;
-  order balance additionally requires a multiple of three completed loops.
-- `measurements` (`3 * loop_count` slots) and `loop_records` (`loop_count` entries) are published if and only if
-  `backend.allocation.status` is `success`. A run that ends without allocated suite resources serializes both as `[]`
-  with `counters.planned_measurements: 0` and `unavailable` aggregates; `counters.planned_loops` remains the requested
-  count.
-- Payload semantics, copy 2× semantics, `dram_residency: "unverified"`, exact argv/configuration/seed, environment,
-  device/capabilities, compilation provenance, allocation/budget, work plans, excluded calibration attempts,
-  status-bearing measurements, planned/realized loop records, aggregates, and warnings are all explicit.
-- Seeds, buffer/payload/resource sizes, source-derived values that can exceed IEEE-754 exact-integer range, registry ID,
-  and checksums use schema-named decimal strings. Non-finite numeric diagnostics serialize as null.
-- Per-phase backend status, command status, command-buffer/encoder/dispatch counts, stable reason, and raw NSError
-  domain/code/description remain separate. Measurement timing includes GPU and host diagnostics; validation includes
-  separate `timed_accumulator_algorithm` and `final_checksum_algorithm` identities plus expected/actual checksums.
-- See [GPU_BANDWIDTH_WHITEPAPER.md](GPU_BANDWIDTH_WHITEPAPER.md) for the complete consumer/maintenance contract.
-
-### 18.6 LLM schema 2
-
-- Schema 2 replaces the unpublished schema-1 contract without compatibility aliases or fallback reading.
-- Required top-level fields are `schema_version`, `mode`, `backend`, `phase`, `kv_layout`, `methodology_version`,
-  `software`, `build_manifest`, `configuration`, `resolved_plan`, `backend_evidence`, `memory_budget`, `calibration`,
-  `measurements`, `aggregates`, `status`, `reason_code`, `results_complete`, `run_accepted`, `interpretation`,
-  `diagnostic`, `interruption_requested`, `scenario_order_balance_complete`, `seeds`, `counters`,
-  `checkpoint_lifecycle`, `loop_records`, `environment`, and `quality_warnings`.
-- Methodology is exactly `llm-memory-v2-<backend>-<phase>-<layout>`. Active identities are
-  `llm-memory-v2-cpu-decode-contiguous`, `llm-memory-v2-cpu-decode-paged`,
-  `llm-memory-v2-cpu-prefill-contiguous`, `llm-memory-v2-cpu-prefill-paged`,
-  `llm-memory-v2-metal-decode-contiguous`, `llm-memory-v2-metal-decode-paged`,
-  `llm-memory-v2-metal-prefill-contiguous`, and `llm-memory-v2-metal-prefill-paged`.
-- `configuration` retains exact `argv` and `resolved_sources`. `resolved_plan` owns phase-applicable `geometry`,
-  layout-applicable `layout`, immutable logical/physical `resources`, and exact `component_identities`.
-  Exactly one of `geometry.decode` and `.prefill` is populated. Prefill records integer P/Q and decimal-string
-  C/prefix-visit counts. Theoretical causal-pair/logical-attention/FMA counts live in `model_context.prefill` as
-  decimal strings with individual `*_reason_code: "valid"`, or null with `arithmetic-overflow`. That object is null
-  for decode; decode-only crossover and weight/KV-read ratio fields are null for prefill. Admitted paged plans populate
-  block geometry, with `layout.decode_append_offset_in_last_block` serialized as a decimal string for paged decode and
-  `null` for paged prefill (while `resolved_plan.plan_identity` encodes `0` for prefill and `((A - 1) % G) * R` for
-  decode); runtime permutation and combined layout-identity fields remain null when Metal terminates before table
-  preparation. Complete paged results populate them. Contiguous results use
-  null for paged-only values. Component identities include logical profile, KV layout, optional permutation, backend
-  executor, resource ABI, schedule, timer, buffer, write, checksum, and nullable MSL identities under the canonical
-  `llm-memory-components-v1` fixed-order serialization.
-- CPU prefill `backend_evidence.cpu.prefill` records `cost_unit: "worker-cost"`, execution/scope identities,
-  descriptors per scenario/worker, and scenario-specific decimal-string worker cost, minimum, maximum, and imbalance
-  evidence. The object is null for decode; `backend_evidence.cpu.paged` is populated for either paged phase, so paged
-  prefill has both objects.
-- `backend_evidence` always has `cpu` and `metal` object-or-null branches; exactly the selected branch is populated.
-  Metal records worker/QoS applicability false, lifecycle status/reasons, capability/compiler/source/pipeline evidence,
-  argument-buffer layout probe, actual buffer options/length/allocated-size evidence, and allocation/admission totals.
-  `memory_budget` requires decimal-string `resource_rounding_bytes`, `transient_peak_bytes`, `known_owned_peak_bytes`,
-  and `admitted_budget_bytes`.
-- Run statuses are `not_started`, `complete`, `partial`, `interrupted`, `unsupported`, `failed`. Measurement statuses are `not_run`,
-  `measured`, `interrupted`, `invalid`, `failed`. Unobserved rates and unavailable checksum validity are null; status and
-  reason distinguish them from numeric zero. Multiword status tokens use underscores; multiword reason-code and
-  duration-quality tokens use hyphens. Unsupported is terminal, non-acceptable performance evidence and never falls
-  back to another backend.
-- A measurement or excluded task whose backend call throws before returning evidence serializes nested
-  `execution.status: "unavailable"`, retains the runner-exception reason, and uses null for absent lifecycle/QoS/checksum
-  observations. A `not_run` measurement also uses null for its top-level successful/failed QoS-worker counts.
-- Every potentially large byte, capacity, block/table/lookup, token-visit, causal-pair, FMA-term, seed, and checksum
-  count is a canonical decimal string. Small control/configuration/work-unit counts are JSON integer numbers. Applicable
-  zero traffic is `"0"` or `0` by fixed field type; non-applicable objects/scalars and non-finite floating observations
-  are null.
-- `resolved_plan.resources` records full-size logical/physical weight/K/V layout, explicit layout padding, and paged
-  table bytes. Metal additionally records 256 MiB segmentation, exact segment lengths/tails, Tier-2 argument-buffer
-  slots/encoded length/alignment, status/staging sizes, and resource-plan admission, while
-  allocation/preparation/admission peaks live in `memory_budget`. Pointer/range values are not exposed.
-- `resolved_plan.scenario_plans[]` owns each canonical scenario/work-policy/work-unit plan, its payload/accounting,
-  exact identity, and sole expected checksum witness. `resolved_plan.frozen_plan_refs` selects the frozen plans.
-  Measurements have explicit zero-based `measurement_id` and `plan_ref`; excluded calibration attempts also use
-  `plan_ref`. Runtime records retain actual observations rather than duplicate plan identities and expected checksums.
-- `measurements[]` retains status, order, completed work, working set, actual checksum, and backend execution evidence.
-  Accepted records expose `synthetic_work_unit_latency_seconds`, `synthetic_memory_work_units_per_second`, and
-  `effective_model_payload_gb_s`; invalid or unavailable metrics are null. Metal evidence retains pipeline/grid,
-  GPU timestamps, host envelope, and command/encoder/dispatch counts.
-- Measurement and calibration `execution.validation.checks[]` records named checks with independent `applicable`,
-  `evaluated`, `valid`, and `reason_code` fields. Names are `post-validation-structure`, `kv-append-final`,
-  `kv-prefill-final-samples`, `kv-append-unchanged`, and `kv-padding-canary`, selected by backend/phase/layout/scenario.
-  CPU decode validates the final append state outside timing. Inapplicable checks have null evaluated/valid values;
-  missing required observations cannot become successful checks. Prefill content validation remains sampled.
-  Checksum agreement is not exhaustive proof of contents, addresses, or visit multiplicity; a checksum-valid attempt
-  with a failed required cold check remains invalid and excluded from aggregates.
-- Each scenario aggregate owns `accepted_measurement_ids` shared by all three metrics. Rates are derived per
-  measurement before exact statistics; raw metric vectors are not duplicated in aggregates. Exact median/MAD/percentiles
-  are prepared only at snapshots or terminal, using reusable workspaces. `observed_cv_classification` is
-  `insufficient-samples` for n<3, `undefined` for undefined CV, `above-threshold` for payload CV strictly above 5%,
-  otherwise `below-threshold`. This is observed sample quality, not an acceptance or reproducibility guarantee.
-- `build_manifest` binds reported build inputs and a once-per-command executable SHA-256; missing evidence remains
-  null with an explicit unavailable/partial status. It is provenance, not signed runtime attestation.
-  CPU measurement and excluded-attempt `execution.timing.cpu_raw` retain original start/stop/delta ticks as decimal
-  strings and timebase numerator/denominator as integers. Metal has null CPU raw evidence and retains GPU timestamps.
-- For paged KV, `kv_block_tokens` is an integer input, while potentially large block/table/lookup/byte counts remain
-  canonical decimal strings. `permutation_seed_uint64_decimal` is a decimal string and `permutation_sha256` is exactly
-  64 lowercase hexadecimal characters. Decode KV-only and mixed report `L*B*(2*N+1)` lookups; prefill KV-only and mixed
-  report `L*B*(N+2*M)`. Both use four metadata bytes per lookup per work unit, while weights-only reports applicable
-  zero traffic. Metal paged-prefill grid evidence also publishes `owner_ordinals_per_threadgroup`, the exact
-  `threadgroup_accounted_bytes` vector, and its minimum, maximum, and imbalance as canonical decimal strings. Every
-  Metal weights-only grid publishes exact weight-vector-grid costs in the same fields. Contiguous KV-bearing grids use
-  null cost unit/summary fields and an empty vector.
-- `traffic_diagnostics.classification_version` is `llm-exact-weight-vs-kv-read-payload-v1`; tokens are
-  `weight_payload_dominant`, `near_crossover`, and `kv_read_payload_dominant`. Near means exact equality, and
-  `classification_is_payload_only` prevents a hardware-bottleneck interpretation.
-- The complete-result predicate also requires backend/phase/layout to match the request, exact derived methodology,
-  `status == "complete"`, `results_complete == true`, `run_accepted == true`, the exact run policy, and every planned
-  measurement to be measured. Paged comparison/acceptance additionally matches `G`, `N`, tail, logical/physical/padding/table
-  resources, permutation version/domain/seed/hash, lookup/accounting, schedule, timer, and checksum identities.
-  A correct count-one result may be accepted while `scenario_order_balance_complete` is false. Position balance requires complete loops and equal
-  nonzero first/middle/last counts for every scenario; it does not establish predecessor-pair balance.
-- See [LLM_MEMORY_PROFILE_WHITEPAPER.md](LLM_MEMORY_PROFILE_WHITEPAPER.md) for the field groups and consumer boundary.
-
-### 18.7 Command-output transport boundary
-
-The cold-path `JsonOutputSession` classifies the raw output value before path handling. Exact `-` selects final stdout
-JSON. An empty value disables JSON for a direct command and is missing/invalid for a sweep. Every other non-empty value
-is a file target, including `./-` and flag-shaped names such as `-G`. General CPU modes, core-to-core, and LLM resolve
-relative file targets against the current working directory (`JsonFilePathPolicy::ResolveAgainstCurrentDirectory`),
-while GPU retains the raw path (`JsonFilePathPolicy::PreserveRaw`). The shared atomic file writer remains
-sentinel-agnostic.
-
-For a stdout target, the single-owner session retains the original `std::cout` buffer and routes ordinary command output
-to `std::cerr`. Final JSON uses a separate stream backed by the retained buffer, so benchmark formatting state cannot
-affect serialization. Stdout checkpoints are lazy successful no-ops and do not build payloads; file checkpoints still
-use atomic replacement. Final stdout serialization emits UTF-8 JSON with two-space indentation and one trailing newline,
-checks write and flush state, contains exceptions, and restores the prior stream buffer through the scope-bound
-destructor. An observable terminal serialization, write, or flush failure returns `EXIT_FAILURE` without changing the
-already-computed measurement state.
-
-TLB command boundaries select this infrastructure after successful parse/help handling and before
-direct or sweep execution. CPU bandwidth (`-B`), CPU latency (`-L`), and patterns (`-P`) select it after dedicated parse/help/config-build
-and before banner, QoS, signal scope, sweep dispatch or direct plan admission, mappings, and workers. Core-to-core
-selects it after its dedicated combined parse/preflight and help handling, but before sweep execution, the runtime banner,
-and worker creation. GPU selects it after its dedicated parser/help path and before its banner, QoS, signal scope, and
-backend factory. LLM selects it before banner, QoS, signal scope, sweep dispatch or direct work-plan admission,
-mappings, and workers. Direct `-T` TLB files write atomic
-pass-boundary `"progress"` snapshots after `base`, non-empty `refinement`, and non-empty `validation` plus one `"terminal"`
-snapshot (`checkpoint_lifecycle`, `snapshot_interval_loops: 1`); all sweep files
-(CPU bandwidth, CPU latency, patterns, TLB, core-to-core, and LLM) retain per-attempt atomic checkpoints (without
-intra-run snapshots).
-Direct CPU bandwidth, CPU latency, patterns, core-to-core, GPU, and LLM files snapshot every Kth fully completed loop,
-where `K=max(1,ceil(planned_loops/8))`, at most eight progress writes plus one post-release command terminal. An abrupt
-exit can lose up to `3K` (or `K * active_patterns.size() * 3` for `-P`) completed attempts, including while replacement is in progress; no file may exist before the
-first successful snapshot. Graceful interruption retains the finished prefix when terminal persistence succeeds.
-A late command exception after successful terminal persistence may produce one corrective failure snapshot. A failed
-checkpoint is terminal and is never retried. Atomic rename does not promise power-loss durability.
-`checkpoint_lifecycle` reports prior actual file-writer attempts/successes before current snapshot preparation;
-`current_persistence_success` remains null because the snapshot cannot attest to its own future write. Stdout emits one
-terminal DOM, and disabled output builds none. Stop checks remain at task boundaries even when progress is skipped.
-The supported process contract, including help and pre-result-failure exceptions, is defined in [API.md](API.md).
-
-### 18.8 Path behavior
-
-- Relative file `--output` paths are resolved against the current working directory
-  (`JsonFilePathPolicy::ResolveAgainstCurrentDirectory`) by CPU bandwidth, CPU latency, patterns, TLB, core-to-core, and
-  LLM command boundaries; standalone GPU uses `JsonFilePathPolicy::PreserveRaw`.
-- CPU bandwidth schema 1, CPU latency schema 1, patterns schema 1, TLB schema 5, core-to-core schema 3, GPU schema 2, and LLM schema 2 preserve the raw output spelling in
-  `configuration.output_file` (with GPU serializing `null` when empty, and CPU bandwidth/CPU latency/patterns/TLB/core-to-core/LLM serializing
-  `""` for disabled direct output or nested sweep runs); all seven also retain exact captured `argv`. Exact `-` therefore
-  remains `"-"` in a stdout payload, while `./-`, `-G`, and every other non-empty non-sentinel value are real file
-  targets.
+| Contract / Mode | Canonical `API.md` Section |
+| --- | --- |
+| Invocation, streams, target & path policy | [Invocation and stream contract](API.md#invocation-and-stream-contract) · [Output target classification and path policy](API.md#output-target-classification-and-path-policy) |
+| Checkpoints & `checkpoint_lifecycle` | [Checkpoints and final snapshots](API.md#checkpoints-and-final-snapshots) · [Checkpoint lifecycle object](API.md#checkpoint-lifecycle-object) |
+| Shared encoding, `build_manifest`, `cpu_raw`, GPU dialect | [Shared encoding, build manifest, and raw timing conventions](API.md#shared-encoding-build-manifest-and-raw-timing-conventions) · [GPU historical dialect differences](API.md#gpu-historical-dialect-differences) |
+| Sweep envelope (schema 1) | [Sweep envelope contract (schema 1)](API.md#sweep-envelope-contract-schema-1) |
+| CPU Bandwidth (`-B`, schema 1) | [CPU bandwidth schema 1](API.md#cpu-bandwidth-schema-1) |
+| CPU Latency (`-L`, schema 1) | [CPU latency schema 1](API.md#cpu-latency-schema-1) |
+| Patterns (`-P`, schema 1) | [Patterns schema 1](API.md#patterns-schema-1) |
+| TLB Analysis (`-T`, schema 5) | [TLB analysis schema 5](API.md#tlb-analysis-schema-5) |
+| Core-to-Core (`-C`, schema 3) | [Core-to-core schema 3](API.md#core-to-core-schema-3) |
+| GPU Bandwidth (`-G`, schema 2) | [GPU bandwidth schema 2](API.md#gpu-bandwidth-schema-2) |
+| LLM Memory Profile (`-M`, schema 2) | [LLM memory profile schema 2](API.md#llm-memory-profile-schema-2) |
 
 ## 19. Error-Handling Model
 
@@ -1817,132 +1024,28 @@ inconsistent or consistently unaccepted, and exit 2 means unsupported or bounded
 `--require-raw-timing` requires original CPU timing; `--binary PATH` checks the manifest hash without running that
 file. Verification does not prove original process success, physical traffic, or runtime authenticity.
 
-## 23. Source Map (Primary Entry Points)
+## 23. Source Map (Architectural Subsystems)
 
-- Program entry: `main.cpp`
-- Build provenance: `build-support/generate_provenance.py`
-- Shared audit primitives:
-  - `src/core/audit/host_environment.h`, `src/core/audit/host_environment.mm`
-  - `src/core/audit/build_manifest.h`, `src/core/audit/build_manifest.cpp`
-  - `src/core/audit/checkpoint_policy.h`
-  - `src/core/audit/deterministic_rng.h`
-- Independent CPU, TLB, Core-to-Core & GPU verifiers: `script-examples/cpu_verify_common.py`, `script-examples/verify_cpu_bandwidth_result.py`,
-  `script-examples/verify_cpu_latency_result.py`, `script-examples/verify_patterns_result.py`,
-  `script-examples/verify_tlb_result.py`, `script-examples/verify_core_to_core_result.py`, and
-  `script-examples/verify_gpu_bandwidth_result.py`.
-- Independent LLM verifier: `script-examples/verify_llm_result.py`, `script-examples/llm_verify_profiles.py`,
-  and `script-examples/llm_verify_oracles.py`.
-- Standalone CPU bandwidth (`-B` / `--cpu-bandwidth`):
-  - `src/cpu_bandwidth/cpu_bandwidth.cpp`
-  - `src/cpu_bandwidth/cpu_bandwidth_work_plan.cpp`
-  - `src/cpu_bandwidth/cpu_bandwidth_oracle.cpp`
-  - `src/cpu_bandwidth/cpu_bandwidth_executor.cpp`
-  - `src/cpu_bandwidth/cpu_bandwidth_runner.cpp`
-  - `src/cpu_bandwidth/cpu_bandwidth_json.cpp`
-  - `src/cpu_bandwidth/cpu_bandwidth_output.cpp`
-  - `src/cpu_bandwidth/cpu_bandwidth_sweep_runner.cpp`
-- Standalone CPU latency (`-L` / `--cpu-latency`):
-  - `src/cpu_latency/cpu_latency.cpp`
-  - `src/cpu_latency/cpu_latency_work_plan.cpp`
-  - `src/cpu_latency/cpu_latency_chain.cpp`
-  - `src/cpu_latency/cpu_latency_executor.cpp`
-  - `src/cpu_latency/cpu_latency_runner.cpp`
-  - `src/cpu_latency/cpu_latency_json.cpp`
-  - `src/cpu_latency/cpu_latency_output.cpp`
-  - `src/cpu_latency/cpu_latency_sweep_runner.cpp`
-- LLM memory profile with all four CPU and all four Metal phase/layout profiles:
-  - `src/llm_memory/llm_memory.cpp`
-  - `src/llm_memory/llm_sweep_runner.cpp`
-  - `src/llm_memory/llm_work_plan.cpp`
-  - `src/llm_memory/llm_kv_layout.cpp`
-  - `src/llm_memory/llm_prefill.cpp`
-  - `src/llm_memory/llm_backend.cpp`
-  - `src/llm_memory/llm_cpu_backend.cpp`
-  - `src/llm_memory/llm_metal_backend.h`
-  - `src/llm_memory/llm_metal_backend.mm`
-  - `src/llm_memory/llm_metal_kernels_source.h`
-  - `src/llm_memory/llm_executor.cpp`
-  - `src/llm_memory/llm_runner.cpp`
-  - `src/llm_memory/llm_json.cpp`
-  - `src/llm_memory/llm_output.cpp`
-  - `src/llm_memory/llm_environment.h`
-- Config parse/validate/derive:
-  - `src/core/config/cli_parser.h`
-  - `src/core/config/cli_parser.cpp`
-  - `src/core/config/mode_selector.cpp`
-  - `src/core/config/sweep_utils.cpp`
-- Memory allocation/init:
-  - `src/core/memory/memory_manager.cpp`
-  - `src/core/memory/memory_utils.cpp`
-- Shared sweep engine:
-  - `src/core/sweep/sweep_runner.h`
-  - `src/core/sweep/sweep_runner.cpp`
-- Standalone TLB analysis (`-T` / `--analyze-tlb`):
-  - `src/tlb_analysis/tlb_analysis.cpp`
-  - `src/tlb_analysis/tlb_boundary_detector.cpp`
-  - `src/tlb_analysis/tlb_chain.cpp`
-  - `src/tlb_analysis/tlb_executor.cpp`
-  - `src/tlb_analysis/tlb_json.cpp`
-  - `src/tlb_analysis/tlb_measurement_scheduler.cpp`
-  - `src/tlb_analysis/tlb_output.cpp`
-  - `src/tlb_analysis/tlb_runtime_policy.cpp`
-  - `src/tlb_analysis/tlb_sweep_planner.cpp`
-  - `src/tlb_analysis/tlb_sweep_runner.cpp`
-- Standalone core-to-core latency:
-  - `src/core_to_core/core_to_core_latency_cli.cpp`
-  - `src/core_to_core/core_to_core_latency_runner.cpp`
-  - `src/core_to_core/core_to_core_sweep_runner.cpp`
-  - `src/core_to_core/core_to_core_latency_json.cpp`
-- Standalone patterns (`-P` / `--patterns`):
-  - `src/pattern_benchmark/patterns.cpp`
-  - `src/pattern_benchmark/patterns_work_plan.cpp`
-  - `src/pattern_benchmark/patterns_oracle.cpp`
-  - `src/pattern_benchmark/patterns_executor.cpp`
-  - `src/pattern_benchmark/patterns_runner.cpp`
-  - `src/pattern_benchmark/patterns_json.cpp`
-  - `src/pattern_benchmark/patterns_sweep_runner.cpp`
-  - `src/pattern_benchmark/patterns_output.cpp`
-- Standalone GPU bandwidth:
-  - `src/gpu_bandwidth/gpu_bandwidth.cpp`
-  - `src/gpu_bandwidth/gpu_work_plan.cpp`
-  - `src/gpu_bandwidth/gpu_runner.cpp`
-  - `src/gpu_bandwidth/gpu_json.cpp`
-  - `src/gpu_bandwidth/gpu_backend.h`
-  - `src/gpu_bandwidth/metal_gpu_backend.mm`
-  - `src/gpu_bandwidth/gpu_kernels_source.h`
-- Output:
-  - `src/output/console/output_printer.cpp`
-  - `src/output/json/json_output/file_writer.cpp`
-  - `src/output/json/json_output/json_output_session.cpp`
-- Assembly kernels:
-  - `src/asm/*.s`
-  - `src/asm/memory_write_reverse_pattern.s`, `src/asm/memory_write_strided_pattern.s`, `src/asm/memory_write_random_pattern.s` (arbitrary 64-bit pattern writes for `-P`; see [PATTERNS_WHITEPAPER.md](PATTERNS_WHITEPAPER.md))
-  - `src/asm/core_to_core_latency.s` (core-to-core latency measurements; see [CORE_TO_CORE_WHITEPAPER.md](CORE_TO_CORE_WHITEPAPER.md))
-  - `src/asm/llm_decode_memory.s` (LLM weight/KV reads, temporal appends, and observable checksums; see
-    [LLM_MEMORY_PROFILE_WHITEPAPER.md](LLM_MEMORY_PROFILE_WHITEPAPER.md))
-  - `src/asm/llm_decode_memory_paged.s` (paged KV table lookups, physical block access, appends, and observable
-    checksums; see [LLM_MEMORY_PROFILE_WHITEPAPER.md](LLM_MEMORY_PROFILE_WHITEPAPER.md))
-  - `src/asm/llm_prefill_memory.s` (full-prompt writes, tiled causal-prefix reads, and operation-ordinal checksums; see
-    [LLM_MEMORY_PROFILE_WHITEPAPER.md](LLM_MEMORY_PROFILE_WHITEPAPER.md))
-  - `src/asm/llm_prefill_memory_paged.s` (block-exclusive physical prompt writes, timed table lookups, exact partial
-    prefix scans, and permutation-bound checksums; see [LLM_MEMORY_PROFILE_WHITEPAPER.md](LLM_MEMORY_PROFILE_WHITEPAPER.md))
+For the exhaustive file-by-file inventory, see [PROJECT_STRUCTURE.md](PROJECT_STRUCTURE.md).
+
+| Subsystem | Primary Location | `PROJECT_STRUCTURE.md` Reference |
+| --- | --- | --- |
+| Entry point & build provenance | `main.cpp`, `build-support/generate_provenance.py` | [Root-level files](PROJECT_STRUCTURE.md#1-root-level-files) |
+| Core shared primitives (audit, config, signal, sweep, memory, system, timing) | `src/core/{audit,config,signal,sweep,memory,system,timing}/` | [src/core/](PROJECT_STRUCTURE.md#23-srccore--core-utilities) ([audit](PROJECT_STRUCTURE.md#srccoreaudit), [config](PROJECT_STRUCTURE.md#srccoreconfig), [signal](PROJECT_STRUCTURE.md#srccoresignal), [sweep](PROJECT_STRUCTURE.md#srccoresweep), [memory](PROJECT_STRUCTURE.md#srccorememory), [system](PROJECT_STRUCTURE.md#srccoresystem), [timing](PROJECT_STRUCTURE.md#srccoretiming)) |
+| ARM64 assembly kernels | `src/asm/` | [src/asm/](PROJECT_STRUCTURE.md#21-srcasm--arm64-assembly-kernels) |
+| CPU Bandwidth (`-B`) | `src/cpu_bandwidth/` | [src/cpu_bandwidth/](PROJECT_STRUCTURE.md#24-srccpu_bandwidth--standalone-cpu-bandwidth-mode) |
+| CPU Latency (`-L`) | `src/cpu_latency/` | [src/cpu_latency/](PROJECT_STRUCTURE.md#25-srccpu_latency--standalone-cpu-latency-mode) |
+| Patterns (`-P`) | `src/pattern_benchmark/` | [src/pattern_benchmark/](PROJECT_STRUCTURE.md#29-srcpattern_benchmark--standalone-patterns-mode) |
+| TLB Analysis (`-T`) | `src/tlb_analysis/` | [src/tlb_analysis/](PROJECT_STRUCTURE.md#210-srctlb_analysis--standalone-tlb-analysis-mode) |
+| Core-to-Core Latency (`-C`) | `src/core_to_core/` | [src/core_to_core/](PROJECT_STRUCTURE.md#22-srccore_to_core--standalone-core-to-core-latency-mode) |
+| Metal GPU Bandwidth (`-G`) | `src/gpu_bandwidth/` | [src/gpu_bandwidth/](PROJECT_STRUCTURE.md#27-srcgpu_bandwidth--metal-gpu-bandwidth) |
+| Synthetic LLM Memory Profile (`-M`) | `src/llm_memory/` | [src/llm_memory/](PROJECT_STRUCTURE.md#28-srcllm_memory--synthetic-llm-memory-profile) |
+| Console, `ProgressReporter`, & JSON transport | `src/output/console/`, `src/output/json/json_output/` | [src/output/](PROJECT_STRUCTURE.md#26-srcoutput--output-layer) ([console](PROJECT_STRUCTURE.md#srcoutputconsole), [json_output](PROJECT_STRUCTURE.md#srcoutputjsonjson_output)) |
+| Shared utilities (`DescriptiveStatistics`, SHA-256) | `src/utils/` | [src/utils/](PROJECT_STRUCTURE.md#211-srcutils--shared-utilities) |
+| Independent verifiers & plotting helpers | `script-examples/` | [script-examples/](PROJECT_STRUCTURE.md#6-script-examples--run-and-plotting-helpers) |
 
 ## 24. GPU Metal Maintenance Policy
 
-- Every macOS major/minor/security build change defines a new GPU comparison cohort. Before baseline comparison, rerun
-  runtime compilation, exact read/write/copy/tail correctness, valid timestamp checks, automatic calibration, and a
-  fixed-seed/fixed-work repeatability campaign.
-- Every Xcode/Command Line Tools/SDK change requires clean production/test/coverage builds and real-Metal integration.
-- A new Apple GPU is admitted by capabilities, then starts a new hardware cohort. Capability success must not be
-  presented as performance validation.
-- Changes to MSL version/source/compile options, storage or hazard modes, checksum/reduction, grid cap/geometry, payload
-  accounting, timed command-buffer boundary, or interruption/completion semantics require methodology-version review and
-  normally a new validation population/schema compatibility decision.
-- Runtime source compilation is intentional: it preserves Command Line Tools builds without an optional Metal Toolchain,
-  but it does not freeze driver-generated machine code. The exact source SHA-256 and macOS build are both cohort keys.
-- More than a 10% fixed-work operation-median shift across macOS builds stops automatic rebaselining even if the new
-  cohort's CV is acceptable; compiler/driver, environment, and counter evidence must be investigated and documented.
-- Optional APIs such as Low Power Mode metadata remain availability-guarded. Missing optional metadata is unavailable,
-  not a crash or fabricated value. Historical files are never rewritten to resemble a newer methodology.
-- Instruments/GPU counters are an auditable separate run with tool/counter/raw-trace provenance. Capture overhead can
-  perturb timing, and counter traffic is not substituted for the production exact-payload/GPU-time value.
+macOS/SDK/hardware revalidation gates, methodology-version change triggers, the >10% fixed-work shift investigation rule,
+optional-API availability guards, and Instruments counter-audit boundaries are canonically maintained in
+[GPU_BANDWIDTH_WHITEPAPER.md](GPU_BANDWIDTH_WHITEPAPER.md#16-maintenance-and-revalidation-policy).

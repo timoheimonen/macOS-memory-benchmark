@@ -65,19 +65,19 @@ This document describes the layout of project files, organized by purpose. It is
 
 | File | Purpose |
 |---|---|
-| `documents/API.md` | Supported process-level machine interface: output targets, stream separation, current schema identities, and result acceptance |
-| `documents/CAPABILITIES.md` | Measurement capability overview and interpretation notes |
-| `documents/MANUAL.md` | Complete user manual: all CLI flags, modes, output formats, and usage examples |
-| `documents/PARAMETER_MATRIX.md` | Mode/flag compatibility, sweep support, and incompatible-option matrix |
-| `documents/TECHNICAL_SPECIFICATION.md` | Internal architecture, data structures, and implementation decisions |
-| `documents/CPU_BANDWIDTH_WHITEPAPER.md` | Whitepaper: audited standalone CPU bandwidth methodology (`-B`/`--cpu-bandwidth`), O(1) GF(2) read checksums, full-buffer validation, schema 1, and independent verifier |
-| `documents/LATENCY_WHITEPAPER.md` | Whitepaper: audited standalone CPU pointer-chase latency methodology (`-L`/`--cpu-latency`), canonical chain hashing, sample windows, `--compare-locality`, schema 1, and independent verifier |
-| `documents/PATTERNS_WHITEPAPER.md` | Whitepaper: audited standalone CPU access-patterns methodology (`-P`/`--patterns`), slot-tagged GF(2) read checksums, 2D partial-cycle strided oracles, cold touched/untouched-sentinel post-validation, schema 1, and independent verifier |
-| `documents/TLB_ANALYSIS_WHITEPAPER.md` | Whitepaper: standalone audited TLB analysis methodology (`-T`/`--analyze-tlb`), SplitMix64 chains, `mprotect(PROT_READ)`, Mach `cpu_raw`, schema 5, and independent verifier |
-| `documents/CORE_TO_CORE_WHITEPAPER.md` | Whitepaper: calibrated two-thread token-handoff methodology, audit schema, and interpretation limits |
-| `documents/GPU_BANDWIDTH_WHITEPAPER.md` | Whitepaper: Metal compute bandwidth methodology, GPU schema 2 (`build_manifest`, bounded `checkpoint_lifecycle`, `run_accepted`), validation, independent O(1) verifier, capability limits, and maintenance policy |
-| `documents/LLM_MEMORY_PROFILE_WHITEPAPER.md` | Whitepaper: CPU and capability-gated Metal decode/prefill contiguous/paged methodologies, with exact payload formulas, resources, validation, schema 2, checksum evidence limits, and interpretation limits |
-| `documents/PROJECT_STRUCTURE.md` | This file |
+| `documents/API.md` | Canonical machine-readable process interface: JSON schemas, `--output` stream/file transport, bounded checkpoints, acceptance predicates, and independent verifiers |
+| `documents/PARAMETER_MATRIX.md` | Exhaustive CLI option reference: flags, value bounds, defaults, mode/flag compatibility, sweep dimensions, and incompatible-option matrix |
+| `documents/MANUAL.md` | Concise user manual: common workflows, console output interpretation, plotting helpers, and troubleshooting |
+| `documents/TECHNICAL_SPECIFICATION.md` | Cross-mode internal architecture, shared subsystems, data structures, and implementation decisions |
+| `documents/CAPABILITIES.md` | Executive capability summary, measurement boundaries, and non-goals across all seven modes |
+| `documents/CPU_BANDWIDTH_WHITEPAPER.md` | Per-mode scientific methodology: standalone CPU bandwidth (`-B`/`--cpu-bandwidth`), O(1) GF(2) read checksums, full-buffer validation, and verification |
+| `documents/LATENCY_WHITEPAPER.md` | Per-mode scientific methodology: standalone CPU pointer-chase latency (`-L`/`--cpu-latency`), canonical chain hashing, sample windows, and `--compare-locality` |
+| `documents/PATTERNS_WHITEPAPER.md` | Per-mode scientific methodology: standalone CPU access patterns (`-P`/`--patterns`), slot-tagged GF(2) read checksums, 2D partial-cycle strided oracles, and cold post-validation |
+| `documents/TLB_ANALYSIS_WHITEPAPER.md` | Per-mode scientific methodology: standalone TLB analysis (`-T`/`--analyze-tlb`), paired spread/packed SplitMix64 chains, `mprotect(PROT_READ)`, and changepoint detection |
+| `documents/CORE_TO_CORE_WHITEPAPER.md` | Per-mode scientific methodology: standalone core-to-core latency (`-C`/`--analyze-core2core`), calibrated two-thread token-handoff protocol, and interpretation limits |
+| `documents/GPU_BANDWIDTH_WHITEPAPER.md` | Per-mode scientific methodology: standalone Metal GPU bandwidth (`-G`/`--gpu-bandwidth`), compute kernels, GPU timestamps, dual-mod32 validation, and capability limits |
+| `documents/LLM_MEMORY_PROFILE_WHITEPAPER.md` | Per-mode scientific methodology: standalone synthetic LLM memory profile (`-M`/`--llm-memory`), CPU and capability-gated Metal decode/prefill contiguous/paged models, payload formulas, and interpretation limits |
+| `documents/PROJECT_STRUCTURE.md` | Canonical repository layout map (this file) |
 
 ---
 
@@ -229,13 +229,14 @@ Standalone `-L`/`--cpu-latency` schema-1 implementation (`mode: "cpu_latency"`, 
 
 ### 2.6 src/output/ — Output layer
 
-This subsystem contains shared console messages, shared CLI help/banner formatters, descriptive-statistics rendering, and shared JSON session/file output. Mode-specific output and JSON serialization reside inside each standalone mode (`src/cpu_bandwidth/`, `src/cpu_latency/`, `src/pattern_benchmark/`, `src/tlb_analysis/`, `src/core_to_core/`, `src/gpu_bandwidth/`, `src/llm_memory/`), while user-facing message text is centralized under `messages/`.
+This subsystem contains shared console messages, shared CLI help/banner formatters, synchronous TTY-aware `stderr` progress reporting, descriptive-statistics rendering, and shared JSON session/file output. Mode-specific output and JSON serialization reside inside each standalone mode (`src/cpu_bandwidth/`, `src/cpu_latency/`, `src/pattern_benchmark/`, `src/tlb_analysis/`, `src/core_to_core/`, `src/gpu_bandwidth/`, `src/llm_memory/`), while user-facing message text is centralized under `messages/`.
 
 #### src/output/console/
 
 | File | Purpose |
 |---|---|
 | `output_printer.h` / `.cpp` | Prints general CLI help and shared runtime banner text |
+| `progress_reporter.h` / `.cpp` | Synchronous, zero-background-thread TTY-aware single-line `stderr` progress bar, spinner, phase indicator, and ETA renderer (`ProgressReporter`, `ProgressPhase`, `ScopedProgressClear`) invoked strictly between timed benchmark windows |
 | `statistics_renderer.h` / `.cpp` | Renders descriptive-statistics summaries in the canonical field order with shared precision, indentation, and diagnostic controls |
 
 ##### src/output/console/messages/
@@ -247,10 +248,11 @@ All user-facing text strings are centralized here. Each `.cpp` file implements a
 | `messages_api.h` | Declares the `Messages` namespace containing all string-returning functions |
 | `config_messages.cpp` | Runtime banner header, copyright, and license text |
 | `core_to_core_messages.cpp` | Core-to-core mode status and result messages |
+| `error_messages.cpp` | Fatal error messages |
 | `gpu_bandwidth_messages.cpp` | GPU help, status, result, interpretation, warning, and validation messages |
 | `llm_memory_messages.cpp` | LLM help, validation, lifecycle, headline, interpretation, and quality-warning messages |
-| `error_messages.cpp` | Fatal error messages |
 | `program_messages.cpp` | Program banner, usage, and version text |
+| `progress_messages.cpp` | Centralized terminal progress phase labels, ETA/sweep/loop formatting, and mode-specific progress detail strings |
 | `statistics_messages.cpp` | Statistical output labels (e.g., `"Average:"`, `"Median (P50):"`, `"Stddev:"`) |
 | `warning_messages.cpp` | Non-fatal warning messages |
 
@@ -457,6 +459,7 @@ Python 3 is required; `jq` is optional, and only its dedicated test branch is sk
 | `test_executable_cli.cpp` | `ExecutableCliIntegrationTest` | Executable-level CLI routing, `-B`/`--cpu-bandwidth`, `-L`/`--cpu-latency`, and `-P`/`--patterns` schema-1 direct/sweep payloads, split stdout/stderr capture, bounded child execution, sentinel artifact rules, GPU schema-2 direct file/stdout contracts (`GpuBandwidthFileAndStdoutSchemaV2Integration`), bounded contiguous/paged direct and sweep LLM file/stdout/checkpoint contracts (CPU and Metal), and TLB/core-to-core end-to-end coverage |
 | `test_standard_kernels.cpp` | `StandardKernelIntegrationTest`, `PatternKernelIntegrationTest` | Real ARM64 read/copy/latency/pattern kernel ABI, tails, boundaries, and checksums |
 | `test_descriptive_statistics.cpp` | `DescriptiveStatisticsTest` | Canonical shared percentiles, deviation, CV, and MAD contracts |
+| `test_progress_reporter.cpp` | `ProgressReporterTest` | Deterministic TTY-aware progress bar, spinner frames, phase steps, ETA gating, UTF-8-safe width truncation, clear behavior, and stream error handling |
 | `test_statistics_renderer.cpp` | `StatisticsRendererTest` | Shared console-summary ordering, precision, indentation, and diagnostics |
 | `test_timer.cpp` | `HighResTimerTest` | Deterministic Mach-time conversion, original boundary snapshots, creation failures, seconds/nanoseconds results, and tick wraparound |
 | `test_system_info.cpp` | `BenchmarkQosTest`, `SystemInfoTest`, `SystemInfoIntegrationTest` | Deterministic QoS and system-information success/failure contracts plus one real-provider integration smoke |

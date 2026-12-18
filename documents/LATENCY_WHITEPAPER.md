@@ -43,49 +43,15 @@ A cross-run comparison requires matched `methodology_version`, complete `compone
 
 ## 1. CLI, transport boundary, and exit codes
 
-The standalone primary mode is `-L` / `--cpu-latency`, mutually exclusive with the six sibling modes in the seven-mode CLI (`-B`, `-P`, `-T`, `-C`, `-G`, `-M`). Its exact 16-option whitelist is:
+The standalone primary mode is `-L` / `--cpu-latency` (16-option whitelist, single-threaded, mutually exclusive with sibling modes). The complete option table, syntax/range bounds, and sweep preflight rules are specified canonically in [PARAMETER_MATRIX.md — CPU Latency Mode](PARAMETER_MATRIX.md#cpu-latency-mode), [Sweep Compatibility](PARAMETER_MATRIX.md#sweep-compatibility), and [Validation Rules and Constraints](PARAMETER_MATRIX.md#validation-rules-and-constraints).
 
-```text
--L, --cpu-latency                   Run standalone audited CPU memory latency benchmark
--b, --buffer-size <MB>              Main memory buffer size in MB (default: 512, 0 to omit)
--k, --cache-size <KB>               Custom cache buffer size in KB (16-1048576, 0 to omit caches)
--i, --iterations <n>                Fixed complete chain cycles (1-1000000000; default: auto-calibrate)
--r, --count <n>                     Number of benchmark loops (1-100000; default: 3)
--n, --latency-samples <n>           Sample windows per measurement (default: 1000, 0 to disable)
--s, --latency-stride-bytes <B>      Pointer stride in bytes, 8-byte aligned (default: 256)
--m, --latency-chain-mode <mode>     Chain mode: auto, global-random, random-box, same-random-in-box, diff-random-in-box
--l, --latency-tlb-locality-kb <KB>  TLB locality window in KB, page-aligned or 0 (default: 1024)
-    --compare-locality              Run paired 16 KiB random-box vs global-random comparison rounds
-    --seed <uint64>                 Explicit 64-bit base seed (0 allowed)
--u, --non-cacheable                 Best-effort madvise(MADV_RANDOM) allocation hint
--o, --output <target>               Write schema-1 JSON to file, or '-' for stdout JSON
--S, --sweep <key=v1,v2,...>         Parameter sweep (keys: buffer-size, cache-size, latency-tlb-locality-kb, latency-stride-bytes, latency-chain-mode)
--X, --sweep-max-runs <n>            Maximum generated sweep runs (default: 256)
--h, --help                          Display this help message and exit
-```
+Parameters that enter the physical and pointer-chasing model:
+- **Target activation and selective omission**: `-b`/`--buffer-size` (default `512` MiB; `0` omits `main_memory`) and `-k`/`--cache-size` (`16..1048576` KiB for `custom`, `0` omits all caches, omitted auto-detects `l1` and `l2`). At least one target must be active; active targets always appear in canonical order `("l1", "l2", "custom", "main_memory")`.
+- **Chain geometry and locality**: `-s`/`--latency-stride-bytes` (8-byte aligned, default `256`), `-m`/`--latency-chain-mode` (`auto`, `global-random`, `random-box`, `same-random-in-box`, `diff-random-in-box`), `-l`/`--latency-tlb-locality-kb` (default `1024`, page-aligned and holding `>= 2` nodes for box modes; ignored by explicit `global-random`), and `--compare-locality` (explicit opt-in requiring `buffer_size_mb > 0`, `stride_bytes <= 8192`, and `16384 % page_size_bytes == 0`).
+- **Work, sampling, and determinism**: `-i`/`--iterations` (`1..10^9` complete chain cycles, subject to `cycles * node_count <= 4,000,000,000`; omitted enables excluded calibration), `-r`/`--count` (`1..100000`, default `3`), `-n`/`--latency-samples` (default `1000`, `0` disables the separate sample pass), `--seed` (`0..UINT64_MAX`), and `-u`/`--non-cacheable` (`madvise(MADV_RANDOM)`).
+- **Sweeps**: `-S`/`--sweep` supports `buffer-size`, `cache-size`, `latency-tlb-locality-kb`, `latency-stride-bytes`, and `latency-chain-mode` (capped by `-X`/`--sweep-max-runs`, default `256`), preflight-validating every combination's geometry, memory budget, and explicit iteration cap before run `0`.
 
-### Parser, bounds, and target activation rules
-
-1. **Syntax & uniqueness**: Built on `src/core/config/cli_parser.{h,cpp}`. Long value-taking options accept `--option value` and `--option=value`; boolean/mode flags reject `=value` and short options reject `-r=3`. Every option except `-S` / `--sweep` may occur at most once; `-S` is repeatable across distinct keys, and duplicate keys are rejected. Options outside the 16-option whitelist (such as `--threads`, `--patterns`, `--gpu-bandwidth`, `--llm-memory`, or removed legacy flags) fail with a single-line stderr diagnostic listing the allowed options.
-2. **Numeric and semantic bounds**:
-   - `--buffer-size`: `0 .. 2^53 - 1` (`9007199254740991`), default `512` MiB (`0` omits `main_memory`).
-   - `--cache-size`: `0` or `16 .. 1048576` KiB (`0` omits caches; omitted auto-detects `l1` and `l2`).
-   - `--iterations`: `1 .. 1000000000` (`10^9`) complete chain cycles (each target must also satisfy `complete_chain_cycles * node_count <= 4,000,000,000`).
-   - `--count`: `1 .. 100000` (`kCpuLatencyMaxMeasurements`; every loop owns at least one measurement), default `3`.
-   - `--latency-samples`: `0 .. 2147483647` (`INT_MAX`), default `1000`; `0` disables the separate sample-window pass.
-   - `--latency-stride-bytes`: `8 .. 4294967295` (`UINT32_MAX`), must be a multiple of `8` (`sizeof(uintptr_t)`), default `256`.
-   - `--latency-chain-mode`: `auto` (default), `global-random`, `random-box`, `same-random-in-box`, `diff-random-in-box` (canonicalized case-insensitively across `-`/`_`/space aliases).
-   - `--latency-tlb-locality-kb`: `0 .. 2^53 - 1`, default `1024`. When effective mode is not `global-random`, `tlb_locality_kb * 1024` must be `> 0`, an exact multiple of `page_size_bytes`, and contain at least `2` stride-spaced nodes (`locality_bytes / stride_bytes >= 2`). Explicit `global-random` ignores `--latency-tlb-locality-kb` for chain construction.
-   - `--compare-locality`: Explicit opt-in flag. Requires `buffer_size_mb > 0`, `stride_bytes <= 8192` (so a `16 KiB` box holds `>= 2` nodes), and `16384 % page_size_bytes == 0`.
-   - `--seed`: `0 .. 18446744073709551615` (`UINT64_MAX`).
-   - `--sweep-max-runs`: `1 .. 2^53 - 1`, default `256`.
-3. **Target activation and canonical order**: At least one target (`--buffer-size > 0` or `--cache-size != 0`) is required. Active targets always appear in canonical order `("l1", "l2", "custom", "main_memory")`.
-4. **Isolated help**: `-h` / `--help` exits `0` after syntax/range parsing without OS queries, allocation, or file writes.
-5. **Sweep rules**: `-S` accepts `buffer-size`, `cache-size`, `latency-tlb-locality-kb`, `latency-stride-bytes`, and `latency-chain-mode`. Requires non-empty `--output`, forbids colliding direct flags for any swept key, caps Cartesian runs at `--sweep-max-runs`, and preflight-validates every combination (active targets, chain/locality/compare-locality geometry, memory budget, and explicit iteration access cap) before run `0`.
-
-### Transport boundary and exit codes
-
-Output targets (`""` console-only, `"-"` single final stdout JSON with human output on `stderr`, or CWD-relative file with atomic `.tmp` checkpoints every `K = max(1, ceil(loop_count / 8))` loops + terminal) and exit codes (`0` for `-h`, complete run, or checkpointed graceful interrupt; `1` for parse/preflight/runtime/checkpoint error) match the shared process contract. Authoritative acceptance requires `schema_version == 1 && mode == "cpu_latency" && status == "complete" && results_complete == true && run_accepted == true` (plus `conclusions_valid == true` and `completed_runs == planned_runs` for sweeps).
+Output transport (`-o`/`--output`), stream separation, and process exit codes follow [API.md — Invocation and stream contract](API.md#invocation-and-stream-contract) and [Pre-result failures, help, and exit codes](API.md#pre-result-failures-help-and-exit-codes). Authoritative consumer acceptance requires `schema_version == 1 && mode == "cpu_latency" && status == "complete" && results_complete == true && run_accepted == true` (plus `conclusions_valid == true` and `completed_runs == planned_runs` for sweeps); see [API.md — Consumer acceptance procedure](API.md#consumer-acceptance-procedure).
 
 ## 2. Dependent pointer-chasing geometry and guardrails
 
@@ -312,36 +278,25 @@ Every calibration attempt and target measurement records `execution.validation.c
   - Automatic calibration (`--iterations` omitted): calibrates each active target in canonical order (`l1, l2, custom, main_memory`). Starts at `min_pilot_cycles` covering `>= 16,384` accesses (`kMinPilotAccesses`), runs `calibration_shape_warmup` then `pilot`, and performs up to `2` `correction` steps toward `0.250 s` (`[0.100 s, 0.300 s]`), floored at `min_cycles = min(16, max_cycles)` (with `single_unit_confirmation_warmup` + `single_unit_confirmation` if `min_cycles` is reached). Freezes all `frozen_plan_refs` atomically and runs `frozen_measurement_warmup` before loop `0`.
 - **Cyclic target order**: Loop `i` measures `active_targets[(i + pos) % num_targets]`. `target_order_balance_complete = results_complete && num_targets > 0 && (loop_count % num_targets == 0)`.
 - **Statistics**: `aggregates.targets.<target>` aggregates `measured` continuous headlines (`value = median`, `average`, `min`, `max`, `P90/P95/P99`, `stddev`, `CV%`, `MAD`, `repeatability_assessment_available = (n >= 2)`, `cv_warning = (n >= 3 && cv > 7.5%)`). Pooled sample windows are aggregated separately under `pooled_sample_distribution`.
-- **Interruption & checkpoints**: Task-boundary completion-wins `SIGINT`/`SIGTERM` handling; bounded atomic file snapshots every `K = max(1, ceil(loop_count / 8))` loops plus terminal (`3K` abrupt loss bound); `run_accepted = (status == "complete") && results_complete && !checkpoint_failed`.
+- **Interruption & checkpoints**: Task-boundary completion-wins `SIGINT`/`SIGTERM` handling (never inside `memory_latency_chase_asm`); bounded atomic file snapshots every `K = max(1, ceil(loop_count / 8))` loops plus terminal (abrupt-exit loss bound: at most `K * scheduled_targets` completed target measurements, plus up to `3K` paired `--compare-locality` rounds when enabled); `run_accepted = (status == "complete") && results_complete && !checkpoint_failed`. See [API.md — Checkpoints and final snapshots](API.md#checkpoints-and-final-snapshots).
 
 ## 9. CPU Latency JSON schema 1, sweep envelope, and build manifest
 
-Top-level keys (26, in canonical `nlohmann::ordered_json` order):
+The complete 26-key `nlohmann::ordered_json` schema (`schema_version: 1`, `mode: "cpu_latency"`), rejected work-plan structure (`!work_plan.valid`), shared integer/decimal-string encoding rules, `build_manifest` v1 contract, and schema-1 sweep envelope (`base_mode: "cpu_latency"`) are specified canonically in [API.md — CPU latency schema 1](API.md#cpu-latency-schema-1), [Shared encoding, build manifest, and raw timing conventions](API.md#shared-encoding-build-manifest-and-raw-timing-conventions), and [Sweep envelope contract (schema 1)](API.md#sweep-envelope-contract-schema-1).
 
-```text
-schema_version, mode, methodology_version, software, build_manifest,
-configuration, resolved_plan, memory_budget, calibration, measurements,
-locality_comparison, aggregates, status, reason_code, results_complete,
-run_accepted, interpretation, diagnostic, interruption_requested,
-target_order_balance_complete, seeds, counters, checkpoint_lifecycle,
-loop_records, environment, quality_warnings
-```
-
-- **Rejected work plan (`!work_plan.valid`)**: When `build_cpu_latency_work_plan` rejects the request (for example `measurement-limit-exceeded`, `work-cap-exceeded`, or `memory-budget-exceeded`), a direct run writes one terminal `status: "failed"` document whose top-level `reason_code` equals `resolved_plan.reason_code`. The plan keeps its target geometry internally but schedules no targets (`scheduled_targets()` is empty): `resolved_plan.targets`, `resolved_plan.resources`, `resolved_plan.chain_identities`, `resolved_plan.frozen_plan_refs`, `calibration.attempts`, and `aggregates.targets` are `{}`, `resolved_plan.target_plans` and `measurements` are `[]`, `counters.planned_measurements` is `0`, `seeds.target_domain_seeds` is `{}` (no per-target chain seed and no `--compare-locality` seed), and `loop_records` keeps `loop_count` entries with empty `planned_order`, `realized_order`, and `measurement_indexes`. With `--compare-locality`, `locality_comparison` stays an object with empty `rounds` and `aggregates.locality_comparison` stays an object with `null` values. `resolved_plan.plan_identity` is `cpu-latency-work-plan-v1|invalid` when the rejection precedes identity construction and the resolved identity otherwise. The failure document therefore grows with `loop_count` only, and `--count` is bounded by the parser.
-- **Encoding rules**: `completed_accesses` and `completed_chain_cycles` in `measurements[]` (and `locality_comparison.rounds[]`) are JSON integers `<= 2^53 - 1`, whereas `counters.planned_accesses`, `counters.completed_accesses`, `resolved_plan.targets.<t>.bytes`, `chain_seed_uint64_decimal`, Mach ticks, and `sample_delta_ticks[]` are canonical unsigned decimal strings (`0` or `[1-9][0-9]*`).
-- **Sweep envelope**: `--sweep` writes schema-1 sweep JSON (`configuration.mode: "sweep"`, `base_mode: "cpu_latency"`, `sweep_schema_version: 1`) across `buffer-size`, `cache-size`, `latency-tlb-locality-kb`, `latency-stride-bytes`, and `latency-chain-mode`, embedding nested schema-1 documents with `configuration.output_file: ""`.
+Key scientific contract points:
+- Measurements bind via `plan_ref` to `resolved_plan.target_plans[]` and keep continuous `latency_ns` separate from optional `sample_windows` (`pooled_sample_distribution`), while paired `--compare-locality` rounds are aggregated under `locality_comparison` and `aggregates.locality_comparison`.
+- On a rejected work plan (`!work_plan.valid`, e.g., `measurement-limit-exceeded`, `work-cap-exceeded`, or `memory-budget-exceeded`), a direct run writes one terminal `status: "failed"` document with zero scheduled targets, `counters.planned_measurements == 0`, and `loop_count` empty `loop_records` entries (growing with `--count` only).
 
 ## 10. Independent Python artifact verifier
 
-`script-examples/verify_cpu_latency_result.py` (using `script-examples/cpu_verify_common.py`, exercised by `make test-cpu-verifiers` and `make test-all`) verifies direct schema-1 artifacts and schema-1 sweep envelopes offline:
+`script-examples/verify_cpu_latency_result.py` (sharing `script-examples/cpu_verify_common.py`, gated by `make test-cpu-verifiers` and `make test-all`) verifies direct schema-1 artifacts and schema-1 sweep envelopes offline:
 
 ```bash
-python3 script-examples/verify_cpu_latency_result.py <result.json> [--binary <path>] [--require-raw-timing] [--max-chain-nodes N]
+python3 script-examples/verify_cpu_latency_result.py [result.json|-] [--binary <path>] [--require-raw-timing] [--max-chain-nodes N]
 ```
 
-- **Limits**: `64 MiB` max file, depth `64`, `1,000,000` JSON nodes, `100,000` measurements, `4,096` target plans, `1,000,000` shared `oracle_work_used`, and `--max-chain-nodes` (default `8,388,608` nodes per chain). Rejects duplicate keys and non-finite numbers.
-- **Verified invariants**: Mode/schema/methodology/component identities; target geometry & `auto` chain mode resolution; full SplitMix64 + Fisher–Yates chain reconstruction, `indices[0] == 0` canonicalization, and `chain_permutation_sha256` verification; `memory_budget` arithmetic (including `compare_buffer`); ordered 5-entry `validation.checks[]`; `main-final-pointer`; sample-window timebase, `samples_ns`, `end_node_indices == indices[cum_steps % N]`, and `pooled_sample_distribution`; paired `locality_comparison` rounds and `locality_latency_delta_ns = median(global) - median(16k)`; cyclic `loop_records`; Mach `cpu_raw` reconciliation (`--require-raw-timing`); `build_manifest` + `--binary` SHA-256 binding; and sweep invariants.
-- **Exit codes**: `0` = consistent & accepted; `1` = inconsistent, unaccepted, or invalid JSON; `2` = unsupported (`artifact_consistent: null` for schema/mode/methodology mismatch, chain node count exceeding `--max-chain-nodes`, work/size limit exceeded, or missing raw timing with `--require-raw-timing`) or `argparse` error.
+It reconstructs target geometry and `auto` chain-mode resolution, full SplitMix64 + Fisher–Yates chain permutations with `indices[0] == 0` canonicalization and `chain_permutation_sha256` (up to `--max-chain-nodes`, default `8,388,608`), `memory_budget` arithmetic (including `compare_buffer`), ordered 5-entry `validation.checks[]`, `main-final-pointer`, sample-window `end_node_indices == indices[cum_steps % N]` and `pooled_sample_distribution`, paired `locality_comparison` rounds and `locality_latency_delta_ns`, cyclic `loop_records`, Mach `cpu_raw` reconciliation, `build_manifest`/`--binary` SHA-256 binding, and sweep invariants. Shared input/DOM/oracle-work limits, JSON verdict format, and exit codes (`0`/`1`/`2`) are defined in [API.md — Independent CPU artifact verifiers](API.md#independent-cpu-artifact-verifiers).
 
 ## 11. Console contract, quality warnings, comparison protocol, and proof boundaries
 

@@ -49,50 +49,14 @@ A cross-run comparison requires matched `methodology_version`, complete `compone
 
 ## 1. CLI, transport boundary, and exit codes
 
-The standalone primary mode is `-B` / `--cpu-bandwidth`, mutually exclusive with the six sibling modes in the seven-mode CLI (`-L`, `-P`, `-T`, `-C`, `-G`, `-M`). Its exact 12-option whitelist is:
+The standalone primary mode is `-B` / `--cpu-bandwidth` (12-option whitelist, mutually exclusive with sibling modes). The full option table, syntax/range bounds, and sweep preflight rules are specified canonically in [PARAMETER_MATRIX.md — CPU Bandwidth Mode](PARAMETER_MATRIX.md#cpu-bandwidth-mode), [Sweep Compatibility](PARAMETER_MATRIX.md#sweep-compatibility), and [Validation Rules and Constraints](PARAMETER_MATRIX.md#validation-rules-and-constraints).
 
-```text
--B, --cpu-bandwidth           Run standalone audited CPU memory bandwidth benchmark
--b, --buffer-size <MB>        Main memory buffer size in MB (default: 512, 0 to omit)
--k, --cache-size <KB>         Custom cache buffer size in KB (16-1048576, 0 to omit caches)
--t, --threads <n>             Requested worker thread count (default: logical cores for main, 1 for cache)
--i, --iterations <n>          Fixed pass count per operation (1-1000000000; default: auto-calibrate)
--r, --count <n>               Number of benchmark loops (1-100000; default: 3)
-    --seed <uint64>           Explicit 64-bit base seed (0 allowed)
--u, --non-cacheable           Best-effort madvise(MADV_RANDOM) allocation hint
--o, --output <target>         Write schema-1 JSON to file, or '-' for stdout JSON
--S, --sweep <key=v1,v2,...>   Parameter sweep (keys: buffer-size, cache-size, threads)
--X, --sweep-max-runs <n>      Maximum generated sweep runs (default: 256)
--h, --help                    Display this help message and exit
-```
+Parameters that enter the physical and mathematical model:
+- **Target activation and selective omission**: `main_memory` is active iff `-b`/`--buffer-size > 0` (default `512` MiB; `0` omits `main_memory`). Omitting `-k`/`--cache-size` auto-detects `l1` and `l2`; `-k 16..1048576` activates `custom` (omitting `l1`/`l2`); `-k 0` omits all cache targets. At least one target must be active (`--buffer-size 0 --cache-size 0` is rejected). Active targets always appear in canonical order `("main_memory", "l1", "l2", "custom")`.
+- **Concurrency, work, and determinism**: `-t`/`--threads` sets requested workers across all active targets (omitted defaults to all logical cores for `main_memory` and `1` for cache targets); `-i`/`--iterations` (`1..10^9`) fixes pass count per operation (omitted enables excluded calibration); `-r`/`--count` (`1..100000`, default `3`) sets cyclic loops; `--seed` (`0..UINT64_MAX`) fixes the 64-bit base seed; `-u`/`--non-cacheable` requests `madvise(MADV_RANDOM)`.
+- **Sweeps**: `-S`/`--sweep` supports `buffer-size`, `cache-size`, and `threads` (capped by `-X`/`--sweep-max-runs`, default `256`), preflight-validating every generated run's active targets, work plan, memory budget, and explicit iteration caps before run `0`.
 
-### Parser and target activation rules
-
-1. **Syntax & uniqueness**: Built on `src/core/config/cli_parser.{h,cpp}`. Long value-taking options accept both `--option value` and `--option=value` (including `--output=-`, `--output=`, and `--sweep=buffer-size=64,128`). Inline values on boolean/mode flags (`--cpu-bandwidth=1`, `--help=1`, `--non-cacheable=1`) and single-dash inline syntax (`-r=3`) are rejected. Every option except `-S` / `--sweep` may appear at most once; `-S` / `--sweep` is repeatable across distinct keys, and duplicate keys are rejected. Any option outside the 12-option whitelist (including `--latency-*`, `--patterns`, `--gpu-bandwidth`, `--llm-memory`, or removed legacy flags) is rejected with a single-line stderr diagnostic listing the allowed options.
-2. **Numeric bounds**: All integer inputs must be strict unsigned decimal tokens (`[0-9]+`, no signs, whitespace, or prefixes):
-   - `--buffer-size`: `0 .. 2^53 - 1` (`9007199254740991`), default `512` MiB.
-   - `--cache-size`: `0` or `16 .. 1048576` KiB (`16 KiB .. 1 GiB`).
-   - `--threads`: `1 .. 4294967295` (`UINT32_MAX`).
-   - `--iterations`: `1 .. 1000000000` (`10^9`).
-   - `--count`: `1 .. 100000` (`kCpuBandwidthMaxMeasurements`; every loop owns at least one measurement), default `3`.
-   - `--seed`: `0 .. 18446744073709551615` (`UINT64_MAX`); omitted generates one nonzero 64-bit seed per command.
-   - `--sweep-max-runs`: `1 .. 2^53 - 1`, default `256`.
-3. **Target activation and selective omission**:
-   - `main_memory` is active iff `buffer_size_mb > 0`. `--buffer-size 0` omits `main_memory`.
-   - When `-k` / `--cache-size` is omitted, auto-detected `l1` (`l1_data_cache_bytes > 0`) and `l2` (`l2_data_cache_bytes > 0`) are activated.
-   - When `-k` is `16..1048576`, `custom` is active (`l1` and `l2` are omitted).
-   - When `-k 0` is supplied, all cache targets (`l1`, `l2`, `custom`) are omitted.
-   - At least one target must be active: combining `--buffer-size 0` and `--cache-size 0` is rejected.
-   - Active targets appear in canonical order `("main_memory", "l1", "l2", "custom")` regardless of CLI flag order.
-4. **Isolated help**: `-h` / `--help` runs after option parsing/range validation and exits `0` without OS queries, buffer allocation, or file creation.
-5. **Sweep rules**: `-S` / `--sweep` accepts keys `buffer-size`, `cache-size`, and `threads`. It requires a non-empty `--output <target>`, forbids combining a swept key with its corresponding direct flag (`--buffer-size`, `--cache-size`, `--threads`), caps Cartesian product size at `--sweep-max-runs`, and preflight-validates **every** generated run configuration (active targets + work plan + memory budget + explicit iteration caps) before run 0 begins.
-
-### Transport boundary and process exit codes
-
-- **Empty/omitted `--output`**: Disables JSON serialization (console-only for direct runs; rejected for sweeps).
-- **Exact `--output -`**: Reserves `stdout` exclusively for one final indented UTF-8 JSON document with trailing newline (`schema_version: 1` for direct runs, or schema-1 sweep envelope for `--sweep`) and routes all post-parse human output to `stderr`. No intermediate stdout checkpoints are built (`stdout_intermediate_checkpoints_are_lazy: true`).
-- **Any other non-empty `--output <target>`**: Resolved relative to CWD (`./-` and flag-shaped names are treated as files). Direct runs write atomic `<target>.tmp` replacements every `K = max(1, ceil(loop_count / 8))` completed loops plus command terminal. Sweep runs atomically checkpoint the envelope after each attempted run.
-- **Exit status vs `run_accepted`**: `EXIT_SUCCESS` (`0`) is returned for `-h`, a complete run, or a graceful `SIGINT`/`SIGTERM` interruption whose terminal checkpoint succeeded. `EXIT_FAILURE` (`1`) is returned on CLI/preflight rejection, work-plan/resource-preparation failure, timer/kernel/validation failure, or checkpoint persistence failure. **Consumers must never treat exit code `0` alone as a valid measurement**: authoritative acceptance requires `schema_version == 1`, `mode == "cpu_bandwidth"`, `status == "complete"`, `results_complete == true`, and `run_accepted == true` (plus `conclusions_valid == true` and `completed_runs == planned_runs` for sweeps).
+Output transport (`-o`/`--output` empty, exact `-`, or CWD-relative file with bounded atomic checkpoints), stream separation, and process exit codes follow [API.md — Invocation and stream contract](API.md#invocation-and-stream-contract) and [Pre-result failures, help, and exit codes](API.md#pre-result-failures-help-and-exit-codes). Consumers must never rely on exit code `0` alone; see [API.md — Consumer acceptance procedure](API.md#consumer-acceptance-procedure) (`schema_version == 1`, `mode == "cpu_bandwidth"`, `status == "complete"`, `results_complete == true`, `run_accepted == true`, plus `conclusions_valid == true` and `completed_runs == planned_runs` for sweeps).
 
 ## 2. Exact geometry, 64-byte partitioning, and guardrails
 
@@ -442,42 +406,30 @@ Inapplicable checks serialize `applicable: false`, `evaluated: null`, `valid: nu
 
 ## 9. Run status, interruption semantics, and bounded loop checkpoints
 
-- **Run statuses**: `not_started`, `complete`, `partial`, `interrupted`, `unsupported`, `failed`.
-- **Measurement statuses**: `not_run`, `measured`, `interrupted`, `invalid`, `failed`.
-- **Task-boundary completion-wins**: `SIGINT`/`SIGTERM` is checked between tasks (never inside the ARM64 kernel). A started task completes normally; if valid, it stays `measured`, and all remaining unstarted measurements become `interrupted` (`interruption-before-task`). A genuine task/checksum/validation/checkpoint failure overrides simultaneous interruption (`failed`).
-- **Bounded loop checkpoints**: File targets write an atomic `.tmp` replacement every `K = max(1, ceil(loop_count / 8))` completed loops plus command terminal (at most 8 intermediate snapshots; at abrupt termination at most `3K` completed tasks may lack persistence). `checkpoint_lifecycle` publishes the 10-key contract with `observation_point: "before-current-snapshot-preparation"` and `current_persistence_success: null`. Any file checkpoint write failure is terminal (`checkpoint-write-failed`, `run_accepted: false`) and is not retried.
-- **Acceptance predicate**: `run_accepted = (status == "complete") && results_complete && !checkpoint_failed`.
+Run/measurement status vocabularies, `SIGINT`/`SIGTERM` task-boundary completion-wins rules, bounded loop snapshots (`K = max(1, ceil(loop_count / 8))`), and the 10-key `checkpoint_lifecycle` contract are defined canonically in [API.md — Checkpoints and final snapshots](API.md#checkpoints-and-final-snapshots) ([Bounded snapshot cadence and interruption semantics](API.md#bounded-snapshot-cadence-and-interruption-semantics), [Checkpoint lifecycle object](API.md#checkpoint-lifecycle-object)).
+
+Mode-specific scientific boundary notes:
+- `SIGINT`/`SIGTERM` is checked between tasks and **never** inside an ARM64 kernel; a started task finishes and validates normally, while remaining unstarted tasks become `interrupted` (`interruption-before-task`). A genuine task/checksum/validation/checkpoint failure overrides simultaneous interruption (`failed`).
+- At abrupt termination on a file target, at most `K * scheduled_targets * 3` completed tasks may lack persistence.
+- Authoritative acceptance requires `run_accepted = (status == "complete") && results_complete && !checkpoint_failed`.
 
 ## 10. CPU Bandwidth JSON schema 1 and build manifest
 
-Top-level keys (26, in canonical `nlohmann::ordered_json` order):
+The complete 26-key `nlohmann::ordered_json` schema (`schema_version: 1`, `mode: "cpu_bandwidth"`), rejected work-plan structure (`!work_plan.valid`), shared integer/decimal-string encoding rules, `build_manifest` v1 contract, and schema-1 sweep envelope (`base_mode: "cpu_bandwidth"`) are specified canonically in [API.md — CPU bandwidth schema 1](API.md#cpu-bandwidth-schema-1), [Shared encoding, build manifest, and raw timing conventions](API.md#shared-encoding-build-manifest-and-raw-timing-conventions), and [Sweep envelope contract (schema 1)](API.md#sweep-envelope-contract-schema-1).
 
-```text
-schema_version, mode, methodology_version, software, build_manifest,
-configuration, resolved_plan, memory_budget, calibration, measurements,
-aggregates, status, reason_code, results_complete, run_accepted,
-interpretation, diagnostic, interruption_requested,
-operation_order_balance_complete, target_order_balance_complete,
-seeds, counters, checkpoint_lifecycle, loop_records, environment,
-quality_warnings
-```
-
-- **Rejected work plan (`!work_plan.valid`)**: When `build_cpu_bandwidth_work_plan` rejects the request (for example `measurement-limit-exceeded`, `work-cap-exceeded`, or `memory-budget-exceeded`), a direct run writes one terminal `status: "failed"` document whose top-level `reason_code` equals `resolved_plan.reason_code`. The plan keeps its target geometry internally but schedules no targets (`scheduled_targets()` is empty): `resolved_plan.targets`, `resolved_plan.resources`, `resolved_plan.frozen_plan_refs`, `calibration.attempts`, and `aggregates.targets` are `{}`, `resolved_plan.operation_plans` and `measurements` are `[]`, `counters.planned_measurements` is `0`, `seeds.buffer_domain_seeds` carries only `pre_copy_sentinel_uint64_decimal`, and `loop_records` keeps `loop_count` entries with empty `planned_order`, `realized_order`, and `measurement_indexes`. `resolved_plan.plan_identity` is `cpu-bandwidth-work-plan-v1|invalid` when the rejection precedes identity construction (for example `measurement-limit-exceeded`) and the resolved identity for later rejections (for example `memory-budget-exceeded`). The failure document therefore grows with `loop_count` only, and `--count` is bounded by the parser.
-- **Integer encoding**: Bounded small counts (`loop_count`, `passes`, `plan_ref`, `measurement_id`, `effective_workers`, `timebase_numer`, `timebase_denom`) are JSON integers `<= 2^53 - 1`; byte counts, 64-bit seeds, checksum states, Mach ticks, `planned_passes`, `completed_passes`, and payload totals are canonical unsigned decimal strings (`0` or `[1-9][0-9]*`).
-- **`build_manifest` v1**: Captures `git_commit`, `git_dirty`, `compiler`, `compile_flags`, `link_flags`, `target_arch`, `sdk`, `min_os`, and once-per-command `binary_sha256` (`status` `"available"`, `"partial"`, or `"unavailable"`).
-- **Schema-1 Sweep Envelope**: `--sweep` emits `configuration.mode == "sweep"`, `configuration.base_mode == "cpu_bandwidth"`, `configuration.sweep_schema_version == 1`, `configuration.sweep_parameters` (`buffer-size`, `cache-size`, `threads`), `planned_runs`, `attempted_runs`, `completed_runs`, `status`, `status_reason`, `conclusions_valid`, `execution_time_sec`, `timestamp`, `version`, and `runs[]` (each embedding a full schema-1 artifact with `configuration.output_file == ""` or `null` if aborted during preparation). The first incomplete nested run stops further sweep runs.
+Key scientific contract points:
+- Every measurement binds via `plan_ref` to its canonical `resolved_plan.operation_plans[]` entry and records `bandwidth_gb_s`, `completed_passes`, `completed_exact_payload_bytes`, `execution.timing.cpu_raw`, `execution.write_pattern_uint64_decimal`, `execution.checksum`, and the ordered 5-entry `execution.validation.checks[]`.
+- On a rejected work plan (`!work_plan.valid`, e.g., `measurement-limit-exceeded`, `work-cap-exceeded`, or `memory-budget-exceeded`), a direct run writes one terminal `status: "failed"` document with zero scheduled targets, `counters.planned_measurements == 0`, and `loop_count` empty `loop_records` entries so the artifact grows with `--count` only (bounded by the parser).
 
 ## 11. Independent Python artifact verifier
 
-`script-examples/verify_cpu_bandwidth_result.py` (using `script-examples/cpu_verify_common.py`, exercised by `make test-cpu-verifiers` and `make test-all`) independently verifies both direct schema-1 artifacts and schema-1 sweep envelopes with zero third-party dependencies:
+`script-examples/verify_cpu_bandwidth_result.py` (sharing `script-examples/cpu_verify_common.py`, gated by `make test-cpu-verifiers` and `make test-all`) independently verifies direct schema-1 artifacts and schema-1 sweep envelopes with Python 3 standard-library arithmetic only:
 
 ```bash
-python3 script-examples/verify_cpu_bandwidth_result.py <result.json> [--binary <path>] [--require-raw-timing]
+python3 script-examples/verify_cpu_bandwidth_result.py [result.json|-] [--binary <path>] [--require-raw-timing]
 ```
 
-- **Strict input & budget bounds**: Rejects files `> 64 MiB`, JSON depth `> 64`, `> 1,000,000` JSON nodes, duplicate keys, non-finite numbers (`NaN`/`Infinity`), `> 100,000` measurements, `> 4,096` operation plans, or shared `oracle_work_used > 1,000,000`. Never executes `--binary` (streams SHA-256 in 64 KiB chunks).
-- **Verified invariants**: Mode/schema/methodology/component identities, target geometry & 64B worker span partitioning, SplitMix64 domain seeds, O(1) GF(2) `pass_xor` & `cpu-bw-read-checksum-v1` worker/run fold oracle, unique odd `write_pattern` & `attempt_seed` checks, `memory_budget` arithmetic, ordered 5-entry `validation.checks[]`, Mach `cpu_raw` delta/timebase/elapsed reconciliation (`--require-raw-timing`), `bandwidth_gb_s` calculation, Latin-square `loop_records`, descriptive statistics & CV warnings, counters, `checkpoint_lifecycle`, `run_accepted`, `build_manifest` + `--binary` SHA-256 binding, and sweep Cartesian/invariant-config/prefix-stop rules.
-- **Output & exit codes**: Emits one sorted JSON verdict (`artifact_consistent`, `run_accepted`, `reason_code`, `checks.{checksum,timing,build}`, `oracle_work_used`, plus sweep summary keys). Exit `0` = consistent and accepted; `1` = inconsistent, unaccepted, or invalid JSON; `2` = unsupported (`artifact_consistent: null` for schema/mode/methodology mismatch, missing raw timing with `--require-raw-timing`, or budget/size cap exceeded) or `argparse` error.
+It reconstructs target geometry and 64-byte worker partitioning, SplitMix64 domain/op/write-pattern/pre-copy-sentinel seeds, O(1) GF(2) `pass_xor` and `cpu-bw-read-checksum-v1` worker/run fold oracles, `memory_budget` arithmetic, ordered 5-entry `validation.checks[]`, Mach `cpu_raw` reconciliation, `bandwidth_gb_s`, Latin-square `loop_records`, descriptive statistics and CV warnings, `checkpoint_lifecycle`, `run_accepted`, `build_manifest`/`--binary` SHA-256 binding, and sweep invariants. Shared input/DOM/oracle-work limits, JSON verdict format, and exit codes (`0`/`1`/`2`) are defined in [API.md — Independent CPU artifact verifiers](API.md#independent-cpu-artifact-verifiers).
 
 ## 12. Console contract and quality warnings
 
