@@ -88,96 +88,35 @@ model's total stored weights unless all of them are active.
 
 ## CLI and output contract
 
-The standalone primary mode is `-M` / `--llm-memory`. Its exact whitelist is:
+The standalone primary mode is `-M` / `--llm-memory` (exact 23-option whitelist). See
+[PARAMETER_MATRIX.md](PARAMETER_MATRIX.md#llm-memory-mode) for the complete option whitelist, safe-integer bounds
+(`2^53 - 1`), and shared descriptor-parser rules; [PARAMETER_MATRIX.md](PARAMETER_MATRIX.md#sweep-compatibility) and
+[API.md](API.md#sweep-envelope-contract-schema-1) for Cartesian `--sweep` rules and the schema-1 sweep envelope; and
+[API.md](API.md#invocation-and-stream-contract) for `--output -` stream routing, path policy, and exit codes.
 
-```text
---llm-memory-backend <cpu|metal>
-                            default cpu; both backends accept both phases and layouts
---weight-size-mb <MiB>      required
---layers <count>            required
---query-heads <count>       required
---kv-heads <count>          required
---head-dim <count>          required
---phase <decode|prefill>    default decode
---context-tokens <count>    required for decode (direct or via --sweep)
---prompt-tokens <P>         required for prefill (direct or via --sweep)
---attention-query-tile-tokens <Q>
-                            required for prefill (direct or via --sweep); 1 <= Q <= P
---kv-element-bytes <1|2|4>  default 2
---batch-size <count>        default 1
---kv-layout <contiguous|paged>
-                            default contiguous
---kv-block-tokens <G>       required for paged (direct or via --sweep); rejected for contiguous
--t, --threads <count>       CPU only; default detected CPU worker count
--i, --iterations <count>    default automatic per-scenario calibration
--r, --count <count>         default 3
---seed <uint64>             default one generated nonzero base seed
--o, --output <target>       default console only; required for sweeps
--S, --sweep <key=a,b>       optional repeatable Cartesian sweep (context-tokens, kv-block-tokens,
-                            prompt-tokens, attention-query-tile-tokens); conflicts with matching direct flag
--X, --sweep-max-runs <n>    optional sweep run cap (default 256)
--h, --help
-```
+Methodologically significant parameters:
 
-Every required common and phase-specific option must occur exactly once (unless supplied through a matching `--sweep`
-key, which cannot be combined with that direct option). Built on the shared descriptor-driven CLI parser
-(`src/core/config/cli_parser.h` / `.cpp`), long value-taking options accept both space-separated (`--weight-size-mb 64`,
-`--output -`) and inline (`--weight-size-mb=64`, `--output=-`, `--output=`, `--sweep=context-tokens=512,2048`) syntax,
-while inline values on boolean/mode flags (`--llm-memory=1`, `--help=1`) and single-dash inline forms (`-r=3`) are
-rejected. Optional non-sweep values and the mode/help selector may occur at most once; `-S` / `--sweep` is repeatable
-across distinct parameter keys, and duplicate keys are rejected (`sweep parameter specified more than once: <key>`).
-Sweep keys follow the same phase and layout guards as their direct flags: `context-tokens` is decode-only,
-`prompt-tokens` and `attention-query-tile-tokens` are prefill-only, and `kv-block-tokens` is paged-KV-only.
-Numeric input is a complete decimal token; counts are positive, while an explicit seed may be zero. All JSON-integer
-configuration fields—and `--sweep-max-runs` when `--sweep` is active—are bounded by the exact JSON safe-integer limit
-`2^53 - 1` (with `loop_count <= (2^53 - 1) / 3` so planned measurement indices remain exact integers).
-Query heads must be at least the KV-head count and divisible by it. `G` must be a positive power of two no greater than
-`UINT32_MAX`; it may exceed the active phase length. Phase/layout validation is order-independent.
-All other primary modes and all buffer/cache/latency/TLB/pattern/GPU,
-and `--non-cacheable` options are rejected with a concise single-line stderr diagnostic naming the offending option
-(`Unsupported option '<token>': ...`) without dumping usage text.
+- **Profile selectors:** `--llm-memory-backend <cpu|metal>` (default `cpu`), `--phase <decode|prefill>` (default
+  `decode`), and `--kv-layout <contiguous|paged>` (default `contiguous`) select one of the eight active profiles
+  (`configuration.resolved_sources` records explicit vs. default origin). Metal rejects explicit `-t`/`--threads`,
+  performs no CPU worker detection, and never falls back to another profile.
+- **Model & phase geometry:** Required common inputs `--weight-size-mb <MiB>`, `--layers`, `--query-heads` (`>= kv-heads`
+  and divisible by `kv-heads`), `--kv-heads`, and `--head-dim`, plus optional `--kv-element-bytes <1|2|4>` (default `2`)
+  and `--batch-size` (default `1`). Decode requires `--context-tokens`; prefill requires `--prompt-tokens <P>` and
+  `--attention-query-tile-tokens <Q>` (`1 <= Q <= P`); paged KV requires `--kv-block-tokens <G>` (positive power of two
+  `<= UINT32_MAX`, may exceed phase length; rejected for contiguous). Phase/layout validation is order-independent.
+- **Work, loops, seeds, and sweeps:** Optional `-i`/`--iterations` (default automatic per-scenario calibration),
+  `-r`/`--count` (default `3`), `--seed <uint64>` (default one generated nonzero base seed, shared across sweeps),
+  `-o`/`--output <target>` (omitted/empty disables JSON for direct runs; required for sweeps), and repeatable
+  `-S`/`--sweep` over `context-tokens` (decode), `prompt-tokens` / `attention-query-tile-tokens` (prefill), and
+  `kv-block-tokens` (paged), preflight-validated before run 0 with backend resources released between runs.
 
-Sweep execution preflight-validates the complete Cartesian product before run 0, reuses the single command base seed
-across every generated run, releases backend resources between consecutive runs, and writes the shared schema-1 sweep
-envelope (`configuration.mode: "sweep"`, `configuration.base_mode: "llm_memory"`,
-`configuration.sweep_schema_version: 1`) embedding each concrete run's full schema-2 document under `runs[].result`
-(with nested `configuration.output_file: ""`). If a nested run fails before runner-result initialization or is
-interrupted during preparation, its `runs[].result` is `null` with a non-empty `status_reason`. A nested attempt
-increments `completed_runs` only when nested `schema_version == 2`, `mode == "llm_memory"`, `status == "complete"`,
-`results_complete == true`, `run_accepted == true`, and every planned measurement has `status == "measured"`;
-`unsupported` nested runs map to attempt `status: "failed"`. The first incomplete run stops further sweep runs, and
-authoritative sweep acceptance requires `status == "complete"` and `conclusions_valid == true` (with
-`completed_runs == planned_runs`).
-
-Backend defaults to `cpu`; phase defaults to `decode`. Layout defaults to `contiguous`; explicit backend/phase/layout
-and block-size sources are retained in `configuration.resolved_sources`. Decode and prefill inputs are mutually
-exclusive. All eight backend/phase/layout combinations are active. CPU and Metal each accept decode and
-prefill with contiguous or paged KV. Metal rejects explicit `--threads`, performs no CPU worker detection, and never
-falls back to another profile.
-
-Output targets follow the shared process contract:
-
-- for direct runs, omitted or empty output means console only; for `--sweep`, a non-empty `--output <target>` is
-  required (an empty value is rejected);
-- exact `--output -` reserves stdout for one final document (schema 2 for a direct run, or schema-1 sweep envelope for
-  `--sweep`) and routes the post-parse human transcript to stderr;
-- every other non-empty raw token is a file, including `./-` and flag-shaped names;
-- direct file output uses atomic `<target>.tmp` replacement every `K=max(1,ceil(count/8))` completed loops plus command
-  terminal;
-- sweep file output atomically checkpoints the schema-1 envelope after each attempted run without intra-run loop
-  snapshots;
-- stdout preserves task-boundary stop observations but performs no intermediate snapshot preparation or serialization.
-
-Parser/logical-preflight, work-plan finalization, or auxiliary/JSON-output peak-estimation failures before `model_plan`
-is finalized—as well as post-plan `timer-unavailable` before runner-result initialization—leave stdout empty and exit
-nonzero. Once `model_plan` is finalized, any other uninitialized runner failure or setup exception initializes a
-terminal `failed` schema-2 document with populated `loops`, unattempted `failed` measurements
-(`not-run-after-runtime-failure`), and `terminal_measurements == planned_measurements`.
-A Metal runtime capability failure after output-session creation emits terminal `unsupported` JSON when enabled and
-returns nonzero without CPU fallback. Runtime compiler, pipeline, resource, or task failure emits terminal
-`failed`/`invalid` schema evidence and returns nonzero. Once the runner initializes status-bearing evidence, normal
-failure or graceful interruption is serializable. A file checkpoint failure is terminal and is not retried by a final
-file write.
+Pre-finalization failures (CLI/logical preflight, work-plan finalization, auxiliary/JSON-output peak estimation before
+`model_plan` is finalized, or `timer-unavailable` before runner-result initialization) exit non-zero with empty stdout.
+Once `model_plan` is finalized, any other uninitialized runner failure or setup exception emits a terminal `failed`
+schema-2 document (`not-run-after-runtime-failure`). A Metal runtime capability failure after output-session creation
+emits terminal `unsupported` JSON without CPU fallback, and runtime compiler, pipeline, resource, or task failures emit
+terminal `failed`/`invalid` evidence and exit non-zero. See [API.md](API.md#pre-result-failures-help-and-exit-codes).
 
 ## Exact geometry and logical traffic
 
@@ -754,7 +693,7 @@ existing sampling limits. No new memory scan or stronger fault-coverage claim fo
 contiguous prefill `weights_only` still checks `post-validation-structure`; CPU paged decode `weights_only` checks
 structure, unchanged append slots, and suffix padding (when `A % G != 0`); CPU paged prefill `weights_only` checks
 structure and suffix padding (when `P % G != 0`), not valid prompt contents.
-See the [CPU final-state evidence contract](API.md#result-schemas-and-completion) for field and null semantics.
+See the [CPU final-state evidence contract](API.md#llm-memory-profile-schema-2) for field and null semantics.
 
 
 Only exact checksum agreement, successful phase/layout-specific post-validation (decode current-token append and paged
@@ -1024,23 +963,12 @@ measurement remains measured even if the signal arrived during it. Once stop is 
 remaining slots become interrupted/null. A real backend-task, timer, checksum, or checkpoint failure remains
 authoritative over a simultaneous interruption.
 
-Files receive a snapshot after every Kth fully completed loop, where `K=max(1,ceil(N/8))` for N planned loops.
-The overflow-safe calculation is `max(1,N/8 + (N%8 != 0))`. At most eight progress snapshots and one terminal snapshot
-are written (normal maxima 4/7/9 for N=3/12/48). A successful terminal may be followed by one corrective failure
-snapshot for a late command exception. Failed persistence is terminal and never retried at the final-write boundary.
-
-At abrupt termination, at most `3K` truly completed attempts may be missing after the last successful snapshot,
-including while its replacement is in progress. Unstarted tail placeholders do not count. Before the first snapshot
-there may be no file; SIGKILL/crash cannot promise terminal output. Graceful SIGINT retains the completed prefix and
-interrupted tail if terminal persistence succeeds. Atomic rename does not imply power-loss durability. Task-boundary
-stop observations remain active even when snapshots are skipped. Stdout builds one terminal DOM, disabled output none.
-
-`checkpoint_lifecycle` distinguishes actual writer entry/return from snapshot construction and logical task transitions.
-`prior_file_writer_attempts` and `prior_successful_file_writes` have observation point
-`before-current-snapshot-preparation`. `current_request` is `progress`, `terminal` or `late-command-error-correction`;
-`current_persistence_success` is null, never predicted. Builder failure is not writer entry; stdout/disabled no-ops
-are not persistent successes. No extra snapshot is written to count itself. An older preserved file cannot encode
-future write/cleanup failure, so final collection retains actual process outcome and terminal context.
+Direct file output uses the shared bounded loop-snapshot policy (`run_policy_version:
+"llm-run-policy-bounded-loop-snapshots-v1"`), writing atomic progress snapshots at the bounded loop cadence and one
+terminal snapshot after backend resources are released (a failed file checkpoint is terminal and never retried; stdout
+treats intermediate checkpoints as lazy no-ops and emits one terminal document). See
+[API.md](API.md#checkpoints-and-final-snapshots) and [API.md](API.md#checkpoint-lifecycle-object) for the exact
+snapshot cadence, `3K` abrupt-exit loss bound, `late-command-error-correction`, and `checkpoint_lifecycle` fields.
 
 `results_complete` describes the fully measured planned population. `run_accepted` requires complete run status,
 accepted required timing/checksum/cold-check/backend lifecycle and completion evidence, and no known command or
@@ -1050,156 +978,52 @@ may preserve `results_complete: true` while status is failed and `run_accepted: 
 
 ## JSON schema 2
 
-Schema 2 deliberately replaces the unpublished schema-1 shape and adopts v2 methodology selectors. There is no
-compatibility alias or fallback reader. The normative [API field map](API.md#llm-schema-1-to-schema-2-field-map)
-lists each relocation and changed predicate.
+Schema 2 replaces the unpublished schema-1 shape without compatibility aliases or a fallback reader (see the normative
+[schema-1 to schema-2 field map](API.md#llm-schema-1-to-schema-2-field-map)). Its eight active methodology selectors
+follow `llm-memory-v2-<backend>-<phase>-<layout>` across `cpu|metal`, `decode|prefill`, and `contiguous|paged`.
 
-The exact active methodology selectors are:
+See [API.md](API.md#llm-memory-profile-schema-2) for the canonical 29-key top-level layout, worked structural excerpt,
+and complete field ownership rules, and
+[API.md](API.md#shared-encoding-build-manifest-and-raw-timing-conventions) for `build_manifest`, `cpu_raw` Mach tick,
+and exact integer vs. decimal-string encoding conventions. Mode-specific ownership and interpretation highlights:
 
-- `llm-memory-v2-cpu-decode-contiguous`, `llm-memory-v2-cpu-decode-paged`;
-- `llm-memory-v2-cpu-prefill-contiguous`, `llm-memory-v2-cpu-prefill-paged`;
-- `llm-memory-v2-metal-decode-contiguous`, `llm-memory-v2-metal-decode-paged`;
-- `llm-memory-v2-metal-prefill-contiguous`, `llm-memory-v2-metal-prefill-paged`.
-
-The required top-level fields are:
-
-```text
-schema_version, mode, backend, phase, kv_layout, methodology_version,
-software, build_manifest, configuration, resolved_plan, backend_evidence, memory_budget,
-calibration, measurements, aggregates, status, reason_code,
-results_complete, run_accepted, interpretation, diagnostic, interruption_requested,
-scenario_order_balance_complete, seeds, counters, checkpoint_lifecycle, loop_records,
-environment, quality_warnings
-```
-
-`configuration` preserves exact argv/output target and resolved/default input sources. Omitted iterations means
-automatic calibration; file output still needs a target. Omitted/empty output disables JSON for direct runs with no
-automatic filename, while nested sweep runs record `configuration.output_file: ""` because the sweep envelope owns
-persistence.
-
-`resolved_plan` owns `plan_identity`, logical `geometry`, `model_context`, `layout`, `resources`,
-`component_identities`, `methodology`, `model_work_plan`, `scenario_plans`, and `frozen_plan_refs`.
-Exactly one geometry phase object is populated. Decode uses integer visible-context tokens; prefill has integer P/Q
-and decimal-string tile/prefix visits. Decode-only crossover and classification values are null for prefill.
-`model_context.prefill` contains nullable theoretical quantities as described above; it is null for decode.
-
-Paged layout retains integer block size, decimal block/tail/table geometry, and materialized permutation domain,
-seed, version and hash; `resolved_plan.layout.decode_append_offset_in_last_block` is `null` for paged prefill while
-`plan_identity` encodes `0` and phase-agnostic `layout_geometry_identity` encodes `((P - 1) % G) * R`. Before Metal
-table preparation, admitted geometry survives with null runtime permutation.
-Resources retain exact logical/physical K/V, suffix padding, table and Metal segment/argument-buffer geometry.
-Component identity retains fixed-order length-prefixed logical/layout/permutation/backend/ABI/schedule/timer/
-buffer/write/checksum/MSL fields under `llm-memory-components-v1`; CPU MSL and contiguous permutation fields are null.
-The separately published `run_policy_version` is `llm-run-policy-bounded-loop-snapshots-v1`.
-
-Canonical `scenario_plans[]` stores unique scenario/T/explicit content once, including excluded calibration shapes,
-ordered by weights/KV/mixed, increasing T, then false/true explicit policy. Each retains exact identity, scenario seed,
-`model_ref: "resolved_plan"`, work kind, work units, limits and all planned byte/lookup quantities. `frozen_plan_refs`
-has the three scenario keys and integer index or unresolved null. Measurement and calibration `plan_ref` refer to the
-same document's array; public indexes may change between snapshots while internal insertion handles remain stable.
-Unknown/out-of-range and wrong-scenario references reject publication. Canonical content is immutable after registration.
-
-A measurement retains `measurement_id` (its scheduled array index), scenario/loop/order, status/reason, authoritative
-accepted `elapsed_seconds`, completed work/payload/metadata/accounted bytes and actual runtime evidence.
-Work kind, `work_units`, per-work-unit bytes and planned totals are read through `plan_ref`. Canonical total names are
-`effective_model_payload_bytes`, `layout_metadata_lookup_count`, `layout_metadata_read_bytes`, `task_accounted_bytes`;
-measurement totals keep `completed_`. CPU `completion_derivation: "accepted-plan-derived"` is not a hardware counter.
-Derived workers/QoS, calibration indexes, working-set and mixed fractions remain available. Invalid attempts retain
-observed diagnostic time and actual checksum evidence while accepted elapsed/rates are null.
-
-Expected checksum lives once at `scenario_plans[].expected_checksum`, with exactly status/reason,
-`expected_worker_checksums`, `expected_run_checksum`. Available means the canonical cold expectation was reconstructed,
-not that execution passed; unavailable makes both expected fields null. CPU worker expectations are ordered by worker
-and include W/K/V component state, exact bytes and span count; CPU run checksum has state A/B. Metal expected workers
-are null; its run object contains W/K/V dual-mod32 pairs. Measurement checksum contains status/reason/validity and
-actual worker/run witnesses. Calibration retains compact actual-run-only evidence at `execution.checksum`, with
-expectations resolved via its plan reference; no actual-worker array is invented. Algorithm versions have one owner in
-canonical components, and CPU/Metal numerical witnesses are not cross-backend comparisons.
-
-Named checks under measurement/calibration `execution.validation.checks[]` preserve the independently completed
-structure, applicable phase/scenario write/unchanged and padding observations. Their kind tokens are
-`post-validation-structure`, `kv-append-final`, `kv-prefill-final-samples`, `kv-append-unchanged`, `kv-padding-canary`.
-`post-validation-structure` applies on CPU whenever `paged || prefill || writes` (including CPU contiguous prefill
-`weights_only`). `kv-append-final` applies to decode KV-bearing scenarios, `kv-prefill-final-samples` applies to
-prefill KV-bearing scenarios, and `kv-append-unchanged` applies only to CPU paged decode `weights_only`.
-`kv-padding-canary` applies only when paged suffix padding exists (`sequence_tokens % G != 0`): on CPU across all three
-scenarios (including `weights_only`), and on Metal for KV-bearing scenarios only (falling back to `model.geometry`
-padding when the Metal paged plan is unresolved). Metal `weights_only` has no write or padding check. Inapplicable
-evaluated/valid are null; applicable unresolved valid is null; observed mismatch remains false. Checksum agreement may
-coexist with failed cold validation and cannot override it. The [fault matrix](#checksum-fault-model-and-evidence-limits)
-retains its scope: new names add no collision resistance, unsampled-byte coverage or runtime trace.
-
-`backend_evidence` retains tagged CPU/Metal branches, lifecycle, capability, resources and bounded error diagnostics.
-CPU prefill preserves execution/scope identities and exact worker-cost vectors; paged prefill also has paged evidence.
-Metal has null workers and preserves MSL/layout-probe/pipeline, actual resource options/lengths, grid/owner costs,
-GPU raw start/end, host envelope, command/encoder/dispatch observations and nullable same-clock queue delay.
-`memory_budget` separates immutable geometry from rounded/committed/transient/known-owned/admitted runtime evidence.
-Canonical plan/expected vector capacities, calibration, accepted-ID maps, exact-stat scratch and DOM/serialized-string
-simultaneous peak are admitted together; paged Metal canonical expectations also reserve table/validation/hash scratch.
-The available-memory sample is excluded from immutable identities. Snapshot count reduction does not reduce peak size.
-
-Indexes, bounded small inputs and work units are JSON integers below 2^53, never booleans. Bytes, lookups, visits,
-seeds and checksums are canonical unsigned decimal strings (`0` or `[1-9][0-9]*`), with the relevant uint64/uint32 bounds.
-Known zero is not null. Unavailable/inapplicable values retain null plus applicability/status/reason semantics.
-
-`build_manifest` version 1 records build-time Git provenance, compiler, compile/link flags, target architecture,
-SDK and deployment target. The command captures `binary_sha256` once before tasks. Missing build fields or an
-unavailable binary hash produce partial evidence; a caller supplying no manifest retains `status: "unavailable"`,
-`reason_code: "build-provenance-not-provided"`, and null provenance fields.
-CPU measurement and excluded-attempt `execution.timing.cpu_raw` retain the original Mach `start_ticks`, `stop_ticks`,
-`delta_ticks` and timebase numerator/denominator. Missing snapshots and Metal CPU-timing evidence are null; older
-schema-2 artifacts may omit this optional field. See the [API contract](API.md#result-schemas-and-completion) for
-availability and numeric rules. Neither manifest/file binding nor software/MSL identity is signed execution attestation.
-
-Consumer acceptance requires successful process outcome, exact mode/schema2/backend/phase/layout/v2 methodology,
-`run_policy_version: "llm-run-policy-bounded-loop-snapshots-v1"`, complete status, `results_complete: true`,
-`run_accepted: true`, every planned measurement measured, valid same-document references, and a non-null selected
-metric. This consumes producer acceptance; it is not an independent re-execution of the checksum, timing or build proof.
-A comparison policy separately checks matched geometry, physical layout/permutation, seeds, exact work, backend/device,
-component/MSL/pipeline/timer identity and environment. Position balance and CV can inform that policy but never redefine
-correctness or justify performance-based sample filtering.
-
-The `interpretation` object preserves the memory-only boundary: effective GB/s is logical W/K/V divided by authoritative
-elapsed time, not physical DRAM; timed table metadata is excluded; prefill does no Transformer math and predicts no TTFT;
-private Metal memory is not separate VRAM; cache/SLC/DRAM residency is unmeasured. Distinct backend/phase/layout/model/
-component cohorts must not be pooled as one distribution.
+- **Deduplicated plan & checksum ownership:** `resolved_plan` owns immutable geometry (`geometry.decode` or
+  `geometry.prefill`), nullable prefill theoretical `model_context.prefill`, `layout`, `resources`,
+  `component_identities` (`llm-memory-components-v1`), and canonical `scenario_plans[]` (each storing its single
+  `expected_checksum`). `resolved_plan.frozen_plan_refs`, `measurements[].plan_ref`, and calibration attempts reference
+  `scenario_plans[]` within the same document; runtime actual witnesses stay on measurements (`checksum`) and
+  calibration (`execution.checksum`). CPU `completion_derivation: "accepted-plan-derived"` is not a hardware counter.
+- **Named cold post-validation (`execution.validation.checks[]`):** Preserves independent structure, phase/scenario
+  write/unchanged, and suffix-padding observations (`post-validation-structure`, `kv-append-final`,
+  `kv-prefill-final-samples`, `kv-append-unchanged`, `kv-padding-canary`) without expanding the collision or sampling
+  bounds in the [fault matrix](#checksum-fault-model-and-evidence-limits).
+- **Provenance & interpretation boundary:** `build_manifest` and CPU `execution.timing.cpu_raw` bind available
+  artifacts without constituting signed execution attestation. The `interpretation` object enforces the memory-only
+  boundary: effective GB/s is logical W/K/V divided by authoritative elapsed time (not physical DRAM); timed table
+  metadata is excluded; prefill does no Transformer math and predicts no TTFT; private Metal memory is not separate
+  VRAM; cache/SLC/DRAM residency is unmeasured; distinct backend/phase/layout/model/component cohorts must not be
+  pooled.
+- **Consumer acceptance:** Follow [API.md](API.md#consumer-acceptance-procedure) (requiring successful process outcome,
+  matching schema-2/profile/methodology/`run_policy_version`, `status: "complete"`, `results_complete: true`,
+  `run_accepted: true`, all planned measurements `measured`, valid same-document `plan_ref` joins, and a non-null
+  selected metric). Producer acceptance is separate from independent offline verification and cohort comparison policy.
 
 ### Independent artifact verifier
 
 An independent offline Python 3 verifier (`script-examples/verify_llm_result.py`, supported by
 `script-examples/llm_verify_oracles.py` and `script-examples/llm_verify_profiles.py`, exercised by
-`make test-llm-verifier` and `make test-all`) re-derives and checks both single-run **schema-2 LLM artifacts** across
-all eight profiles and **schema-1 LLM sweep envelopes** (`configuration.mode == "sweep"`,
-`configuration.base_mode == "llm_memory"`, `configuration.sweep_schema_version == 1`):
+`make test-llm-verifier` and `make test-all`) verifies both single-run schema-2 LLM artifacts across all eight profiles
+and schema-1 LLM sweep envelopes without executing the benchmark or `--binary`:
 
 ```bash
 python3 script-examples/verify_llm_result.py <result.json> [--binary <path>] [--require-raw-timing]
 ```
 
-The verifier never executes the benchmark or `--binary`. It enforces strict input and work bounds—artifact-wide limits
-of 64 MiB maximum file size, JSON depth 64, 1,000,000 JSON nodes, and a 1,000,000 shared oracle work budget
-(`oracle_work_used`), plus per-run schema-2 limits of 1,024 scenario plans and 100,000 measurements—and rejects
-duplicate JSON keys and non-finite numbers.
-
-For each schema-2 artifact, it independently verifies profile and component identities (including unresolved Metal
-failures with null MSL fields), exact geometry/resource/worker-plan/descriptor formulas, SplitMix64 seeds and paged
-permutation SHA-256 digests, canonical plan/layout/prefill-scope identities and nested hashes, CPU and Metal expected
-checksum oracles against retained actual witnesses, CPU raw Mach tick reconstruction (`--require-raw-timing`) or Metal
-GPU timestamp bounds, required cold validation checks, aggregate statistics, status/counter/checkpoint lifecycle
-invariants, and `build_manifest` version 1 (plus optional `--binary` SHA-256 matching, hashed once per sweep). For a
-schema-1 LLM sweep envelope, it additionally checks order-independent Cartesian parameter matching against
-`configuration.sweep_parameters`, invariant non-swept base configuration and build manifest across runs,
-`runs[].result.configuration.output_file == ""`, first-incomplete prefix-stop semantics, `null` nested-result handling
-(`nested-result-null`), and conservative `checks` aggregation across runs.
-
-The verifier prints a JSON verdict containing `artifact_consistent`, `run_accepted`, `reason_code`, `checks`
-(`checksum`, `timing`, `build`), and `oracle_work_used` (sweeps add `artifact_kind: "llm_sweep"`, `planned_runs`,
-`completed_runs`, `verified_runs`, and `run_verdicts`). Exit code `0` means consistent and accepted; `1` means
-inconsistent, unaccepted, or invalid/unreadable JSON input (`invalid-input`, `duplicate-json-key`,
-`nonfinite-json-number`, `sweep-not-accepted`); and `2` means an unsupported verdict (`artifact_consistent: null`:
-unsupported schema/mode/profile/methodology, exceeded verifier limits, or missing required raw timing) or CLI
-argument-parsing error (`argparse`). See [API.md](API.md#independent-llm-artifact-verifier) for the full verifier
-contract.
+It independently re-derives profile/component identities, geometry/resource/worker-plan formulas, SplitMix64 seeds and
+paged permutation SHA-256 digests, CPU/Metal expected checksum oracles against retained actual witnesses, CPU Mach tick
+or Metal GPU timestamp bounds, cold validation checks, aggregate statistics, checkpoint/counter invariants,
+`build_manifest` (plus optional `--binary` SHA-256), and sweep Cartesian progression/homogeneity. See
+[API.md](API.md#independent-llm-artifact-verifier) for exact input/work budgets, JSON verdict fields, and exit codes.
 
 ## Console contract and quality warnings
 

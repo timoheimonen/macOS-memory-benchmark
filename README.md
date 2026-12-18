@@ -193,14 +193,17 @@ Primary modes are intentionally separate and accept different option sets. All s
 descriptor-driven CLI parser: long value-taking options accept both space-separated (`--buffer-size 512`, `--output -`)
 and inline (`--buffer-size=512`, `--output=-`, `--sweep=buffer-size=128,256`) syntax, all seven modes accept `-h`/`--help`,
 running `memory_benchmark` with no arguments shows help and exits `0`, and passing modifier options without a primary
-mode flag fails with a non-zero exit status. Use `memory_benchmark -h` or the [User Manual](documents/MANUAL.md) for
-defaults, valid combinations, and the complete option reference.
+mode flag fails with a non-zero exit status. Use `memory_benchmark -h` or the
+[Parameter Compatibility Matrix](documents/PARAMETER_MATRIX.md) for defaults, valid combinations, and the complete option
+reference.
 
 LLM-memory requires explicit model and phase geometry. CPU and capability-gated Metal backends support decode and
 prefill with contiguous or deterministic paged KV; Metal rejects explicit `--threads` and never falls back to CPU.
-See the [User Manual](documents/MANUAL.md#--llm-memory) for the complete option matrix, defaults, validation rules, and
-workflows. The [LLM Memory Profile Whitepaper](documents/LLM_MEMORY_PROFILE_WHITEPAPER.md) defines the exact payload
-formulas, timed boundaries, paged lookup accounting, validation, schema evidence, and comparison protocol.
+See the [Parameter Compatibility Matrix](documents/PARAMETER_MATRIX.md#llm-memory-mode) for the complete option
+whitelist, defaults, and validation rules, and the
+[User Manual](documents/MANUAL.md#synthetic-llm-memory-characterization) for practical workflows. The
+[LLM Memory Profile Whitepaper](documents/LLM_MEMORY_PROFILE_WHITEPAPER.md) defines the exact payload formulas, timed
+boundaries, paged lookup accounting, validation, and comparison protocol.
 
 When `--iterations` is omitted, CPU bandwidth, pattern, GPU, and LLM workloads calibrate toward 150 ms, while
 `--cpu-latency` calibrates complete pointer-chain cycles toward 250 ms; an explicit value selects fixed work. CPU latency
@@ -393,19 +396,20 @@ supported inputs and metrics.
 
 ## Documentation
 
-- [Measurement Capabilities](documents/CAPABILITIES.md): what the tool measures and how those measurements should be interpreted.
-- [Machine-Readable CLI API](documents/API.md): supported output targets, stdout/stderr contract, current schemas, and result acceptance.
-- [User Manual](documents/MANUAL.md): complete option reference, mode compatibility, workflows, output examples, and troubleshooting.
-- [Parameter Compatibility Matrix](documents/PARAMETER_MATRIX.md): complete flag list, mode-by-mode option compatibility, numeric limits, and sweep rules.
-- [Technical Specification](documents/TECHNICAL_SPECIFICATION.md): architecture, execution flow, memory model, and output contracts.
-- [CPU Bandwidth Whitepaper](documents/CPU_BANDWIDTH_WHITEPAPER.md): audited ARM64 bandwidth methodology, O(1) GF(2) read checksums, full-buffer validation, and JSON schema 1.
-- [Latency Whitepaper](documents/LATENCY_WHITEPAPER.md): audited dependent pointer-chase methodology, chain hashing, sample windows, `--compare-locality`, and JSON schema 1.
-- [Patterns Whitepaper](documents/PATTERNS_WHITEPAPER.md): audited 7-pattern ARM64 methodology, slot-tagged GF(2) read checksums, 2D partial-cycle strided oracles, cold touched/untouched-sentinel post-validation, and JSON schema 1.
-- [TLB Analysis Whitepaper](documents/TLB_ANALYSIS_WHITEPAPER.md): paired analysis, boundary rules, confidence model, and JSON verification contract.
-- [Core-to-Core Whitepaper](documents/CORE_TO_CORE_WHITEPAPER.md): LDAR/STLR handoff protocol, scheduler-hint scenarios, and JSON schema.
-- [GPU Bandwidth Whitepaper](documents/GPU_BANDWIDTH_WHITEPAPER.md): Metal methodology, JSON schema 2, timing, validation, resource model, independent O(1) verification, and interpretation limits.
-- [LLM Memory Profile Whitepaper](documents/LLM_MEMORY_PROFILE_WHITEPAPER.md): schema-2 vocabulary plus the
-  active CPU and Metal decode/prefill traffic, timing, checksum, and interpretation contracts.
+- [Machine-Readable CLI API](documents/API.md): `--output` / `--output -` transport, stdout/stderr stream contracts, all 7 mode JSON schemas and schema-1 sweep envelopes, bounded checkpoints, consumer acceptance predicates, `jq` recipes, and independent artifact verifiers.
+- [Parameter Compatibility Matrix](documents/PARAMETER_MATRIX.md): exhaustive CLI flag list, defaults, exact numeric bounds, per-mode option whitelists, compatibility/incompatibility rules, and sweep keys.
+- [User Manual](documents/MANUAL.md): practical user guide covering quick start, key concepts, common workflows, console output interpretation, JSON/`jq` basics, visualization scripts, active-load guidance, best practices, and troubleshooting.
+- [Technical Specification](documents/TECHNICAL_SPECIFICATION.md): system architecture, execution flow, memory model, timing/build-provenance internals, and output contracts.
+- [Measurement Capabilities](documents/CAPABILITIES.md): high-level measurement scope, hardware/backend boundaries, and interpretation limits.
+- [Project Structure](documents/PROJECT_STRUCTURE.md): complete repository file map and test-suite inventory.
+- Mode whitepapers (per-mode scientific methodology, payload/oracle math, validation models, and interpretation boundaries):
+  - [CPU Bandwidth Whitepaper](documents/CPU_BANDWIDTH_WHITEPAPER.md): audited ARM64 bandwidth methodology, O(1) GF(2) read checksums, and full-buffer validation.
+  - [Latency Whitepaper](documents/LATENCY_WHITEPAPER.md): audited dependent pointer-chase methodology, chain hashing, sample windows, and `--compare-locality`.
+  - [Patterns Whitepaper](documents/PATTERNS_WHITEPAPER.md): audited 7-pattern ARM64 methodology, slot-tagged GF(2) read checksums, 2D partial-cycle strided oracles, and cold touched/untouched-sentinel post-validation.
+  - [TLB Analysis Whitepaper](documents/TLB_ANALYSIS_WHITEPAPER.md): paired spread/packed analysis, boundary rules, and bootstrap confidence model.
+  - [Core-to-Core Whitepaper](documents/CORE_TO_CORE_WHITEPAPER.md): LDAR/STLR handoff protocol and scheduler-hint scenarios.
+  - [GPU Bandwidth Whitepaper](documents/GPU_BANDWIDTH_WHITEPAPER.md): Metal compute-payload methodology, timing, validation, resource model, and interpretation limits.
+  - [LLM Memory Profile Whitepaper](documents/LLM_MEMORY_PROFILE_WHITEPAPER.md): CPU and Metal decode/prefill traffic, timing, checksum, and interpretation contracts.
 - [Apple M5 LLM CPU-decode working-set samples](results/0.63.0/AppleM5_LLM_working_set_scaling.md): two complete
   0.63.0 JSON runs and their observed working-set scaling.
 
